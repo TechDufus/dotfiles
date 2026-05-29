@@ -44,7 +44,7 @@ plugins=(
   copypath # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/copypath
   cp # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/cp
   # dash - mac only app - https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/dash
-  dircycle
+  dircycle # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/dircycle
   # direnv # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/direnv
   dirhistory # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/dirhistory
   docker-compose # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/docker-compose

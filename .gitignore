@@ -5,3 +5,4 @@ roles/neovim/files/lazy-lock.json
 secret
 lib
 venv
+.env

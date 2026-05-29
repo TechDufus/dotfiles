@@ -11,7 +11,7 @@
 - name: "Neovim | Create symlink to role files directory"
   ansible.builtin.file:
     src: "{{ role_path }}/files2"
-    dest: "{{ ansible_user_dir }}/.config/nvim"
+    dest: "{{ ansible_user_dir }}/.config/nvold"
     state: link
     force: true
 # - name: "nvim Config | Clone Latest Version"

@@ -155,6 +155,7 @@ Karabiner maps CapsLock to the Hammerspoon app leader: **tap CapsLock, then the 
 | `n` | Obsidian |
 | `o` | 1Password |
 | `m` | Teams (launch only) |
+| `Shift+M` | Moonlight |
 | `t` | Tern |
 | **`Shift+T`** | **Ghostty** |
 | **`w`** | **AWS WorkSpaces** (`com.amazon.workspaces`) |

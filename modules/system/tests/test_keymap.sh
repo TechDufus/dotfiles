@@ -56,11 +56,11 @@ check() {
   [ "$(cat "$T/log")" = "$3" ] || fail "vm=$1 from $2: localectl calls were: $(cat "$T/log")"
 }
 
-check 1 dvorak '[set-keymap][us]
-[set-x11-keymap][us][pc105][][caps:none]'
+check 1 dvorak '[--no-convert][set-keymap][us]
+[--no-convert][set-x11-keymap][us][pc105][][caps:none]'
 check 1 us ''
-check 0 us '[set-keymap][dvorak]
-[set-x11-keymap][us][pc105][dvorak][caps:none]'
+check 0 us '[--no-convert][set-keymap][dvorak]
+[--no-convert][set-x11-keymap][us][pc105][dvorak][caps:none]'
 check 0 dvorak ''
 
 echo "system keymap tests passed"

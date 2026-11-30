@@ -7,6 +7,7 @@
 "brew:ncdu" = "latest"
 "brew:tmate" = "latest"
 "brew:zoxide" = "latest"
+# The tldr-pages client; installs `tldr`. Homebrew no longer has the `tldr` formula.
 "brew:tlrc" = "latest"
 "brew:lua" = "latest"
 "brew:luarocks" = "latest"

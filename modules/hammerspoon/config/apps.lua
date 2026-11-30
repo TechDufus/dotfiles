@@ -53,6 +53,10 @@ return {
     launchOnly = true,
     summon = 'm', -- [M]eetings
   },
+  Moonlight   = {
+    id = 'com.moonlight-stream.Moonlight',
+    summon = 'M', -- [M]oonlight
+  },
   Terminal    = {
     id = 'com.mitchellh.ghostty',
     summon = 'T', -- [T]erminal

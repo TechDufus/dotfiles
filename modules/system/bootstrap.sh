@@ -46,8 +46,9 @@ fi
 field() { printf '%s\n' "$status" | sed -n "s/^[[:space:]]*$1:[[:space:]]*//p" | head -n 1; }
 
 # A virtual machine is typed on through its hypervisor console, which sends each
-# character as its US QWERTY key (QEMU -k en-us), so the guest must read US QWERTY
-# or every key is remapped twice. gliff and SSH carry the client's own layout.
+# character as its US QWERTY key (QEMU -k en-us), so the console and the disk-unlock
+# prompt must read US QWERTY or every key is remapped twice. The Hyprland session
+# sets its own layout (modules/omarchy/hypr/keyboard.lua).
 keymap=dvorak variant=dvorak
 if systemd-detect-virt --quiet --vm; then
   keymap=us variant=

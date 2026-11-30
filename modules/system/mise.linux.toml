@@ -19,9 +19,3 @@ run = "./bootstrap.sh"
 [tasks."check:system-sudoers"]
 description = "Test sudoers with real visudo in an isolated Linux namespace"
 run = "bash ./tests/test_sudoers.sh"
-
-# Requires a non-root Linux account: bootstrap refuses root, which the Arch CI
-# container runs as, so this stays out of the `test:*` wildcard too.
-[tasks."check:system-keymap"]
-description = "Test the Dvorak and virtual-machine US keymap choice against a stubbed localectl"
-run = "bash ./tests/test_keymap.sh"

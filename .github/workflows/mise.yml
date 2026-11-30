@@ -144,6 +144,9 @@ jobs:
       - name: Test isolated sudoers policy as the runner account
         run: bash modules/system/tests/test_sudoers.sh
 
+      - name: Test keymap choice as the runner account
+        run: bash modules/system/tests/test_keymap.sh
+
   macos:
     runs-on: macos-latest
     steps:

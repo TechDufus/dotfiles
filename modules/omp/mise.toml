@@ -14,6 +14,7 @@
 "~/.omp/agent/overlays/claude-terra.yml" = { source = "overlays/claude-terra.yml" }
 "~/.omp/agent/overlays/claude-fable.yml" = { source = "overlays/claude-fable.yml" }
 "~/.omp/agent/overlays/codex.yml" = { source = "overlays/codex.yml" }
+"~/.omp/agent/overlays/google.yml" = { source = "overlays/google.yml" }
 
 "~/.omp/agent/extensions" = { source = "extensions", mode = "symlink-each" }
 
@@ -29,6 +30,7 @@
 "~/.local/bin/omp-claude-terra" = { source = "bin/omp-claude-terra" }
 "~/.local/bin/omp-claude-fable" = { source = "bin/omp-claude-fable" }
 "~/.local/bin/omp-codex" = { source = "bin/omp-codex" }
+"~/.local/bin/omp-google" = { source = "bin/omp-google" }
 
 "~/.omp/agent/AGENTS.md" = { source = "AGENTS.md" }
 

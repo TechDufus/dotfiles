@@ -250,6 +250,8 @@ It requires a non-root Linux account, installed `visudo`, bubblewrap, permitted 
 
 The workflow defines a dedicated `system-sudoers` Ubuntu job that installs packaged sudo/bubblewrap, loads an AppArmor profile that grants user namespaces to `/usr/bin/bwrap` only (Ubuntu 24.04 otherwise blocks them for unprivileged programs; the host-wide restriction stays on), and runs the same test script directly as the non-root runner account, outside the wildcard suites. This route covers isolated sudoers safety, not full Omarchy provisioning or desktop runtime; consult the workflow results for execution evidence.
 
+The same job runs `check:system-keymap`, which checks the Dvorak and virtual-machine US keymap choice against a stubbed `localectl`. It needs only a non-root Linux account.
+
 </details>
 
 ## Documentation

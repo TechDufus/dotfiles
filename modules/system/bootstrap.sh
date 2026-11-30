@@ -45,13 +45,22 @@ fi
 
 field() { printf '%s\n' "$status" | sed -n "s/^[[:space:]]*$1:[[:space:]]*//p" | head -n 1; }
 
-if [ "$(field 'VC Keymap')" != "dvorak" ]; then
-  sudo localectl set-keymap dvorak
+# A virtual machine is typed on through its hypervisor console, which sends each
+# character as its US QWERTY key (QEMU -k en-us), so the guest must read US QWERTY
+# or every key is remapped twice. gliff and SSH carry the client's own layout.
+keymap=dvorak variant=dvorak
+if systemd-detect-virt --quiet --vm; then
+  keymap=us variant=
 fi
 
+if [ "$(field 'VC Keymap')" != "$keymap" ]; then
+  sudo localectl set-keymap "$keymap"
+fi
+
+# localectl prints no X11 Variant row when the variant is unset.
 if [ "$(field 'X11 Layout')" != "us" ] || [ "$(field 'X11 Model')" != "pc105" ] ||
-  [ "$(field 'X11 Variant')" != "dvorak" ] || [ "$(field 'X11 Options')" != "caps:none" ]; then
-  sudo localectl set-x11-keymap us pc105 dvorak caps:none
+  [ "$(field 'X11 Variant')" != "$variant" ] || [ "$(field 'X11 Options')" != "caps:none" ]; then
+  sudo localectl set-x11-keymap us pc105 "$variant" caps:none
 fi
 
 if [ "$(field 'System Locale')" != "LANG=en_US.UTF-8" ]; then

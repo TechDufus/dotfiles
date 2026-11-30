@@ -1,0 +1,9 @@
+[tasks."bootstrap:grok-build"]
+description = "Install Grok Build through Omarchy's AI CLI manager"
+run = '''
+if command -v omarchy-install-ai-cli >/dev/null 2>&1; then
+  omarchy-install-ai-cli --check grok || omarchy-install-ai-cli grok || echo "grok-build: Omarchy install failed, skipped" >&2
+elif ! command -v grok >/dev/null 2>&1; then
+  echo "grok-build: Omarchy's AI CLI installer is unavailable, skipped" >&2
+fi
+'''

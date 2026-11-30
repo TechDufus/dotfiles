@@ -1,0 +1,7 @@
+[tasks."bootstrap:grok-build"]
+description = "Install Grok Build unless an existing launcher owns grok"
+run = '''
+if ! command -v grok >/dev/null 2>&1 && [ ! -x "$HOME/.grok/bin/grok" ] && [ ! -x "$HOME/.local/bin/grok" ]; then
+  brew install --cask grok-build || echo "grok-build: Homebrew install failed, skipped" >&2
+fi
+'''

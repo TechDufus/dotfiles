@@ -6,10 +6,15 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 managed="$here/cli-config.json"
 config="$HOME/.cursor/cli-config.json"
 
-if ! command -v agent >/dev/null 2>&1 \
-  && ! command -v cursor-agent >/dev/null 2>&1 \
-  && [ ! -x "$HOME/.local/bin/agent" ]; then
-  curl -fsS https://cursor.com/install | bash || echo "cursor: agent install failed, skipped"
+# Homebrew's Grok Build cask also provides `agent`; that is not proof of Cursor.
+if ! command -v cursor-agent >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/cursor-agent" ]; then
+  # The Cursor installer unconditionally replaces both names in ~/.local/bin.
+  if [ -e "$HOME/.local/bin/agent" ] || [ -L "$HOME/.local/bin/agent" ] ||
+     [ -e "$HOME/.local/bin/cursor-agent" ] || [ -L "$HOME/.local/bin/cursor-agent" ]; then
+    echo "cursor: preserving existing launcher in ~/.local/bin, CLI install skipped"
+  else
+    curl -fsS https://cursor.com/install | bash || echo "cursor: agent install failed, skipped"
+  fi
 fi
 
 # The merge only updates these keys recursively; replace them wholesale so stale

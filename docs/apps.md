@@ -2,6 +2,14 @@
 
 Notes on app modules whose behavior is not obvious from their config. Omarchy-only pieces are in [omarchy.md](omarchy.md).
 
+## Grok Build
+
+[Cursor’s CLI overview](https://cursor.com/docs/cli/overview) now leads to [Grok Build](https://docs.x.ai/build/overview). Launch it with `grok`, not `grok-build`. Both Grok and older Cursor installs can provide `agent`; use `cursor-agent` when you specifically want the Cursor launcher. Dotfiles does not switch Cursor channels, migrate accounts, or change OMP’s Cursor provider.
+
+`bootstrap:grok-build` keeps an existing install. On a fresh Mac it uses the [Homebrew `grok-build` cask](https://formulae.brew.sh/cask/grok-build); on Omarchy it uses [Omarchy’s AI CLI installer](https://github.com/basecamp/omarchy/blob/quattro/manual/17-ai.md#installing-and-updating-agents). These avoid running [xAI’s standalone installer](https://x.ai/cli/install.sh) over shell startup files or existing `~/.local/bin/agent` links. Update with the original installer’s mechanism: `brew upgrade --cask grok-build`, `omarchy update`, or `grok update` for a standalone install.
+
+The module merges just `[models].default` (`grok-4.7`) and `default_reasoning_effort` (`xhigh`) into `~/.grok/config.toml`. Other [Grok settings](https://docs.x.ai/build/settings), credentials, sessions, and enterprise policy stay local. A custom `GROK_HOME` is not managed. Start `grok` to sign in, or use `grok login --device-auth` over SSH. `grok inspect` shows which configuration it loaded.
+
 ## OMP
 
 Managed OMP configuration preserves deliberate routing, capability, trust-boundary, and visual choices while omitting redundant default tuning so future upstream defaults can apply.

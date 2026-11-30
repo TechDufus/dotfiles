@@ -17,6 +17,6 @@ description = "Install the Cursor agent CLI and pin its model and status line"
 run = "./bootstrap.sh"
 
 [tasks."test:cursor"]
-description = "Run the cursor statusline test"
+description = "Test Cursor launcher ownership and the status line"
 env = { PYTHONDONTWRITEBYTECODE = "1" }
-run = "python3 tests/test_statusline.py"
+run = ["bash tests/test_launchers.sh", "python3 tests/test_statusline.py"]

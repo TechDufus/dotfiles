@@ -71,13 +71,13 @@ git clone https://github.com/<you>/dotfiles ~/.dotfiles
 
 A dry run needs a compatible mise already installed. It does not pull, install prerequisites, replace live mise config or move conflicts, but mise still evaluates config templates and may update its own state and caches.
 
-A real run moves any file that blocks a link into `<target>.pre-dotfiles.<epoch>.<random>/original`. That is not a rollback: copies, merges, packages and system changes are not undone, as the README's [Bootstrap](../README.md#bootstrap) section spells out. Do the first real run on a fresh install or a VM.
+A real run moves any file that blocks a link into `<target>.pre-dotfiles.<epoch>.<random>/original`; copies, merges, packages and system changes are not undone. The full contract is in the README's [Bootstrap](../README.md#bootstrap) section. Do the first real run on a fresh install or a VM.
 
 The [validation gate](../README.md#validation) and the CI workflow work in a fork as they do here; keep them.
 
 ## Staying in sync
 
-There are no releases and no compatibility promise: `main` is whatever my machines run today. To follow it anyway:
+`main` is whatever my machines run today — see [Make it yours](../README.md#make-it-yours) for the promise. To follow it anyway:
 
 ```bash
 git remote add upstream https://github.com/TechDufus/dotfiles.git

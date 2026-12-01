@@ -210,7 +210,7 @@ Most of this repo is only useful to me, but these parts stand on their own. Each
 
 ## Make it yours
 
-Forking works, but there is no settings layer: a fork edits files. Before the first run, change the personal values — `REPO_URL`, the author names and 1Password references behind the email, SSH keys and fonts, and on Omarchy the Dvorak keymap and passwordless sudo policy — then delete the module folders you don't want and preview with `dotfiles --dry-run`. [docs/fork.md](docs/fork.md) lists every personal value and where it lives.
+Forking works, but there is no settings layer: a fork edits files. Before the first run, change the personal values — `REPO_URL`, the Git, jj and npm author names, the 1Password references behind the email, SSH keys, signing and fonts, and on Omarchy the Dvorak keymap and passwordless sudo policy — then delete the module folders you don't want and preview with `dotfiles --dry-run`. [docs/fork.md](docs/fork.md) lists every personal value and where it lives.
 
 There are no releases and no compatibility promise: `main` is whatever my machines run today.
 

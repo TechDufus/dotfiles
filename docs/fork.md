@@ -77,7 +77,7 @@ The [validation gate](../README.md#validation) and the CI workflow work in a for
 
 ## Staying in sync
 
-`main` is whatever my machines run today — see [Make it yours](../README.md#make-it-yours) for the promise. To follow it anyway:
+There are no releases and no compatibility promise: `main` is whatever my machines run today. To follow it anyway:
 
 ```bash
 git remote add upstream https://github.com/TechDufus/dotfiles.git

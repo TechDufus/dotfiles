@@ -104,7 +104,7 @@ In a terminal, `dotfiles` runs those steps one stage at a time with a live summa
 | `dotfiles --set-purpose personal` | Switch back to personal without provisioning |
 | `mise dot status` | Show the state of every managed file |
 | `MISE_TASK_RUN_AUTO_INSTALL=false mise run check` | Dry run plus module tests; use the full validation command below from `~` |
-| `update` | Profile-specific system upgrade: native `omarchy-update` or Homebrew |
+| `update` | Zsh alias: `omarchy update -y` on Omarchy, `brew update && brew upgrade && brew cleanup` on macOS; the Taskfile `update` task is Omarchy-only |
 
 <details>
 <summary>Context, dry-run, and maintenance notes</summary>
@@ -119,7 +119,7 @@ Taskfile maintenance follows the OS profile: Omarchy uses its native updater.
 
 ### Machine purpose
 
-Purpose (`work` or `personal`) is independent of the OS profile and lives in a local, untracked marker; an unmarked machine is `personal`. `dotfiles --set-purpose` only saves the marker and regenerates mise's discovery settings: it never provisions. Purpose restricts packages through mise's native `env` option; so far only Discord is personal-only. The marker, the generated settings and how to inspect them are in [docs/purpose.md](docs/purpose.md).
+Purpose (`work` or `personal`) is independent of the OS profile and lives in a local, untracked marker; an unmarked machine is `personal`. `dotfiles --set-purpose` only saves the marker and regenerates mise's discovery settings: it never provisions. The marker, the generated settings and how to inspect them are in [docs/purpose.md](docs/purpose.md).
 
 ## Gallery
 
@@ -210,13 +210,7 @@ Most of this repo is only useful to me, but these parts stand on their own. Each
 
 ## Make it yours
 
-Forking works, but there is no settings layer: a fork edits files. Before the first run, change:
-
-- `REPO_URL` in `bin/dotfiles`, or your one-liner installs this repo instead of your fork.
-- The Git, jj and npm author names, and the 1Password account and item references behind the email, SSH keys, signing and fonts.
-- On Omarchy, the Dvorak keymap and the passwordless sudo policy in `modules/system/bootstrap.sh`.
-
-Then delete the module folders you don't want and preview with `dotfiles --dry-run`. [docs/fork.md](docs/fork.md) lists every personal value and where it lives.
+Forking works, but there is no settings layer: a fork edits files. Before the first run, change the personal values — `REPO_URL`, the Git, jj and npm author names, the 1Password references behind the email, SSH keys, signing and fonts, and on Omarchy the Dvorak keymap and passwordless sudo policy — then delete the module folders you don't want and preview with `dotfiles --dry-run`. [docs/fork.md](docs/fork.md) lists every personal value and where it lives.
 
 There are no releases and no compatibility promise: `main` is whatever my machines run today.
 

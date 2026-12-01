@@ -20,11 +20,11 @@ Every window is fully opaque, focused or not; Omarchy's default translucency is 
 
 Alt+Tab opens OmaSwitch only while it is installed and enabled; on each press `cells.lua` checks the plugin folder and `shell.json`, so `omarchy plugin disable piyush.omaswitch` or `remove` hands Alt+Tab back to plain window cycling without a keybinding change or reload. To drop it for good, delete its `[bootstrap.repos]` entry and its id from `OMARCHY_PLUGINS`, then run `omarchy plugin remove piyush.omaswitch --yes`: mise never deletes a clone.
 
-The GitHub widget reads through `gh`: run `gh auth login`, then `gh auth refresh -h github.com -s notifications -s repo`. `omarchy update` does not update third-party plugins by itself, so a linked post-update hook runs `omarchy plugin update --yes`: every update brings all git-managed plugins to their latest commit, validated and rolled back on failure. `dotfiles --update` also fast-forwards them; a plain `dotfiles` run never fetches them.
+The GitHub widget reads through `gh`: run `gh auth login`, then `gh auth refresh -h github.com -s notifications -s repo`. `omarchy update` does not update third-party plugins by itself, so a linked post-update hook runs `omarchy-plugin-update --yes`: every update brings all git-managed plugins to their latest commit, validated and rolled back on failure. `dotfiles --update` also fast-forwards them; a plain `dotfiles` run never fetches them.
 
 ## liquidctl
 
-`bootstrap:liquidctl` (Omarchy) acts only on machines with a Lian Li UNI FAN SL hub (USB `0cf2:a100`); elsewhere it prints a skip line. On those machines it installs `liquidctl` from `extra`, plus a udev rule and a oneshot unit that runs `liquidctl --match "Uni SL" initialize` whenever the hub appears (boot or replug), so the fans follow the motherboard's PWM. It warns instead of failing, and repeat runs change nothing and do not prompt for sudo. Check with `liquidctl status` and `systemctl status liquidctl-lianli-uni-sl.service`.
+`bootstrap:liquidctl` (Omarchy) acts only on machines with a Lian Li UNI FAN SL hub (USB `0cf2:a100`); elsewhere it prints a skip line. On those machines it installs the `liquidctl` package (any configured repo), plus a udev rule and a oneshot unit that runs `liquidctl --match "Uni SL" initialize` whenever the hub appears (boot or replug), so the fans follow the motherboard's PWM. It warns instead of failing, and repeat runs change nothing and do not prompt for sudo. Check with `liquidctl status` and `systemctl status liquidctl-lianli-uni-sl.service`.
 
 ## Battle.net
 

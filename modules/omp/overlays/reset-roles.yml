@@ -1,0 +1,15 @@
+---
+# Clear base config.yml modelRoles so provider overlays only declare roles
+# that differ from OMP's built-in fallbacks.
+modelRoles:
+  default: null
+  smol: null
+  slow: null
+  vision: null
+  plan: null
+  commit: null
+  tiny: null
+  memory: null
+  task: null
+  advisor: null
+  widget: null

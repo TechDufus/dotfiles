@@ -2,15 +2,7 @@
 modelRoles:
   default: cursor/gemini-4-neon:xhigh
   smol: cursor/gemini-3.8-flash:low
-  tiny: cursor/gemini-3.8-flash:low
-  memory: cursor/gemini-3.8-flash:medium
-  task: cursor/gemini-4-neon:high
-  slow: cursor/gemini-4-neon:xhigh
-  plan: cursor/gemini-4-neon:xhigh
-  designer: cursor/gemini-4-neon:high
-  vision: cursor/gemini-4-neon:high
-  commit: cursor/gemini-3.8-flash:low
-  advisor: cursor/gemini-4-neon:medium
-  reviewer: cursor/gemini-4-neon:high
+  task: "@default:high"
+  advisor: "@default:medium"
 enabledModels:
   - cursor/gemini-*

@@ -1,2 +1,5 @@
 #!/bin/sh
-exec omp --config "${HOME}/.omp/agent/overlays/claude.yml" "$@"
+exec omp \
+  --config "${HOME}/.omp/agent/overlays/reset-roles.yml" \
+  --config "${HOME}/.omp/agent/overlays/claude.yml" \
+  "$@"

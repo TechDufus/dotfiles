@@ -1,14 +1,8 @@
 ---
 modelRoles:
   default: cursor/cursor-grok-4.6:xhigh
-  smol: cursor/composer-2.5-fast
-  tiny: cursor/composer-2.5-fast
-  task: cursor/cursor-grok-4.6:high
-  slow: cursor/cursor-grok-4.6:xhigh
-  plan: cursor/cursor-grok-4.6:xhigh
-  designer: cursor/cursor-grok-4.6:high
-  vision: cursor/gemini-3.1-pro:high
-  commit: cursor/composer-2.5-fast
-  advisor: cursor/cursor-grok-4.6:low
+  smol: cursor/composer-2.5
+  task: "@default:high"
+  advisor: "@default:low"
 enabledModels:
   - cursor/*

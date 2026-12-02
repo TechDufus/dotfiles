@@ -1,15 +1,11 @@
 ---
+defaultThinkingLevel: high
 modelRoles:
-  default: anthropic/claude-opus-5-5:high
+  default: anthropic/claude-opus-5-5
   smol: anthropic/claude-sonnet-5-5:low
-  tiny: anthropic/claude-sonnet-5-5:low
-  task: anthropic/claude-sonnet-5-5:high
-  slow: anthropic/claude-opus-5-5:max
-  plan: anthropic/claude-opus-5-5:max
-  designer: anthropic/claude-sonnet-5-5:high
-  vision: anthropic/claude-sonnet-5-5:high
-  commit: anthropic/claude-sonnet-5-5:low
-  advisor: anthropic/claude-sonnet-5-5:medium
-  reviewer: anthropic/claude-opus-5-5:high
+  task: "@smol:high"
+  slow: "@default:max"
+  plan: "@slow"
+  advisor: "@smol:medium"
 enabledModels:
   - anthropic/*

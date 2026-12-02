@@ -9,6 +9,7 @@
 "~/.omp/agent/WATCHDOG.md" = { source = "WATCHDOG.md" }
 
 "~/.omp/agent/overlays/herd.yml" = { source = "overlays/herd.yml" }
+"~/.omp/agent/overlays/reset-roles.yml" = { source = "overlays/reset-roles.yml" }
 "~/.omp/agent/overlays/cursor.yml" = { source = "overlays/cursor.yml" }
 "~/.omp/agent/overlays/claude.yml" = { source = "overlays/claude.yml" }
 "~/.omp/agent/overlays/claude-terra.yml" = { source = "overlays/claude-terra.yml" }

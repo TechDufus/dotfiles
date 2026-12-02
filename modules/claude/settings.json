@@ -10,7 +10,6 @@
     "oh-my-claude@oh-my-claude": true,
     "playwright@claude-plugins-official": true,
     "plugin-dev@claude-plugins-official": true,
-    "pyright-lsp@claude-plugins-official": true,
     "typescript-lsp@claude-plugins-official": true
   },
   "env": {
@@ -538,6 +537,7 @@
       "Bash(pylint:*)",
       "Bash(flake8:*)",
       "Bash(ruff:*)",
+      "Bash(ty:*)",
       "Bash(poetry:*)",
       "Bash(pipenv:*)",
       "Bash(pyenv:*)",

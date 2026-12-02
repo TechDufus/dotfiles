@@ -1,9 +1,10 @@
 {
   "python": {
-    "command": "pyright-langserver",
-    "args": ["--stdio"],
+    "command": "ty",
+    "args": ["server"],
     "extensionToLanguage": {
-      ".py": "python"
+      ".py": "python",
+      ".pyi": "python"
     }
   },
   "typescript": {

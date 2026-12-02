@@ -5,6 +5,12 @@
       "args": ["--stdio"],
       "fileTypes": [".yml", ".yaml"],
       "rootMarkers": ["ansible.cfg"]
+    },
+    "pyright": {
+      "disabled": true
+    },
+    "basedpyright": {
+      "disabled": true
     }
   }
 }

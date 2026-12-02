@@ -11,7 +11,7 @@ local lsp_servers = {
   "yamlls",
   "cssls",
   "ts_ls",
-  "pyright",
+  "ty",
   "tailwindcss",
   "astro",
   "graphql",

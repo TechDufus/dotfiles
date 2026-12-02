@@ -41,24 +41,16 @@ security:
   enabled: true
 task:
   showResolvedModelBadge: true
-  enableLsp: true
   isolation:
-    commits: ai
     enabled: true
 setupVersion: 3
 vault:
   enabled: true
-tier:
-  advisor: inherit
 eval:
   autoBackground:
     enabled: true
-computer:
-  enabled: true
 secrets:
   enabled: true
-features:
-  unexpectedStopDetection: smart
 codexResets:
   autoRedeem5h: "yes"
   autoRedeemWeekly: "yes"

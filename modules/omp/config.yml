@@ -41,6 +41,7 @@ security:
   enabled: true
 task:
   showResolvedModelBadge: true
+  enableLsp: true
   isolation:
     enabled: true
 setupVersion: 3

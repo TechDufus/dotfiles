@@ -5,3 +5,6 @@
 "pacman:fuse3" = "latest"
 # Public ansible/ansible-doc/ansible-playbook executables for the retained language server.
 "pacman:ansible-core" = "latest"
+
+[tools]
+ty = "latest"

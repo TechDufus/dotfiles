@@ -22,7 +22,6 @@ go = "latest"
 "npm:typescript-language-server" = { version = "6", postinstall = 'npm install --prefix "$MISE_TOOL_INSTALL_PATH" --save-exact --omit=dev --ignore-scripts --bin-links=false --no-audit --no-fund typescript@6' }
 "npm:yaml-language-server" = "latest"
 "npm:bash-language-server" = "latest"
-ty = "latest"
 "npm:@ansible/ansible-language-server" = "latest"
 "npm:dockerfile-language-server-nodejs" = "latest"
 "npm:@tailwindcss/language-server" = "latest"

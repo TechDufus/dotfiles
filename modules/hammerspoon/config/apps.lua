@@ -65,6 +65,10 @@ return {
     id = 'so.stencil.tern',
     summon = 't', -- [T]ern
   },
+  Windows     = {
+    id = 'com.microsoft.rdc.macos',
+    summon = 'W', -- [W]indows App
+  },
   WorkSpaces  = {
     id = 'com.amazon.workspaces',
     summon = 'w', -- AWS [W]orkSpaces

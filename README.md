@@ -159,6 +159,7 @@ Karabiner maps CapsLock to the Hammerspoon app leader: **tap CapsLock, then the 
 | `t` | Tern |
 | **`Shift+T`** | **Ghostty** |
 | **`w`** | **AWS WorkSpaces** (`com.amazon.workspaces`) |
+| **`Shift+W`** | **Windows App** |
 
 `Hyper` means Command+Option+Control+Shift; `lilHyper` omits Shift.
 

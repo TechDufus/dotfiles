@@ -18,5 +18,11 @@ dir = "{{env.HOME}}"
 run = ["mise bootstrap --dry-run --yes", "mise run --jobs 1 'test:*'"]
 
 [tasks."test:base"]
-description = "Test bin/dotfiles profile detection, conf.d linking, miserc and pull rules"
-run = "bash tests/test_bin_dotfiles.sh"
+description = "Test the dotfiles wrapper, module manifests and release audit baseline"
+run = [
+  "bash tests/test_bin_dotfiles.sh",
+  "bun test ./tests/test_check_manifests.ts",
+  "bun check-manifests.ts",
+  "python3 ../../.omp/skills/omp-release-config-audit/tests/test_check_reviewed_through.py",
+  "python3 ../../.omp/skills/omp-release-config-audit/check-reviewed-through.py >/dev/null",
+]

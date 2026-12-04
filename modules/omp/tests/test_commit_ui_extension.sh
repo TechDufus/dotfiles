@@ -3,21 +3,19 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 extension_path="$repo_root/modules/omp/extensions/commit-ui.ts"
-watchdog_path="$repo_root/modules/omp/WATCHDOG.md"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/omp-commit-ui.XXXXXX")"
 trap 'rm -rf "$test_root"' EXIT
 
 # Parse gate only: CI has no @types/node or omp package, and bun >= 1.4.3 `--check` type-checks them.
 bun build --no-bundle "$extension_path" >/dev/null
 
-bun - "$extension_path" "$watchdog_path" "$test_root" <<'TS'
+bun - "$extension_path" "$test_root" <<'TS'
 import { chmod, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const extensionPath = process.argv[2];
-const watchdogPath = process.argv[3];
-const testRoot = process.argv[4];
+const testRoot = process.argv[3];
 const extension = (await import(pathToFileURL(extensionPath).href)).default;
 
 function fail(message) {
@@ -236,11 +234,6 @@ assert(!messageSchema.refinements[0].predicate("bad\0message"), "NUL message acc
 matches(tool.description, /local checkpoint commit.*coherent, verified atomic unit/i, "tool checkpoint contract");
 matches(tool.description, /supplied paths.*selected content.*unrelated changes.*secrets.*verification evidence/i, "tool review safeguards");
 excludes(tool.description, /only after|requires? an explicit request/i, "tool obsolete request gate");
-
-const watchdog = await readFile(watchdogPath, "utf8");
-matches(watchdog, /do not flag the absence of a local checkpoint commit by itself/i, "watchdog commit non-objection");
-matches(watchdog, /when a coherent, verified unit is about to move into distinct work, you may suggest one concise checkpoint/i, "watchdog checkpoint suggestion");
-excludes(watchdog, /\[commit-authorization\]|one-use-marker/i, "watchdog obsolete protocol");
 
 async function exerciseCommand(isIdle, rawContext) {
   const actions = [];

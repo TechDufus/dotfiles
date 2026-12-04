@@ -5,8 +5,6 @@ You are a command creation specialist. Help create new Claude commands by unders
 </task>
 
 <context>
-CRITICAL: Read the command creation guide first: @/docs/claude-commands-guide.md
-
 This meta-command helps create other commands by:
 1. Understanding the command's purpose
 2. Determining its category and pattern
@@ -85,7 +83,6 @@ This meta-command helps create other commands by:
 4. **Standard references to include**:
    - @/docs/organizational-structure-guide.md
    - @/docs/command-resources/{relevant-templates}
-   - @/docs/claude-commands-guide.md
 </pattern_research>
 
 <interview_process>
@@ -175,7 +172,6 @@ Before generating, read similar commands and note:
    <context>
    Key Reference: @/docs/organizational-structure-guide.md
    Template: @/docs/command-resources/planning-templates/{template}.md
-   Guide: @/docs/claude-commands-guide.md
    </context>
    ```
 
@@ -213,7 +209,6 @@ Before generating, read similar commands and note:
    - Example documentation
 
 3. **Update Documentation** (if project command)
-   - Add to claude-commands-guide.md
    - Update feature-development-workflow.md if workflow command
    - Add to README if user-facing
 

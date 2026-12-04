@@ -37,6 +37,10 @@ MISE_TASK_RUN_AUTO_INSTALL=false MISE_AUTO_ENV=true mise run bootstrap:omp
 
 Start a new OMP session after installation, then invoke Impeccable with `/skill:impeccable critique the settings page` or another subcommand. Installation is user-wide; `init` and `document` create project-specific `PRODUCT.md` and `DESIGN.md` context only when requested. The bootstrap does not enable Impeccable hooks or live mode.
 
+## Rex
+
+On macOS 15 or later, `bootstrap:rex` installs [Superlogical Rex](https://www.superlogical.com/rex/download) in `/Applications` from the signed vendor disk image. It preserves an existing `Rex.app` in `/Applications` or `~/Applications` and doesn't change your default terminal. Omarchy is unchanged; Superlogical does not yet ship a Linux desktop client.
+
 ## Tern
 
 Native mise merges and the bootstrap reset both use the standard Tern roots: `~/Library/Application Support/Tern` on macOS and `~/.config/tern` on Linux. `TERN_CONFIG_DIR` and a custom `XDG_CONFIG_HOME` are not supported by this module; the old role's alternate-root behavior is not carried forward.

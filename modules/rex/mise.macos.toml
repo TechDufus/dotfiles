@@ -1,0 +1,3 @@
+[tasks."bootstrap:rex"]
+description = "Install Superlogical Rex from its macOS disk image if missing"
+run = "bash bootstrap.sh"

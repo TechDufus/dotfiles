@@ -2,6 +2,10 @@
 
 Notes on app modules whose behavior is not obvious from their config. Omarchy-only pieces are in [omarchy.md](omarchy.md).
 
+## Antigravity CLI
+
+Google's [Antigravity CLI](https://antigravity.google/docs/cli/getting-started) launches with `agy`. On macOS, `packages` installs it as the `antigravity-cli` mise tool (`aqua:google-antigravity/antigravity-cli`); update it with `mise up antigravity-cli`. On Omarchy, nothing is declared: Omarchy's `/etc/mise/conf.d/omarchy-tools.toml` already provides the same tool, installed on first run of `agy` and auto-updated every four hours. This avoids [Google's install script](https://antigravity.google/cli/install.sh), which edits shell profiles. Settings, credentials, and sessions stay local. Start `agy` to sign in; it shares sign-in with the Antigravity app and IDE extensions.
+
 ## Grok Build
 
 [Cursor’s CLI overview](https://cursor.com/docs/cli/overview) now leads to [Grok Build](https://docs.x.ai/build/overview). Launch it with `grok`, not `grok-build`. Both Grok and older Cursor installs can provide `agent`; use `cursor-agent` when you specifically want the Cursor launcher. Dotfiles does not switch Cursor channels, migrate accounts, or change OMP’s Cursor provider.

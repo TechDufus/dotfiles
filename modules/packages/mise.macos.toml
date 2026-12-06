@@ -30,3 +30,9 @@
 "brew-cask:podman-desktop" = "latest"
 # Client for streaming the Omarchy desktop through Sunshine (installed there with Omarchy).
 "brew-cask:moonlight" = "latest"
+
+# Antigravity CLI (`agy`). Omarchy already ships it as a lazy, auto-updating mise tool in
+# /etc/mise/conf.d/omarchy-tools.toml; a global declaration there would override those options,
+# so only macOS declares it.
+[tools]
+antigravity-cli = "latest"

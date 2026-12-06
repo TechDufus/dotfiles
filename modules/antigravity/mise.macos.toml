@@ -1,0 +1,5 @@
+# Omarchy already ships antigravity-cli as a lazy, auto-updating mise tool in
+# /etc/mise/conf.d/omarchy-tools.toml; a global declaration there would override those options,
+# so only macOS declares it.
+[tools]
+antigravity-cli = "latest"

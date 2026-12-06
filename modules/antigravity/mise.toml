@@ -1,0 +1,10 @@
+[dotfiles]
+# agy rewrites settings.json on startup and on every /config change, and stores trusted
+# folders, grants and sign-in choices there, so the managed keys are merged, never linked.
+# Only non-default values: agy strips keys set to their defaults, which would undo the merge.
+# permissions.ask is replaced as a whole; the allow and deny lists agy fills in stay local.
+"~/.gemini/antigravity-cli/settings.json/managed" = { source = "settings.json", merge = true }
+"~/.gemini/antigravity-cli/settings.json" = { permissions = "0600" }
+
+# Same global preferences as OMP.
+"~/.gemini/AGENTS.md" = { source = "../omp/AGENTS.md" }

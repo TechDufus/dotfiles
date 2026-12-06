@@ -4,7 +4,9 @@ Notes on app modules whose behavior is not obvious from their config. Omarchy-on
 
 ## Antigravity CLI
 
-Google's [Antigravity CLI](https://antigravity.google/docs/cli/getting-started) launches with `agy`. On macOS, `packages` installs it as the `antigravity-cli` mise tool (`aqua:google-antigravity/antigravity-cli`); update it with `mise up antigravity-cli`. On Omarchy, nothing is declared: Omarchy's `/etc/mise/conf.d/omarchy-tools.toml` already provides the same tool, installed on first run of `agy` and auto-updated every four hours. This avoids [Google's install script](https://antigravity.google/cli/install.sh), which edits shell profiles. Settings, credentials, and sessions stay local. Start `agy` to sign in; it shares sign-in with the Antigravity app and IDE extensions.
+Google's [Antigravity CLI](https://antigravity.google/docs/cli/getting-started) launches with `agy`. On macOS, the `antigravity` module installs it as the `antigravity-cli` mise tool (`aqua:google-antigravity/antigravity-cli`); update it with `mise up antigravity-cli`. On Omarchy, the module declares no tool: Omarchy's `/etc/mise/conf.d/omarchy-tools.toml` already provides the same tool, installed on first run of `agy` and auto-updated every four hours. This avoids [Google's install script](https://antigravity.google/cli/install.sh), which edits shell profiles. Start `agy` to sign in; it shares sign-in with the Antigravity app and IDE extensions.
+
+The module merges a few keys into `~/.gemini/antigravity-cli/settings.json`: the terminal sandbox, desktop notifications, messages sent mid-turn reaching the agent at its next step, no tips or feedback surveys, and an `ask` rule for `git push`, `jj git push`, `gh pr create`, `gh pr merge`, and `gh release`. `agy` rewrites that file itself and strips keys set to their defaults, so only non-default values are managed. The managed `ask` list replaces any `ask` rules saved locally; the `allow` and `deny` lists filled in from permission prompts, the model, trusted folders, and sign-in choices stay local. `~/.gemini/AGENTS.md` links to the same global preferences as OMP.
 
 ## Grok Build
 

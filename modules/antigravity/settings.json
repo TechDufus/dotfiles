@@ -1,0 +1,16 @@
+{
+  "enableTerminalSandbox": true,
+  "notifications": true,
+  "permissions": {
+    "ask": [
+      "command(git push)",
+      "command(jj git push)",
+      "command(gh pr create)",
+      "command(gh pr merge)",
+      "command(gh release)"
+    ]
+  },
+  "queuedMessages": "send-immediately",
+  "showFeedbackSurvey": false,
+  "showTips": false
+}

@@ -39,16 +39,18 @@ export async function rosterText(): Promise<string> {
 		`${name}${name === defaultName ? " (default)" : ""}: ${members.join(", ")}`)].join("\n");
 }
 
-export async function selectMembers(cabinet?: string, members?: string[]): Promise<string[]> {
+export async function selectMembers(cabinet?: string | null, members?: string[] | null): Promise<string[]> {
 	const { cabinets, defaultName } = await readRoster();
-	if (members !== undefined) {
+	const selectedCabinet = cabinet === null || cabinet === "" ? undefined : cabinet;
+	const selectedMembers = members && members.length > 0 ? members : undefined;
+	if (selectedMembers !== undefined) {
 		const allowed = new Set(Array.from(cabinets.values()).flat());
-		if (cabinet !== undefined || !members.length || new Set(members).size !== members.length || !members.every(m => allowed.has(m))) {
+		if (selectedCabinet !== undefined || new Set(selectedMembers).size !== selectedMembers.length || !selectedMembers.every(m => allowed.has(m))) {
 			throw new Error("Choose a cabinet or a nonempty list of unique, rostered members, not both.");
 		}
-		return members;
+		return selectedMembers;
 	}
-	const selected = cabinets.get(cabinet ?? defaultName);
+	const selected = cabinets.get(selectedCabinet ?? defaultName);
 	if (!selected) throw new Error("Unknown cabinet. Use /council to see the current roster.");
 	return selected;
 }

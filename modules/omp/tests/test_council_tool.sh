@@ -109,8 +109,10 @@ const cancelResult = await invoke({}, aborted.signal);
 assert.match(cancelResult.content[0].text, /cancelled/i);
 assert.deepEqual(await calls(), [], "aborted calls do not launch reviewers");
 
-const result = await invoke();
+const result = await invoke({}, undefined, { ...params, cabinet: "deep", members: [], base: "", head: "" });
 assert.deepEqual(await calls(), ["omp-codex", "omp-google"]);
+assert.equal(result.details?.cabinet, "deep", "empty strict-mode members array preserves named cabinet");
+assert.equal(result.details?.scope?.kind, "working-tree", "empty strict-mode base/head preserves working-tree scope");
 const codexInput = await readFile(join(bin, "input-omp-codex"), "utf8");
 const googleInput = await readFile(join(bin, "input-omp-google"), "utf8");
 assert.equal(codexInput, googleInput, "all reviewers receive the identical frozen packet");
@@ -138,9 +140,11 @@ assert.equal(result.details?.members?.[1]?.status, "failed");
 // Verify native TSP node rendering (call, waiting, thinking, final collapsed/expanded, and fallback text).
 const mockMake = (type, props, key) => ({ type, props, key });
 const mockRt = { jsx: mockMake, jsxs: mockMake };
-const callTree = renderCouncilCall({ brief: "Check\tlock\u001b[31m order", cabinet: "deep" }, mockRt);
+const callTree = renderCouncilCall({ brief: "Check\tlock\u001b[31m order", cabinet: "deep", members: [], base: "", head: "" }, mockRt);
 assert.equal(callTree.type, "col");
 assert.doesNotMatch(JSON.stringify(callTree), /\u001b/, "rendered call sanitizes control characters");
+const defaultCallTree = renderCouncilCall({ cabinet: "", members: [], base: null, head: null }, mockRt);
+assert.match(JSON.stringify(defaultCallTree), /default cabinet.*working tree/);
 
 const waitingUpdate = updates.find(u => u.details?.members?.some(m => m.phase === "waiting"));
 assert.ok(waitingUpdate, "captured live waiting progress snapshot");
@@ -150,6 +154,20 @@ assert.ok(waitingAgents.some(a => a.props.task === "Reviewing" && /Waiting for m
 
 const runningUpdate = updates.find(u => u.details?.stage === "running" && u.details.members.some(m => m.phase === "thinking"));
 assert.ok(runningUpdate, "captured live thinking progress snapshot");
+
+// Strict-mode empty/null option handling and conflict rejection.
+await assert.rejects(
+  () => invoke({}, undefined, { ...params, cabinet: "deep", members: ["omp-codex"] }),
+  /Choose a cabinet or a nonempty list/,
+);
+await writeFile(ledger, "");
+const memberOnly = await invoke({}, undefined, { ...params, cabinet: "", members: ["omp-codex"], base: null, head: null });
+assert.deepEqual(await calls(), ["omp-codex"]);
+assert.equal(memberOnly.details?.cabinet, undefined);
+await writeFile(ledger, "");
+const strictDefault = await invoke({}, undefined, { ...params, cabinet: null, members: [], base: null, head: null });
+assert.deepEqual(await calls(), ["omp-codex", "omp-google"]);
+assert.equal(strictDefault.details?.cabinet, undefined);
 const runningTree = renderCouncilResult(runningUpdate, { expanded: false, isPartial: true }, mockRt);
 assert.equal(runningTree.type, "col");
 const runningAgents = runningTree.props.children.slice(1);

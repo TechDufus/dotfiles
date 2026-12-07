@@ -40,10 +40,10 @@ export interface CouncilDetails {
 
 export interface CouncilCallArgs {
 	brief?: string;
-	cabinet?: string;
-	members?: string[];
-	base?: string;
-	head?: string;
+	cabinet?: string | null;
+	members?: string[] | null;
+	base?: string | null;
+	head?: string | null;
 }
 
 export interface CouncilToolResultLike {
@@ -188,9 +188,11 @@ function memberStats(member: CouncilMemberState, updatedAt: number): Record<stri
 	return Object.keys(stats).length ? stats : undefined;
 }
 
-export function buildScope(base?: string, head?: string): CouncilScope {
-	if (head !== undefined) return { kind: "pr", base, head };
-	if (base !== undefined) return { kind: "base", base };
+export function buildScope(base?: string | null, head?: string | null): CouncilScope {
+	const baseRef = base === null || base === "" ? undefined : base;
+	const headRef = head === null || head === "" ? undefined : head;
+	if (headRef !== undefined) return { kind: "pr", base: baseRef, head: headRef };
+	if (baseRef !== undefined) return { kind: "base", base: baseRef };
 	return { kind: "working-tree" };
 }
 
@@ -199,7 +201,7 @@ export function renderCouncilCall(args: CouncilCallArgs | undefined, rt: JsxRunt
 	const scope = buildScope(args?.base, args?.head);
 	const target = args?.members?.length
 		? args.members.join(", ")
-		: args?.cabinet ?? "default cabinet";
+		: (args?.cabinet || "default cabinet");
 	const spans: Array<{ t: string; s?: string }> = [
 		{ t: "Council", s: "toolTitle strong" },
 		{ t: ` · ${target}`, s: "muted" },

@@ -117,7 +117,14 @@ export async function capturePacket(
   base: string | undefined,
   context: Array<{ path: string; start: number; end: number }>,
   brief: string,
+  head?: string,
 ): Promise<string> {
+  if (head !== undefined) {
+    const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+    if (!base || !oid.test(base) || !oid.test(head)) {
+      throw new Error("PR review requires full base and head commit IDs.");
+    }
+  }
   let size = Buffer.byteLength(brief);
   const limitError = () => new Error("Council packet exceeds the 2 MiB review limit.");
   if (size > PACKET_LIMIT) throw limitError();
@@ -146,7 +153,8 @@ export async function capturePacket(
     gitOutput(git, dir, env, args, action, allowNoMatch);
   const commit = async (ref: string, action: string) =>
     (await run(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], action)).trim();
-  let against = await commit("HEAD", "Cannot resolve HEAD for council review");
+  const tip = await commit(head ?? "HEAD", "Cannot resolve council head to a commit");
+  let against = tip;
   if (base !== undefined) {
     const requested = await commit(base, "Cannot resolve council base to a commit");
     against = (await run(["merge-base", against, requested], "Cannot find a merge base for council review")).trim();
@@ -167,7 +175,8 @@ export async function capturePacket(
   if (index) env.GIT_CONFIG_COUNT = String(index);
   const patch = await run([
     "diff", "--patch", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
-    "--ignore-submodules=dirty", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", against, "--",
+    "--ignore-submodules=dirty", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", against,
+    ...(head === undefined ? [] : [tip]), "--",
   ], "Cannot capture the tracked Git diff for council review");
   if (!patch) return "";
 
@@ -177,19 +186,24 @@ export async function capturePacket(
     if (size > PACKET_LIMIT) throw limitError();
     parts.push(text);
   };
+  if (head !== undefined) append(`\n\nPR base: ${base}\nPR head: ${tip}\nMerge base: ${against}`);
   append("\n\nTracked Git diff:\n");
   append(patch);
   if (context.length) {
     const top = (await run(["rev-parse", "--show-toplevel"], "Cannot locate the repository root")).slice(0, -1);
-    const readIndex = (args: string[], action: string) => gitOutput(git, top, env, args, action);
+    const atRoot = (args: string[], action: string) => gitOutput(git, top, env, args, action);
+    const source = head === undefined ? "the Git index" : `PR head ${tip}`;
     for (const { path, start, end } of context) {
       const label = JSON.stringify(path);
-      const entry = await readIndex(["ls-files", "--stage", "-z", "--", `:(top,literal)${path}`], `Cannot look up ${label} in the Git index`);
-      const match = /^100(?:644|755) ([0-9a-f]+) 0\t/.exec(entry);
+      const action = `Cannot look up ${label} in ${source}`;
+      const entry = head === undefined
+        ? await atRoot(["ls-files", "--stage", "-z", "--", `:(top,literal)${path}`], action)
+        : await atRoot(["--literal-pathspecs", "ls-tree", "-z", tip, "--", path], action);
+      const match = (head === undefined ? /^100(?:644|755) ([0-9a-f]+) 0\t/ : /^100(?:644|755) blob ([0-9a-f]+)\t/).exec(entry);
       if (!match || entry.slice(match[0].length) !== `${path}\0`) {
-        throw new Error(`Context path ${label} is not a tracked regular file in the Git index.`);
+        throw new Error(`Context path ${label} is not a tracked regular file in ${source}.`);
       }
-      const blob = await readIndex(["cat-file", "blob", match[1]], `Cannot read text for ${label} from the Git index`);
+      const blob = await atRoot(["cat-file", "blob", match[1]], `Cannot read text for ${label} from ${source}`);
       if (blob.includes("\0")) throw new Error(`Context path ${label} is binary.`);
       let offset = 0;
       let from = 0;
@@ -199,7 +213,7 @@ export async function capturePacket(
         const newline = blob.indexOf("\n", offset);
         offset = newline === -1 ? blob.length : newline + 1;
       }
-      append(`\n\nContext ${label}:${start}-${end} (index):\n`);
+      append(`\n\nContext ${label}:${start}-${end} (${head === undefined ? "index" : "PR head"}):\n`);
       append(blob.slice(from, offset));
     }
   }

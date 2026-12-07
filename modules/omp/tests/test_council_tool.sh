@@ -50,9 +50,10 @@ const tracked = join(repo, "tracked.txt");
 const git = (...args) => {
   const result = Bun.spawnSync(["git", ...args], { cwd: repo, stderr: "pipe" });
   assert.equal(result.exitCode, 0, `git ${args.join(" ")}: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim();
 };
 process.chdir(repo);
-git("init", "-q");
+git("init", "-q", "-b", "main");
 await writeFile(tracked, "baseline diff fixture\n");
 await writeFile(join(repo, "caller.txt"), "not selected\nselected caller marker\n");
 git("add", ".");
@@ -68,8 +69,8 @@ assert.ok(execute, "OMP exposes the council review tool");
 const brief = "Check lock order\twith literal \u001b[31m and \\t.";
 const displayedBrief = String.raw`Check lock order\twith literal \u{1b}[31m and \\t.`;
 const params = { brief, context: [{ path: "caller.txt", start: 2, end: 2 }] };
-async function invoke(interact, overrides = {}, signal = new AbortController().signal) {
-  return await execute("fixture-call", params, signal, undefined, {
+async function invoke(interact, overrides = {}, signal = new AbortController().signal, request = params) {
+  return await execute("fixture-call", request, signal, undefined, {
     cwd: repo, mode: "tui", agent: { kind: "main" }, hasUI: true, toolContext: { hasUI: true },
     ...overrides,
     ui: {
@@ -154,5 +155,30 @@ assert.equal(reports[1].member, "omp-google");
 assert.equal(reports[1].report, undefined);
 assert.match(reports[1].error, /\S/);
 assert.doesNotMatch(JSON.stringify(result), /selected caller marker|frozen diff fixture/);
+
+// The session stays on the PR base; neither its branch nor its index is the PR head.
+git("switch", "-q", "--detach");
+await writeFile(tracked, "change belonging to the PR\n");
+git("add", "tracked.txt");
+git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "PR");
+const head = git("rev-parse", "HEAD");
+git("switch", "-q", "main");
+await writeFile(join(repo, "caller.txt"), "base-only change\nbase-only excerpt\n");
+git("add", "caller.txt");
+git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base advanced independently");
+const base = git("rev-parse", "HEAD");
+const previewPR = () => invoke(({ render, press }) => {
+  const packet = render().join("\n");
+  assert.match(packet, /^\+change belonging to the PR$/m);
+  assert.match(packet, /^selected caller marker$/m, "excerpt comes from the PR head");
+  assert.doesNotMatch(packet, /base-only|unrelated staged|unrelated unstaged/);
+  assert.ok(packet.includes(base) && packet.includes(head), "operator sees both pinned commits");
+  press("\x1b");
+}, {}, undefined, { ...params, base, head });
+assert.match((await previewPR()).content[0].text, /cancelled/i, "clean base checkout still previews the PR");
+await writeFile(join(repo, "caller.txt"), "unrelated staged\nunrelated staged excerpt\n");
+git("add", "caller.txt");
+await writeFile(tracked, "unrelated unstaged\n");
+assert.match((await previewPR()).content[0].text, /cancelled/i);
 console.log("council tool tests passed");
 TS

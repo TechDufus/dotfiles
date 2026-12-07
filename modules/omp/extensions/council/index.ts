@@ -19,7 +19,7 @@ export default function council(pi: ExtensionAPI): void {
 				const request = raw.trim();
 				if (!request || request === "list") return ctx.ui.notify(roster, "info");
 				if (["help", "--help", "-h"].includes(request)) {
-					return ctx.ui.notify("/council [cabinet] review [--base REF | --working-tree] [--with A,B] [focus]", "info");
+					return ctx.ui.notify("/council [cabinet] review [pr://N | --base REF | --working-tree] [--with A,B] [focus]", "info");
 				}
 				if (!ctx.hasUI) throw new Error("Council review requires interactive packet approval.");
 				// sendUserMessage does not expand slash commands. Load the same shipped

@@ -80,9 +80,10 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 			context: z.array(z.object({ path: z.string(), start: z.number().int().positive(), end: z.number().int().positive() })),
 			cabinet: z.string().optional().describe("Use a named cabinet instead of the default; omit when selecting members."),
 			members: z.array(z.string()).optional().describe("Explicit rostered recipients; omit when selecting a cabinet."),
-			base: z.string().optional().describe("Compare against the merge base of this ref and HEAD; omit to compare against HEAD."),
+			base: z.string().optional().describe("Working tree: comparison base ref. PR: full base commit ID from the PR."),
+			head: z.string().optional().describe("Review this exact PR head commit instead of the working tree. Requires the full PR base and head commit IDs."),
 		}),
-		async execute(_id, { brief, context, cabinet, members, base }, signal, _update, ctx) {
+		async execute(_id, { brief, context, cabinet, members, base, head }, signal, _update, ctx) {
 			if (ctx.mode !== "tui" || ctx.agent.kind !== "main" || !ctx.hasUI || !ctx.toolContext?.hasUI) {
 				return text("Council review requires a main session with local interactive approval. Nothing was sent.");
 			}
@@ -93,7 +94,7 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 			try {
 				const recipients = await selectMembers(cabinet, members);
 				if (signal?.aborted) return cancelled();
-				const packet = await capturePacket(ctx.cwd, base, context, brief);
+				const packet = await capturePacket(ctx.cwd, base, context, brief, head);
 				if (signal?.aborted) return cancelled();
 				if (!packet) return text("No tracked changes in the selected scope. Nothing was sent.");
 				const approved = await approve(ctx, recipients, packet, signal);

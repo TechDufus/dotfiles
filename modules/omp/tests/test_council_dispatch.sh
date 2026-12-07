@@ -84,6 +84,15 @@ try {
   assert.ok(packet.includes('Context "test/caller.test.ts":1-1 (index):\nassertApiContract();\n'));
   assert.ok(packet.includes('Context ":(glob)*":1-1 (index):\nliteral path\n'));
   assert.doesNotMatch(packet, /not requested/);
+  const base = git("rev-parse", "baseline").toString().trim();
+  const prExcerpt = (path: string) => capturePacket(local("subdir"), base, [{ path, start: 1, end: 1 }], brief, gitlink);
+  assert.ok((await prExcerpt(":(glob)*")).includes("literal path\n"));
+  for (const path of ["link.txt", "test", "untracked.txt"]) {
+    await assert.rejects(() => prExcerpt(path), /not a tracked regular file.*PR head/i);
+  }
+  await assert.rejects(() => capturePacket(repo, undefined, [], brief, gitlink), /full base and head commit IDs/i);
+  await assert.rejects(() => capturePacket(repo, base, [], brief, "feature"), /full base and head commit IDs/i);
+  await assert.rejects(() => capturePacket(repo, base, [], brief, "f".repeat(40)), /cannot resolve council head/i);
   const excerpt = (path: string, start = 1, end = start) => capturePacket(repo, undefined, [{ path, start, end }], brief);
   await assert.rejects(() => capturePacket(repo, "--output=ARGUMENT_INJECTION", [], brief), /base.*commit/i);
   for (const path of ["link.txt", "untracked.txt", "test", "missing.txt", "gitlink"]) {

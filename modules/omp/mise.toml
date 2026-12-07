@@ -4,6 +4,7 @@
 "~/.omp/agent/overlays" = { permissions = "0700" }
 
 "~/.omp/agent/config.yml" = { source = "config.yml" }
+"~/.omp/agent/cabinets.yml" = { source = "cabinets.yml" }
 "~/.omp/agent/lsp.json" = { source = "lsp.json" }
 "~/.omp/agent/RULES.md" = { source = "RULES.md" }
 "~/.omp/agent/WATCHDOG.md" = { source = "WATCHDOG.md" }
@@ -16,6 +17,7 @@
 "~/.omp/agent/overlays/claude-fable.yml" = { source = "overlays/claude-fable.yml" }
 "~/.omp/agent/overlays/codex.yml" = { source = "overlays/codex.yml" }
 "~/.omp/agent/overlays/google.yml" = { source = "overlays/google.yml" }
+"~/.omp/agent/overlays/muse.yml" = { source = "overlays/muse.yml" }
 
 "~/.omp/agent/extensions" = { source = "extensions", mode = "symlink-each" }
 
@@ -32,6 +34,7 @@
 "~/.local/bin/omp-claude-fable" = { source = "bin/omp-claude-fable" }
 "~/.local/bin/omp-codex" = { source = "bin/omp-codex" }
 "~/.local/bin/omp-google" = { source = "bin/omp-google" }
+"~/.local/bin/omp-muse" = { source = "bin/omp-muse" }
 
 "~/.omp/agent/AGENTS.md" = { source = "AGENTS.md" }
 
@@ -51,4 +54,4 @@ run = "./bootstrap.sh"
 
 [tasks."test:omp"]
 description = "Run the omp extension tests"
-run = ["bash tests/test_herd_extension.sh", "bash tests/test_commit_ui_extension.sh"]
+run = ["bash tests/test_herd_extension.sh", "bash tests/test_commit_ui_extension.sh", "bash tests/test_council_command.sh", "bash tests/test_council_dispatch.sh"]

@@ -32,6 +32,7 @@ Provider overlays only declare roles that differ from OMP's built-in fallbacks (
 - `omp-claude-terra` stacks on `claude.yml`, overriding `advisor` to `openai-codex/gpt-6.1-terra:low` and adding Terra to `enabledModels`.
 - `omp-cursor` defaults to `cursor/cursor-grok-4.6:xhigh` (`task` `high`, `advisor` `low`), uses `cursor/composer-2.5` for `smol` and lightweight roles, and scopes the picker to `cursor/*`.
 - `omp-google` runs Gemini models through Cursor and requires Cursor access, not a Google API key. It defaults to `cursor/gemini-4-neon:xhigh` (`task` `high`, `advisor` `medium`), uses `cursor/gemini-3.8-flash:low` for `smol` and lightweight roles, and scopes the picker to `cursor/gemini-*` (including the 1M-context Neon variant). Plain `omp` keeps its usual routing.
+- `omp-muse` runs Meta's Muse through Cursor. It defaults to `cursor/muse-wonder-1.0:high`, uses Muse Spark 1.3 for lightweight roles, and scopes the picker to `cursor/muse-*`. It does not launch Grok Build.
 
 `omp-claude-sol` was renamed to `omp-claude-terra`. On older installs, `~/.local/bin/omp-claude-sol` and `~/.omp/agent/overlays/claude-sol.yml` may remain as dangling symlinks because targeted mise apply creates the new names without pruning the old paths. Inspect these paths before removing them; remove only obsolete managed symlinks, not custom files.
 
@@ -42,6 +43,19 @@ MISE_TASK_RUN_AUTO_INSTALL=false MISE_AUTO_ENV=true mise run bootstrap:omp
 ```
 
 Start a new OMP session after installation, then invoke Impeccable with `/skill:impeccable critique the settings page` or another subcommand. Installation is user-wide; `init` and `document` create project-specific `PRODUCT.md` and `DESIGN.md` context only when requested. The bootstrap does not enable Impeccable hooks or live mode.
+
+### Council
+
+Edit [`modules/omp/cabinets.yml`](../modules/omp/cabinets.yml) to change the default cabinet or its members. Mise links it to `~/.omp/agent/cabinets.yml`; the Council extension reads that file before each user prompt and independently on each `/council` invocation. Once the extension is loaded, roster edits need no restart. A missing or invalid roster disables reviews rather than reusing old members. A project's own `cabinets.yml` cannot change the recipients.
+
+- `/council` — show the current cabinets without contacting reviewers.
+- `/council review` — review tracked changes against `HEAD` with the default cabinet.
+- `/council review --with omp-google,omp-muse` — use only these members for this review; both must already appear in the roster.
+- `/council quick review --base main` — use the smaller cabinet; review the working tree against its merge base with `main`.
+
+Reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
+
+The prompt for each reviewer contains the same captured patch and review focus. Untracked files are not included. Inspect the scope and recipients before approving: the review sends code to each wrapper's configured provider. `omp` means the current base OMP configuration, not a permanently pinned Astra model. The command runs temporary, tool-disabled OMP reviewers through `acpx` in parallel; it doesn't open Tern panes or apply fixes. Failed seats are reported, not replaced.
 
 ## Rex
 

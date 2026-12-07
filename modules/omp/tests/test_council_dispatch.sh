@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+bun - "$repo_root/modules/omp/extensions/council/review.ts" <<'TS'
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const { reviewPacket, runCouncil } = await import(pathToFileURL(process.argv[2]).href);
+const fixture = mkdtempSync(join(realpathSync("/tmp"), "omp council dispatch-"));
+const repo = join(fixture, "workspace");
+const home = join(fixture, "user home");
+const bin = join(fixture, "bin");
+const wrappers = join(home, ".local", "bin");
+const cwd = process.cwd();
+const bunDir = dirname(process.execPath);
+const systemPath = `${bunDir}:/usr/bin:/bin`;
+const local = (name: string) => join(repo, name);
+const marker = join(fixture, "external-diff-ran");
+const trapScript = join(fixture, "diff-probe");
+const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env: { HOME: home, PATH: systemPath }, stdio: "pipe" });
+
+try {
+  for (const dir of [repo, home, bin, wrappers]) mkdirSync(dir, { recursive: true });
+  git("init", "-q", "-b", "baseline");
+  git("config", "user.name", "Council Fixture");
+  git("config", "user.email", "council@example.invalid");
+  writeFileSync(local("staged.txt"), "before-stage\n");
+  writeFileSync(local("unstaged.txt"), "before-worktree\n");
+  writeFileSync(local(".gitattributes"), "unstaged.txt diff=fixture filter=fixture\n");
+  git("add", ".");
+  git("commit", "-qm", "Initial snapshot");
+  writeFileSync(local("base-only.txt"), "independent upstream change\n");
+  git("add", "base-only.txt");
+  git("commit", "-qm", "Upstream advance");
+  git("switch", "-q", "-c", "feature", "HEAD^");
+  writeFileSync(local("committed.txt"), "committed branch change\n");
+  git("add", "committed.txt");
+  git("commit", "-qm", "Feature advance");
+  writeFileSync(local("staged.txt"), "staged change\n");
+  git("add", "staged.txt");
+  writeFileSync(local("unstaged.txt"), "unstaged change\n");
+  writeFileSync(local("untracked.txt"), "never leave the repo\n");
+  mkdirSync(local("subdir"));
+  writeFileSync(trapScript, `#!/bin/sh\ntouch '${marker}'\ncat\n`, { mode: 0o700 });
+  const diffProbe = `'${trapScript}'`;
+  git("config", "diff.external", diffProbe);
+  git("config", "diff.fixture.textconv", diffProbe);
+  git("config", "filter.fixture.clean", diffProbe);
+
+  process.env.HOME = home;
+  process.env.PATH = `${bin}:${systemPath}`;
+  const againstHead = await reviewPacket(local("subdir"));
+  assert.match(againstHead, /^\+staged change$/m);
+  assert.match(againstHead, /^\+unstaged change$/m);
+  assert.doesNotMatch(againstHead, /committed\.txt|base-only\.txt|untracked\.txt/);
+  const packet = await reviewPacket(repo, "baseline");
+  assert.match(packet, /^\+committed branch change$/m);
+  assert.match(packet, /^\+staged change$/m);
+  assert.match(packet, /^\+unstaged change$/m);
+  assert.doesNotMatch(packet, /base-only\.txt|untracked\.txt/);
+  await assert.rejects(() => reviewPacket(repo, "--output=ARGUMENT_INJECTION"), /base.*commit/i);
+  assert.equal(existsSync(marker), false, "Git ran an external diff, textconv, or clean driver");
+
+  // Real lookups: an executable in HOME is preferred over a same-named PATH executable,
+  // and project PATH entries cannot provide the acpx runner or underlying omp.
+  // Tool installations can have their own Git root (for example Homebrew).
+  git("init", "-q", bin);
+  for (const file of [join(bin, "omp"), join(bin, "omp-codex"), ...["omp-codex", "omp-muse", "omp-cancel"].map(name => join(wrappers, name))]) {
+    writeFileSync(file, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+  }
+  writeFileSync(join(bin, "acpx"), `#!/usr/bin/env bun
+import { dirname, join } from "node:path";
+import { readdirSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const at = (key) => args[args.indexOf(key) + 1];
+const agent = at("--agent");
+const member = agent.match(/\\/(omp(?:-[a-z]+)?)" /)?.[1];
+if (!member) process.exit(91);
+const resultDir = dirname(dirname(process.argv[1]));
+const state = { args, pid: process.pid, cwd: process.cwd(), entries: readdirSync(process.cwd()), prompt: await Bun.stdin.text(),
+  inheritedControl: Object.keys(process.env).filter(key => ["PI_CONFIG_FILES", "PI_CODING_AGENT_DIR", "ACPX_PERF_METRICS_FILE", "NODE_OPTIONS"].includes(key)),
+  mcp: JSON.parse(readFileSync(at("--mcp-config"), "utf8")),
+  settings: Bun.YAML.parse(readFileSync(agent.match(/"--config" "([^"]+)"/)[1], "utf8")),
+};
+const recordPath = join(resultDir, member + ".json");
+writeFileSync(recordPath + ".tmp", JSON.stringify(state));
+renameSync(recordPath + ".tmp", recordPath);
+if (member === "omp-cancel") {
+  setInterval(() => {}, 1000);
+} else {
+  // Each reviewer must get as far as receiving the prompt before anyone can report.
+  for (let i = 0; i < 200 && ["omp", "omp-codex", "omp-muse"].some(m => !existsSync(join(resultDir, m + ".json"))); ++i) {
+    await Bun.sleep(10);
+  }
+  if (["omp", "omp-codex", "omp-muse"].some(m => !existsSync(join(resultDir, m + ".json")))) process.exit(92);
+  if (member === "omp-muse") {
+    console.log("partial report must not be kept");
+    console.error("PRIVATE_TEST_DIAGNOSTIC");
+    process.exit(3);
+  }
+  console.log(member + " completed independent review");
+}
+`, { mode: 0o700 });
+
+  mkdirSync(local(".omp"));
+  writeFileSync(local(".omp/config.yml"), "advisor: {enabled: true}\n");
+  writeFileSync(local(".acpxrc.json"), '{"defaultPermissions":"approve-all"}');
+  writeFileSync(local("acpx"), "#!/bin/sh\nexit 90\n", { mode: 0o700 });
+  writeFileSync(local("omp"), "#!/bin/sh\nexit 90\n", { mode: 0o700 });
+  process.chdir(repo);
+  process.env.PATH = `.:${repo}:${bin}:${systemPath}`;
+  process.env.TMPDIR = repo;
+  process.env.PI_CONFIG_FILES = local(".omp/config.yml");
+  process.env.PI_CODING_AGENT_DIR = local(".omp");
+  process.env.ACPX_PERF_METRICS_FILE = local("acpx-leak.log");
+  process.env.NODE_OPTIONS = "--require=./arbitrary-code.cjs";
+  const focus = "Look for regressions; $(touch FOCUS_INJECTION) 'quotes' 雪\n--approve-all";
+
+  // Mutate the working tree after capture; approval applies to the frozen packet only.
+  writeFileSync(local("unstaged.txt"), "a newer change after preview\n");
+  const reports = await runCouncil(["omp-codex", "omp-muse", "omp", "omp-missing", "omp;touch INJECTION"], packet, focus);
+  assert.deepEqual(reports.map(result => result.member), ["omp-codex", "omp-muse", "omp", "omp-missing", "omp;touch INJECTION"]);
+  assert.equal(reports[0].report, "omp-codex completed independent review", reports[0].error);
+  assert.equal(reports[2].report, "omp completed independent review", reports[2].error);
+  assert.match(reports[1].error, /timed out/i);
+  assert.equal(reports[1].report, undefined);
+  assert.match(reports[3].error, /~\/\.local\/bin\/omp-missing/);
+  assert.match(reports[4].error, /invalid.*reviewer/i);
+  assert.doesNotMatch(JSON.stringify(reports), /PRIVATE_TEST_DIAGNOSTIC|partial report/);
+
+  const record = (member: string) => JSON.parse(readFileSync(join(fixture, `${member}.json`), "utf8"));
+  const brief = record("omp-codex").prompt;
+  assert.ok(brief.includes(focus) && brief.endsWith(packet), "the brief lost focus text or changed the approved patch");
+  assert.doesNotMatch(brief, /a newer change after preview|never leave the repo/);
+  for (const member of ["omp-codex", "omp-muse", "omp"]) {
+    const { args, cwd: work, entries, prompt, inheritedControl, mcp, settings } = record(member);
+    const value = (flag: string) => args[args.indexOf(flag) + 1];
+    const agent = value("--agent");
+    assert.equal(brief, prompt);
+    assert.equal(value("--cwd"), work);
+    assert.equal(relative(repo, work).startsWith("../"), true, "reviewer stayed inside checkout");
+    assert.deepEqual(entries, [], "reviewer cwd contains project inputs");
+    assert.equal(existsSync(work), false, "completed reviewer cwd not removed");
+    assert.deepEqual(inheritedControl, [], "project-owned launch overrides reached the runner");
+    assert.ok(agent.startsWith(`"${join(member === "omp" ? bin : wrappers, member)}" `), "runner selected the wrong wrapper");
+    assert.ok(agent.includes('"--mode" "acp"'));
+    for (const flag of ["--no-tools", "--no-extensions", "--no-context-files", "--no-rules", "--no-skills", "--no-title", "--offline"]) {
+      assert.ok(agent.includes(`"${flag}"`), `missing agent restriction ${flag}`);
+    }
+    assert.equal(value("--format"), "quiet");
+    for (const flag of ["--deny-all", "--no-fs", "--no-terminal"]) assert.ok(args.includes(flag));
+    assert.deepEqual(JSON.parse(value("--permission-policy")), { defaultAction: "deny" });
+    assert.deepEqual(args.slice(-3), ["exec", "--file", "-"]);
+    assert.ok(Number(value("--timeout")) > 0);
+    assert.equal(value("--prompt-retries"), "0");
+    assert.deepEqual(mcp.mcpServers, []);
+    assert.deepEqual(settings.mcp.acpServers, []);
+    assert.equal(settings.advisor.enabled, false);
+    assert.equal(settings.retry.modelFallback, false);
+    assert.equal(settings.telemetry.otlpExportEnabled, false);
+    assert.equal(Object.hasOwn(settings, "defaultThinkingLevel"), false, "council must preserve configured reviewer effort");
+    assert.doesNotMatch(agent, /"--thinking(?:=|")/, "council must not pin reviewer effort on the command line");
+  }
+
+  const controller = new AbortController();
+  const running = runCouncil(["omp-cancel"], packet, focus, controller.signal);
+  for (let i = 0; i < 200 && !existsSync(join(fixture, "omp-cancel.json")); i++) await Bun.sleep(10);
+  const started = existsSync(join(fixture, "omp-cancel.json"));
+  controller.abort();
+  const [cancelled] = await running;
+  assert.ok(started, "cancellation case never reached the runner");
+  assert.match(cancelled.error, /cancelled/i);
+  assert.equal(cancelled.report, undefined);
+  assert.equal(existsSync(record("omp-cancel").cwd), false, "cancelled reviewer cwd not removed");
+  assert.throws(() => process.kill(record("omp-cancel").pid, 0), { code: "ESRCH" });
+} finally {
+  process.chdir(cwd);
+  rmSync(fixture, { recursive: true, force: true });
+}
+TS

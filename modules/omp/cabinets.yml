@@ -1,0 +1,4 @@
+default: deep
+cabinets:
+  deep: [omp, omp-codex, omp-google, omp-muse]
+  quick: [omp-codex, omp-muse]

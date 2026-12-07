@@ -44,7 +44,7 @@ const REVIEW_SETTINGS = {
   claudeResets: { autoRedeem5h: "no", autoRedeemWeekly: "no", autoRedeemFable: "no" },
 };
 
-export type ReviewPhase = "starting" | "thinking" | "writing";
+export type ReviewPhase = "starting" | "waiting" | "thinking" | "writing";
 export type ReviewMemberStatus = "pending" | "running" | "done" | "failed" | "aborted";
 
 export interface ReviewProgress {
@@ -515,6 +515,11 @@ function dispatch(
     if (typeof result.sessionId === "string") {
       const next = readConfigOptions(result.configOptions, result.models);
       let changed = false;
+      if (phase === "starting") {
+        phase = "waiting";
+        phaseStartedAt = Date.now();
+        changed = true;
+      }
       if (next.model && next.model !== model) { model = next.model; changed = true; }
       if (next.thinking && next.thinking !== thinking) { thinking = next.thinking; changed = true; }
       if (changed) emit("running");

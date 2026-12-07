@@ -46,7 +46,7 @@ Start a new OMP session after installation, then invoke Impeccable with `/skill:
 
 ### Council
 
-Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before every user prompt and on `/council`; dispatch checks it again after approval. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.
+Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before every user prompt, on `/council`, and at dispatch. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.
 
 - `/council` — show the current cabinets without contacting reviewers.
 - `/council review` — review tracked changes against `HEAD` with the default cabinet.
@@ -56,7 +56,7 @@ Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [
 
 Reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
 
-The lead selects relevant callers, contracts and tests. Before sending anything to reviewers, the local approval shows the cabinet and the **exact packet**: reviewer brief, tracked staged and unstaged diff, and selected line ranges from tracked files **in the Git index**. Unstaged changes appear in the diff, not the excerpts. Reject the packet if its scope is wrong. Reviewers get identical snapshots, cannot browse the checkout, and run in parallel through `acpx` without Tern panes. The lead checks their findings and reports disagreements and failed seats without applying fixes.
+The lead selects relevant callers, contracts and tests, then dispatches a single frozen packet — reviewer brief, tracked staged and unstaged diff, and selected line ranges from tracked files **in the Git index** (unstaged changes appear in the diff, not the excerpts) — in parallel through `acpx` with live per-reviewer progress in Tern. Reviewers get identical snapshots and cannot browse the checkout. The lead checks their findings and reports disagreements and failed seats without applying fixes.
 
 ## Rex
 

@@ -57,9 +57,7 @@ assert.match(fresh, /other.*default.*omp-codex/);
 assert.doesNotMatch(fresh, /deep|shadow|omp-muse/);
 await command("list");
 assert.match(notices.at(-1).text, /other.*omp-codex/);
-await command("quick review", false);
-assert.equal(notices.at(-1).level, "error");
-assert.deepEqual(messages, [], "listing and headless refusal must not start a model turn");
+assert.deepEqual(messages, [], "listing must not start a model turn");
 
 const request = "other review --base main -- preserve   whitespace\nin focus";
 await command(request);

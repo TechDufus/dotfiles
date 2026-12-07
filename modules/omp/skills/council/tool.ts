@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import {
 	buildScope,
 	type CouncilDetails,
@@ -12,74 +12,11 @@ import { selectMembers } from "./roster";
 
 const PROGRESS_COALESCE_MS = 150;
 
-// Unlike the dialog primitives, a custom TUI overlay is not mirrored to collab guests.
-function approve(ctx: ExtensionContext, members: string[], packet: string, signal?: AbortSignal): Promise<boolean> {
-	const lines = packet.replace(/[\\\x00-\x09\x0b-\x1f\x7f-\x9f\p{Cf}\p{Cs}\u2028\u2029]/gu, char =>
-		char === "\\" ? "\\\\" : char === "\t" ? "\\t" : `\\u{${char.codePointAt(0)!.toString(16)}}`,
-	).split("\n");
-	lines.unshift(`Recipients: ${members.join(", ")}`, "");
-	const help = "y send · Enter/Esc cancel · ↑↓/PgUp/PgDn scroll";
-	const minWidth = Bun.stringWidth(help);
-	return ctx.ui.custom<boolean>((ui, _theme, _keys, done) => {
-		let offset = 0;
-		let width = 0;
-		let page = 0;
-		let rows: string[] = [];
-		return {
-			render(columns) {
-				page = ui.size().rows - 2;
-				if (columns < minWidth || page < 1) {
-					page = 0;
-					return ["Resize to review, or Esc to cancel."];
-				}
-				if (columns !== width) {
-					width = columns;
-					rows = [];
-					for (const line of lines) {
-						if (Bun.stringWidth(line) <= width) {
-							rows.push(line);
-							continue;
-						}
-						let start = 0, index = 0, cells = 0;
-						for (const char of line) {
-							const size = Bun.stringWidth(char);
-							if (cells && cells + size > width) {
-								rows.push(line.slice(start, index));
-								start = index;
-								cells = 0;
-							}
-							index += char.length;
-							cells += size;
-						}
-						rows.push(line.slice(start));
-					}
-				}
-				offset = Math.max(0, Math.min(offset, rows.length - page));
-				return [`Council review ${offset + 1}–${Math.min(offset + page, rows.length)}/${rows.length}`,
-					...rows.slice(offset, offset + page), help];
-			},
-			handleInput(key) {
-				if (["\r", "\n", "\x1b", "\x03", "\x1b[13u", "\x1b[27u", "\x1b[99;5u"].includes(key)) return done(false);
-				if (page < 1) return;
-				// A paste arrives bracketed, not as the single affirmative key.
-				if (key === "y" || key === "\x1b[121u") return done(true);
-				if (key === "\x1b[A" || key === "k") offset--;
-				else if (key === "\x1b[B" || key === "j") offset++;
-				else if (key === "\x1b[5~" || key === "b") offset -= page;
-				else if (key === "\x1b[6~" || key === "f") offset += page;
-				else return;
-				ui.requestRender();
-			},
-		};
-	}, { signal, overlay: true, fullscreen: true });
-}
-
 function text(message: string) {
 	return { content: [{ type: "text" as const, text: message }] };
 }
 
-function statusSummary(members: CouncilMemberState[], stage: CouncilDetails["stage"]): string {
-	if (stage === "approving") return `Awaiting approval for ${members.map(m => m.member).join(", ")}`;
+function statusSummary(members: CouncilMemberState[]): string {
 	let settled = 0;
 	for (const member of members) {
 		if (member.status === "done" || member.status === "failed" || member.status === "aborted") settled++;
@@ -94,7 +31,8 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "council_review",
 		label: "Council review",
-		description: "Show an exact review packet and recipients privately for operator approval. Send only the approved packet; return each reviewer's report or error.",
+		description: "Capture an isolated review packet (diff and selected excerpts) and dispatch it in parallel to the selected council cabinet; return each reviewer's report or error.",
+		loadMode: "essential",
 		mergeCallAndResult: true,
 		parameters: z.object({
 			brief: z.string(),
@@ -107,8 +45,8 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 		renderCall: args => renderCouncilCall(args),
 		renderResult: (result, options) => renderCouncilResult(result, options),
 		async execute(_id, { brief, context, cabinet, members, base, head }, signal, update, ctx) {
-			if (ctx.mode !== "tui" || ctx.agent.kind !== "main" || !ctx.hasUI || !ctx.toolContext?.hasUI) {
-				return text("Council review requires a main session with local interactive approval. Nothing was sent.");
+			if (ctx.agent.kind !== "main") {
+				return text("Council review is only available in the main session. Nothing was sent.");
 			}
 			if (active) return text("A council review is already in progress. Nothing was sent for this call.");
 			const cancelled = () => text("Council review cancelled. Nothing was sent.");
@@ -144,22 +82,13 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 					const details = snapshot(stage);
 					try {
 						update?.({
-							content: [{ type: "text" as const, text: statusSummary(states, stage) }],
+							content: [{ type: "text" as const, text: statusSummary(states) }],
 							details,
 						});
 					} catch {
 						// Partial UI updates must not abort the review.
 					}
 				};
-
-				emit("approving");
-				const approved = await approve(ctx, recipients, packet, signal);
-				if (approved !== true || signal?.aborted) return cancelled();
-				const current = await selectMembers(cabinet, members);
-				if (signal?.aborted) return cancelled();
-				if (current.length !== recipients.length || current.some((member, i) => member !== recipients[i])) {
-					return text("Council recipients changed during approval. Nothing was sent.");
-				}
 
 				let lastEmit = 0;
 				const emitNow = () => {
@@ -169,7 +98,7 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 				};
 				const setWorking = () => {
 					try {
-						ctx.ui.setWorkingMessage?.(statusSummary(states, "running"));
+						ctx.ui?.setWorkingMessage?.(statusSummary(states));
 					} catch {
 						// Optional status line helper.
 					}
@@ -215,7 +144,7 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 			} finally {
 				clearFlushTimer();
 				try {
-					ctx.ui.setWorkingMessage?.(undefined);
+					ctx.ui?.setWorkingMessage?.(undefined);
 				} catch {
 					// Ignore UI teardown errors.
 				}

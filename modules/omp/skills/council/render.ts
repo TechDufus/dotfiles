@@ -31,7 +31,7 @@ export interface CouncilMemberState {
 }
 
 export interface CouncilDetails {
-	stage: "approving" | "running" | "done";
+	stage: "running" | "done";
 	scope: CouncilScope;
 	cabinet?: string;
 	updatedAt: number;
@@ -107,7 +107,7 @@ function sanitizeLine(value: string, maxChars: number): string {
 function isCouncilDetails(value: unknown): value is CouncilDetails {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	return "stage" in value
-		&& (value.stage === "approving" || value.stage === "running" || value.stage === "done")
+		&& (value.stage === "running" || value.stage === "done")
 		&& "members" in value && Array.isArray(value.members)
 		&& "updatedAt" in value && typeof value.updatedAt === "number"
 		&& "scope" in value && typeof value.scope === "object" && value.scope !== null;
@@ -132,15 +132,16 @@ function parseReports(result: CouncilToolResultLike): Map<string, string> {
 	return map;
 }
 
-function memberTask(member: CouncilMemberState, stage: CouncilDetails["stage"]): string {
+function memberTask(member: CouncilMemberState): string {
 	switch (member.status) {
 		case "pending":
-			return stage === "approving" ? "Awaiting approval" : "Queued";
+			return "Queued";
 		case "running":
 			if (member.phase === "thinking") return "Reasoning";
 			if (member.phase === "writing") {
 				return member.outputBytes ? `Writing (${formatBytes(member.outputBytes)})` : "Writing";
 			}
+			if (member.phase === "waiting") return "Reviewing";
 			return "Connecting";
 		case "done": {
 			const parts: string[] = [];
@@ -167,6 +168,9 @@ function memberTool(member: CouncilMemberState, updatedAt: number): Record<strin
 			? `Writing report · ${member.outputLines} ${member.outputLines === 1 ? "line" : "lines"}`
 			: "Writing report…";
 		return { name: "write", intent, ...(age !== undefined ? { age } : {}) };
+	}
+	if (member.phase === "waiting") {
+		return { name: "proc", intent: "Waiting for model response…", ...(age !== undefined ? { age } : {}) };
 	}
 	return { name: "proc", intent: "Starting isolated ACP session…", ...(age !== undefined ? { age } : {}) };
 }
@@ -227,29 +231,25 @@ export function renderCouncilResult(
 	headerSpans.push({ t: ` · ${formatScope(details.scope)}`, s: "dim" });
 
 	const headerChildren: unknown[] = [el(rt, "text", { spans: headerSpans })];
-	if (details.stage === "approving") {
-		headerChildren.push(el(rt, "badge", { text: "awaiting approval", tone: "warning" }));
+	let done = 0, failed = 0, aborted = 0, active = 0;
+	for (const member of details.members) {
+		if (member.status === "done") done++;
+		else if (member.status === "failed") failed++;
+		else if (member.status === "aborted") aborted++;
+		else active++;
+	}
+	const total = details.members.length;
+	if (active > 0) {
+		headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "info" }));
+		if (failed > 0) headerChildren.push(el(rt, "badge", { text: `${failed} failed`, tone: "error" }));
+	} else if (aborted === total && total > 0) {
+		headerChildren.push(el(rt, "badge", { text: "cancelled", tone: "warning" }));
+	} else if (failed === 0 && aborted === 0) {
+		headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "success" }));
 	} else {
-		let done = 0, failed = 0, aborted = 0, active = 0;
-		for (const member of details.members) {
-			if (member.status === "done") done++;
-			else if (member.status === "failed") failed++;
-			else if (member.status === "aborted") aborted++;
-			else active++;
-		}
-		const total = details.members.length;
-		if (active > 0) {
-			headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "info" }));
-			if (failed > 0) headerChildren.push(el(rt, "badge", { text: `${failed} failed`, tone: "error" }));
-		} else if (aborted === total && total > 0) {
-			headerChildren.push(el(rt, "badge", { text: "cancelled", tone: "warning" }));
-		} else if (failed === 0 && aborted === 0) {
-			headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "success" }));
-		} else {
-			if (done > 0) headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "warning" }));
-			if (failed > 0) headerChildren.push(el(rt, "badge", { text: `${failed} failed`, tone: "error" }));
-			if (aborted > 0) headerChildren.push(el(rt, "badge", { text: `${aborted} cancelled`, tone: "warning" }));
-		}
+		if (done > 0) headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "warning" }));
+		if (failed > 0) headerChildren.push(el(rt, "badge", { text: `${failed} failed`, tone: "error" }));
+		if (aborted > 0) headerChildren.push(el(rt, "badge", { text: `${aborted} cancelled`, tone: "warning" }));
 	}
 
 	const header = el(rt, "row", { gap: "sm", align: "center", children: headerChildren });
@@ -261,7 +261,7 @@ export function renderCouncilResult(
 		const props: Record<string, unknown> = {
 			name: member.member,
 			status: member.status,
-			task: memberTask(member, details.stage),
+			task: memberTask(member),
 			...(member.model ? { model: member.model } : {}),
 			...(member.thinking ? { thinking: member.thinking } : {}),
 			...(stats ? { stats } : {}),

@@ -64,22 +64,22 @@ git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "comm
 
 const { registerReviewTool } = await import(pathToFileURL(join(home, ".omp/agent/skills/council/tool.ts")).href);
 const { renderCouncilCall, renderCouncilResult } = await import(pathToFileURL(join(home, ".omp/agent/skills/council/render.ts")).href);
-// Supply just the registration and terminal input boundary; all selection, Git, and dispatch are real.
+// Supply just the registration boundary; all selection, Git, and dispatch are real.
 const schema = { int: () => schema, positive: () => schema, optional: () => schema, describe: () => schema };
 const zod = { object: () => schema, string: () => schema, number: () => schema, array: () => schema };
 let toolDef;
 registerReviewTool({ zod, registerTool(tool) { if (tool.name === "council_review") toolDef = tool; } });
 assert.ok(toolDef?.execute, "OMP exposes the council review tool");
+assert.equal(toolDef.loadMode, "essential", "council_review stays a top-level tool rather than a bash tool command");
 assert.equal(toolDef.mergeCallAndResult, true, "council_review merges call and result into one native view");
 assert.equal(typeof toolDef.renderCall, "function");
 assert.equal(typeof toolDef.renderResult, "function");
 const execute = toolDef.execute;
 const brief = "Check lock order\twith literal \u001b[31m and \\t.";
-const displayedBrief = String.raw`Check lock order\twith literal \u{1b}[31m and \\t.`;
 const params = { brief, context: [{ path: "caller.txt", start: 2, end: 2 }] };
 const workingMessages = [];
 const updates = [];
-async function invoke(interact, overrides = {}, signal = new AbortController().signal, request = params) {
+async function invoke(overrides = {}, signal = new AbortController().signal, request = params) {
   updates.length = 0;
   workingMessages.length = 0;
   return await execute("fixture-call", request, signal, partial => updates.push(partial), {
@@ -87,89 +87,45 @@ async function invoke(interact, overrides = {}, signal = new AbortController().s
     ...overrides,
     ui: {
       setWorkingMessage(message) { workingMessages.push(message); },
-      async custom(factory, options) {
-        assert.ok(interact, "review must not show an approval surface in this case");
-        assert.ok(options.overlay && options.fullscreen, "packet belongs on the private alternate screen");
-        let settled = false, decision;
-        let height = 80;
-        const view = await factory({ size: () => ({ columns: 200, rows: height }), requestRender() {} }, undefined, undefined, value => {
-          assert.ok(!settled, "approval settles at most once");
-          settled = true;
-          decision = value;
-        });
-        await interact({
-          render(rows = height) { height = rows; return view.render(200); },
-          press: key => view.handleInput(key),
-          settled: () => settled,
-        });
-        assert.ok(settled, "the operator's decision closes the preview");
-        return decision;
-      },
-      confirm() { assert.fail("approval must not use an additional or collab-mirrored dialog"); },
+      custom() { assert.fail("council_review must dispatch directly without a blocking approval overlay"); },
+      confirm() { assert.fail("council_review must not open a confirmation dialog"); },
     },
   });
 }
 const calls = async () => (await readFile(ledger, "utf8")).trim().split("\n").filter(Boolean).sort();
 
-await invoke(null); // Clean tracked checkout.
+const emptyResult = await invoke(); // Clean tracked checkout.
+assert.match(emptyResult.content[0].text, /No tracked changes/i);
+assert.deepEqual(await calls(), []);
+
 await writeFile(tracked, "frozen diff fixture\n");
-for (const caller of [{ mode: "rpc" }, { hasUI: false }, { toolContext: { hasUI: false } }, { agent: { kind: "sub" } }]) {
-  await invoke(null, caller);
-}
-for (const cancelKey of ["\r", "\x1b"]) {
-  await invoke(({ render, press, settled }) => {
-    render();
-    press("\x1b[200~y\x1b[201~");
-    assert.ok(!settled(), "a pasted y is not operator approval");
-    press(cancelKey);
-  });
-  assert.deepEqual(await calls(), [], "Enter and Escape cannot authorize dispatch");
-}
+const subResult = await invoke({ agent: { kind: "sub" } });
+assert.match(subResult.content[0].text, /main session/i);
+assert.deepEqual(await calls(), [], "subagents cannot dispatch council reviews");
 
-await invoke(async ({ render, press }) => {
-  assert.match(render().join("\n"), /omp-codex, omp-google/);
-  await writeFile(roster, "default: deep\ncabinets: {deep: [omp-google]}\n");
-  press("y");
-});
-assert.deepEqual(await calls(), [], "an affirmative key does not authorize a changed recipient list");
-await writeFile(roster, standard);
+const aborted = new AbortController();
+aborted.abort();
+const cancelResult = await invoke({}, aborted.signal);
+assert.match(cancelResult.content[0].text, /cancelled/i);
+assert.deepEqual(await calls(), [], "aborted calls do not launch reviewers");
 
-const controller = new AbortController();
-await invoke(({ render, press }) => {
-  render();
-  press("y");
-  controller.abort();
-}, {}, controller.signal);
-assert.deepEqual(await calls(), [], "a queued approval cannot outlive the initiating tool call");
-
-let approvedPacket;
-const result = await invoke(async ({ render, press, settled }) => {
-  assert.doesNotMatch(render(6).join("\n"), /selected caller marker/);
-  for (let page = 0; page < 10; page++) press("\x1b[6~");
-  assert.match(render().join("\n"), /selected caller marker/, "a short window can scroll through the full packet");
-  const [recipients, , ...body] = render(80).slice(1, -1);
-  assert.match(recipients, /omp-codex, omp-google/);
-  assert.equal(body[0], displayedBrief, "control bytes are escaped unambiguously for terminal display");
-  assert.match(body.join("\n"), /^\+frozen diff fixture$/m);
-  body[0] = brief;
-  approvedPacket = body.join("\n");
-  assert.deepEqual(await calls(), [], "no provider launched during local preview");
-  assert.ok(!settled());
-  await writeFile(tracked, "changed after approval preview\n");
-  press("y");
-});
+const result = await invoke();
 assert.deepEqual(await calls(), ["omp-codex", "omp-google"]);
-for (const member of ["omp-codex", "omp-google"]) {
-  assert.equal(await readFile(join(bin, `input-${member}`), "utf8"), approvedPacket, `${member} did not receive the packet the operator could inspect`);
-}
+const codexInput = await readFile(join(bin, "input-omp-codex"), "utf8");
+const googleInput = await readFile(join(bin, "input-omp-google"), "utf8");
+assert.equal(codexInput, googleInput, "all reviewers receive the identical frozen packet");
+assert.ok(codexInput.startsWith(brief), "packet begins with the brief");
+assert.match(codexInput, /^\+frozen diff fixture$/m);
+assert.match(codexInput, /^selected caller marker$/m);
+
 const reports = JSON.parse(result.content[0].text);
 assert.deepEqual(reports[0], { member: "omp-codex", report: "Independent report from omp-codex" });
 assert.equal(reports[1].member, "omp-google");
 assert.equal(reports[1].report, undefined);
 assert.match(reports[1].error, /\S/);
 assert.doesNotMatch(JSON.stringify(result), /selected caller marker|frozen diff fixture/);
-assert.equal(updates[0]?.details?.stage, "approving", "preview phase emits awaiting-approval status");
-assert.ok(updates.some(u => u.details?.stage === "running"), "dispatch emits live running progress updates");
+assert.equal(updates[0]?.details?.stage, "running", "dispatch emits live running progress immediately");
+assert.ok(updates.some(u => u.details?.members?.some(m => m.phase === "waiting")), "captures waiting phase after session/new");
 assert.equal(workingMessages.at(-1), undefined, "working message is cleared after completion");
 assert.equal(result.details?.stage, "done");
 assert.equal(result.details?.members?.[0]?.status, "done");
@@ -179,12 +135,18 @@ assert.equal(result.details?.members?.[0]?.tokens, 900);
 assert.equal(result.details?.members?.[0]?.cost, 0.02);
 assert.equal(result.details?.members?.[1]?.status, "failed");
 
-// Verify native TSP node rendering (call, partial running, final collapsed/expanded, and fallback text).
+// Verify native TSP node rendering (call, waiting, thinking, final collapsed/expanded, and fallback text).
 const mockMake = (type, props, key) => ({ type, props, key });
 const mockRt = { jsx: mockMake, jsxs: mockMake };
 const callTree = renderCouncilCall({ brief: "Check\tlock\u001b[31m order", cabinet: "deep" }, mockRt);
 assert.equal(callTree.type, "col");
 assert.doesNotMatch(JSON.stringify(callTree), /\u001b/, "rendered call sanitizes control characters");
+
+const waitingUpdate = updates.find(u => u.details?.members?.some(m => m.phase === "waiting"));
+assert.ok(waitingUpdate, "captured live waiting progress snapshot");
+const waitingTree = renderCouncilResult(waitingUpdate, { expanded: false, isPartial: true }, mockRt);
+const waitingAgents = waitingTree.props.children.slice(1);
+assert.ok(waitingAgents.some(a => a.props.task === "Reviewing" && /Waiting for model response/.test(a.props.tool?.intent)), "waiting phase renders reviewing activity");
 
 const runningUpdate = updates.find(u => u.details?.stage === "running" && u.details.members.some(m => m.phase === "thinking"));
 assert.ok(runningUpdate, "captured live thinking progress snapshot");
@@ -216,7 +178,8 @@ assert.equal(expandedTree.props.children[1].props.collapsed, false);
 const plainTree = renderCouncilResult({ content: [{ type: "text", text: "Council review cancelled. Nothing was sent." }] }, { expanded: false, isPartial: false }, mockRt);
 assert.equal(plainTree.type, "text");
 
-// The session stays on the PR base; neither its branch nor its index is the PR head.
+// PR reviews pin to base..head without picking up unrelated local staged/unstaged changes.
+await writeFile(ledger, "");
 git("switch", "-q", "--detach");
 await writeFile(tracked, "change belonging to the PR\n");
 git("add", "tracked.txt");
@@ -227,18 +190,14 @@ await writeFile(join(repo, "caller.txt"), "base-only change\nbase-only excerpt\n
 git("add", "caller.txt");
 git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base advanced independently");
 const base = git("rev-parse", "HEAD");
-const previewPR = () => invoke(({ render, press }) => {
-  const packet = render().join("\n");
-  assert.match(packet, /^\+change belonging to the PR$/m);
-  assert.match(packet, /^selected caller marker$/m, "excerpt comes from the PR head");
-  assert.doesNotMatch(packet, /base-only|unrelated staged|unrelated unstaged/);
-  assert.ok(packet.includes(base) && packet.includes(head), "operator sees both pinned commits");
-  press("\x1b");
-}, {}, undefined, { ...params, base, head });
-assert.match((await previewPR()).content[0].text, /cancelled/i, "clean base checkout still previews the PR");
 await writeFile(join(repo, "caller.txt"), "unrelated staged\nunrelated staged excerpt\n");
 git("add", "caller.txt");
 await writeFile(tracked, "unrelated unstaged\n");
-assert.match((await previewPR()).content[0].text, /cancelled/i);
+await invoke({}, undefined, { ...params, base, head });
+const prPacket = await readFile(join(bin, "input-omp-codex"), "utf8");
+assert.match(prPacket, /^\+change belonging to the PR$/m);
+assert.match(prPacket, /^selected caller marker$/m, "excerpt comes from the PR head");
+assert.doesNotMatch(prPacket, /base-only|unrelated staged|unrelated unstaged/);
+assert.ok(prPacket.includes(base) && prPacket.includes(head), "packet records both pinned commits");
 console.log("council tool tests passed");
 TS

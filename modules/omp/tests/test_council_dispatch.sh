@@ -238,6 +238,7 @@ if (member === "omp-cancel") {
   assert.doesNotMatch(JSON.stringify(progressEvents), /PRIVATE_TEST_DIAGNOSTIC|PRIVATE_ACP_ERROR_SECRET/);
 
   const codexEvents = progressEvents.filter(e => e.member === "omp-codex");
+  assert.ok(codexEvents.some(e => e.phase === "waiting"), "progress should observe session/new waiting phase");
   assert.ok(codexEvents.some(e => e.phase === "thinking"), "progress should observe agent_thought_chunk");
   assert.ok(codexEvents.some(e => e.phase === "writing"), "progress should observe agent_message_chunk");
   const codexDone = codexEvents.at(-1);

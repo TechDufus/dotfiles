@@ -21,7 +21,6 @@ export default function council(pi: ExtensionAPI): void {
 				if (["help", "--help", "-h"].includes(request)) {
 					return ctx.ui.notify("/council [cabinet] review [pr://N | --base REF | --working-tree] [--with A,B] [focus]", "info");
 				}
-				if (!ctx.hasUI) throw new Error("Council review requires interactive packet approval.");
 				// sendUserMessage does not expand slash commands. Load the same shipped
 				// skill as /skill:council rather than duplicating its policy here.
 				const skill = await readFile(new URL("../../skills/council/SKILL.md", import.meta.url), "utf8");

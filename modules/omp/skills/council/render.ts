@@ -106,12 +106,11 @@ function sanitizeLine(value: string, maxChars: number): string {
 
 function isCouncilDetails(value: unknown): value is CouncilDetails {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-	const candidate = value as Record<string, unknown>;
-	return (candidate.stage === "approving" || candidate.stage === "running" || candidate.stage === "done")
-		&& Array.isArray(candidate.members)
-		&& typeof candidate.updatedAt === "number"
-		&& typeof candidate.scope === "object"
-		&& candidate.scope !== null;
+	return "stage" in value
+		&& (value.stage === "approving" || value.stage === "running" || value.stage === "done")
+		&& "members" in value && Array.isArray(value.members)
+		&& "updatedAt" in value && typeof value.updatedAt === "number"
+		&& "scope" in value && typeof value.scope === "object" && value.scope !== null;
 }
 
 function parseReports(result: CouncilToolResultLike): Map<string, string> {
@@ -122,9 +121,9 @@ function parseReports(result: CouncilToolResultLike): Map<string, string> {
 		const parsed: unknown = JSON.parse(text);
 		if (!Array.isArray(parsed)) return map;
 		for (const item of parsed) {
-			if (item && typeof item === "object" && typeof (item as { member?: unknown }).member === "string"
-				&& typeof (item as { report?: unknown }).report === "string") {
-				map.set((item as { member: string }).member, (item as { report: string }).report);
+			if (item && typeof item === "object" && "member" in item && "report" in item
+				&& typeof item.member === "string" && typeof item.report === "string") {
+				map.set(item.member, item.report);
 			}
 		}
 	} catch {
@@ -185,13 +184,15 @@ function memberStats(member: CouncilMemberState, updatedAt: number): Record<stri
 	return Object.keys(stats).length ? stats : undefined;
 }
 
+export function buildScope(base?: string, head?: string): CouncilScope {
+	if (head !== undefined) return { kind: "pr", base, head };
+	if (base !== undefined) return { kind: "base", base };
+	return { kind: "working-tree" };
+}
+
 export function renderCouncilCall(args: CouncilCallArgs | undefined, rt: JsxRuntime | undefined = hostRuntime): unknown {
 	if (!rt) return undefined;
-	const scope: CouncilScope = args?.head !== undefined
-		? { kind: "pr", base: args.base, head: args.head }
-		: args?.base !== undefined
-			? { kind: "base", base: args.base }
-			: { kind: "working-tree" };
+	const scope = buildScope(args?.base, args?.head);
 	const target = args?.members?.length
 		? args.members.join(", ")
 		: args?.cabinet ?? "default cabinet";

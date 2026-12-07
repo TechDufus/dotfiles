@@ -276,22 +276,17 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-
 function firstNumber(source: Record<string, unknown> | undefined, keys: readonly string[]): number | undefined {
   if (!source) return undefined;
   for (const key of keys) {
-    const value = finiteNumber(source[key]);
-    if (value !== undefined) return value;
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
   }
   return undefined;
 }
 
 function readCost(value: unknown): number | undefined {
-  const direct = finiteNumber(value);
-  if (direct !== undefined) return direct;
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
   const record = asRecord(value);
   return firstNumber(record, ["amount", "usd", "total"]);
 }

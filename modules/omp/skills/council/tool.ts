@@ -1,8 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
+	buildScope,
 	type CouncilDetails,
 	type CouncilMemberState,
-	type CouncilScope,
 	preloadTui,
 	renderCouncilCall,
 	renderCouncilResult,
@@ -78,12 +78,6 @@ function text(message: string) {
 	return { content: [{ type: "text" as const, text: message }] };
 }
 
-function buildScope(base?: string, head?: string): CouncilScope {
-	if (head !== undefined) return { kind: "pr", base, head };
-	if (base !== undefined) return { kind: "base", base };
-	return { kind: "working-tree" };
-}
-
 function statusSummary(members: CouncilMemberState[], stage: CouncilDetails["stage"]): string {
 	if (stage === "approving") return `Awaiting approval for ${members.map(m => m.member).join(", ")}`;
 	let settled = 0;
@@ -120,7 +114,7 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 			const cancelled = () => text("Council review cancelled. Nothing was sent.");
 			if (signal?.aborted) return cancelled();
 			active = true;
-			let flushTimer: ReturnType<typeof setTimeout> | undefined;
+			let flushTimer: NodeJS.Timeout | undefined;
 			const clearFlushTimer = () => {
 				if (flushTimer !== undefined) {
 					clearTimeout(flushTimer);

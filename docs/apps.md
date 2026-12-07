@@ -46,16 +46,17 @@ Start a new OMP session after installation, then invoke Impeccable with `/skill:
 
 ### Council
 
-Edit [`modules/omp/cabinets.yml`](../modules/omp/cabinets.yml) to change the default cabinet or its members. Mise links it to `~/.omp/agent/cabinets.yml`; the Council extension reads that file before each user prompt and independently on each `/council` invocation. Once the extension is loaded, roster edits need no restart. A missing or invalid roster disables reviews rather than reusing old members. A project's own `cabinets.yml` cannot change the recipients.
+Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before every user prompt and on `/council`; dispatch checks it again after approval. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.
 
 - `/council` — show the current cabinets without contacting reviewers.
 - `/council review` — review tracked changes against `HEAD` with the default cabinet.
 - `/council review --with omp-google,omp-muse` — use only these members for this review; both must already appear in the roster.
 - `/council quick review --base main` — use the smaller cabinet; review the working tree against its merge base with `main`.
+- `/skill:council quick review` — invoke the skill directly; `/council` is the shorter entry point.
 
 Reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
 
-Reviewers see **only the displayed diff hunks and review focus**. They cannot open files, trace unchanged callers, or inspect untracked files. The parent OMP session can check callers and contracts when verifying their findings. Inspect the scope and recipients before approving: the review sends code to each wrapper's configured provider. `omp` means the current base OMP configuration, not a permanently pinned Astra model. Reviews run in parallel through `acpx`, without opening Tern panes or applying fixes. Failed seats are reported, not replaced.
+The lead selects relevant callers, contracts and tests. Before sending anything to reviewers, the local approval shows the cabinet and the **exact packet**: reviewer brief, tracked staged and unstaged diff, and selected line ranges from tracked files **in the Git index**. Unstaged changes appear in the diff, not the excerpts. Reject the packet if its scope is wrong. Reviewers get identical snapshots, cannot browse the checkout, and run in parallel through `acpx` without Tern panes. The lead checks their findings and reports disagreements and failed seats without applying fixes.
 
 ## Rex
 

@@ -1,35 +1,43 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
-const source = "~/.omp/agent/cabinets.yml";
-const cabinetName = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
-const memberName = /^omp(?:-[a-z0-9]+)*$/;
+const SOURCE = "~/.omp/agent/cabinets.yml";
+const CABINET_NAME = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
+export const MEMBER_NAME = /^omp(?:-[a-z0-9]+)*$/;
 
-function record(value: unknown): value is Record<string, unknown> {
+export function nonEmpty(value: string | null | undefined): string | undefined {
+	return value === undefined || value === null || value === "" ? undefined : value;
+}
+
+export function nonEmptyList(value: string[] | null | undefined): string[] | undefined {
+	return value && value.length > 0 ? value : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function readRoster() {
 	const home = process.env.HOME;
-	if (!home || !isAbsolute(home)) throw new Error(`Cannot locate ${source}: HOME must be absolute.`);
+	if (!home || !isAbsolute(home)) throw new Error(`Cannot locate ${SOURCE}: HOME must be absolute.`);
 	let data: unknown;
 	try {
 		data = Bun.YAML.parse(await readFile(join(home, ".omp", "agent", "cabinets.yml"), "utf8"));
 	} catch {
-		throw new Error(`Cannot read or parse ${source}.`);
+		throw new Error(`Cannot read or parse ${SOURCE}.`);
 	}
-	if (!record(data) || Object.keys(data).length !== 2 || typeof data.default !== "string" || !record(data.cabinets)) {
-		throw new Error(`${source} must contain a default name and a cabinets mapping.`);
+	if (!isRecord(data) || Object.keys(data).length !== 2 || typeof data.default !== "string" || !isRecord(data.cabinets)) {
+		throw new Error(`${SOURCE} must contain a default name and a cabinets mapping.`);
 	}
 	const cabinets = new Map<string, string[]>();
 	for (const [name, members] of Object.entries(data.cabinets)) {
-		if (name.trim() !== name || !cabinetName.test(name) || !Array.isArray(members) || !members.length ||
-			!members.every(m => typeof m === "string" && m.trim() === m && memberName.test(m)) || new Set(members).size !== members.length) {
-			throw new Error(`Invalid cabinet in ${source}: expected a name and unique omp or omp-* commands.`);
+		if (name.trim() !== name || !CABINET_NAME.test(name) || !Array.isArray(members) || !members.length ||
+			!members.every(m => typeof m === "string" && m.trim() === m && MEMBER_NAME.test(m)) || new Set(members).size !== members.length) {
+			throw new Error(`Invalid cabinet in ${SOURCE}: expected a name and unique omp or omp-* commands.`);
 		}
 		cabinets.set(name, members);
 	}
-	if (!cabinets.has(data.default)) throw new Error(`The default in ${source} must name a cabinet.`);
+	if (!cabinets.has(data.default)) throw new Error(`The default in ${SOURCE} must name a cabinet.`);
 	return { cabinets, defaultName: data.default };
 }
 
@@ -41,8 +49,8 @@ export async function rosterText(): Promise<string> {
 
 export async function selectMembers(cabinet?: string | null, members?: string[] | null): Promise<string[]> {
 	const { cabinets, defaultName } = await readRoster();
-	const selectedCabinet = cabinet === null || cabinet === "" ? undefined : cabinet;
-	const selectedMembers = members && members.length > 0 ? members : undefined;
+	const selectedCabinet = nonEmpty(cabinet);
+	const selectedMembers = nonEmptyList(members);
 	if (selectedMembers !== undefined) {
 		const allowed = new Set(Array.from(cabinets.values()).flat());
 		if (selectedCabinet !== undefined || new Set(selectedMembers).size !== selectedMembers.length || !selectedMembers.every(m => allowed.has(m))) {

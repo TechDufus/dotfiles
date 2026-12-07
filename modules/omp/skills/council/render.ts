@@ -1,8 +1,9 @@
-import type { ReviewMemberStatus, ReviewPhase } from "./review";
+import type { ReviewProgress } from "./review";
+import { nonEmpty } from "./roster";
 
-export type JsxFactory = (type: string, props: Record<string, unknown>, key?: string) => unknown;
+type JsxFactory = (type: string, props: Record<string, unknown>, key?: string) => unknown;
 
-export interface JsxRuntime {
+interface JsxRuntime {
 	jsx: JsxFactory;
 	jsxs: JsxFactory;
 }
@@ -13,32 +14,15 @@ export interface CouncilScope {
 	head?: string;
 }
 
-export interface CouncilMemberState {
-	member: string;
-	status: ReviewMemberStatus;
-	phase?: ReviewPhase;
-	model?: string;
-	thinking?: string;
-	tokens?: number;
-	cost?: number;
-	thoughtBytes?: number;
-	outputBytes?: number;
-	outputLines?: number;
-	startedAt?: number;
-	phaseStartedAt?: number;
-	durationMs?: number;
-	error?: string;
-}
-
 export interface CouncilDetails {
 	stage: "running" | "done";
 	scope: CouncilScope;
 	cabinet?: string;
 	updatedAt: number;
-	members: CouncilMemberState[];
+	members: ReviewProgress[];
 }
 
-export interface CouncilCallArgs {
+interface CouncilCallArgs {
 	brief?: string;
 	cabinet?: string | null;
 	members?: string[] | null;
@@ -46,12 +30,12 @@ export interface CouncilCallArgs {
 	head?: string | null;
 }
 
-export interface CouncilToolResultLike {
+interface CouncilToolResultLike {
 	content?: Array<{ type?: string; text?: string }>;
 	details?: unknown;
 }
 
-export interface CouncilRenderOptions {
+interface CouncilRenderOptions {
 	expanded?: boolean;
 	isPartial?: boolean;
 }
@@ -82,11 +66,10 @@ function el(rt: JsxRuntime, type: string, props: Record<string, unknown>, key?: 
 }
 
 function shortOid(ref: string | undefined): string {
-	if (!ref) return "";
-	return /^[0-9a-f]{12,}$/.test(ref) ? ref.slice(0, 7) : ref;
+	return ref && /^[0-9a-f]{12,}$/.test(ref) ? ref.slice(0, 7) : (ref ?? "");
 }
 
-export function formatScope(scope: CouncilScope): string {
+function formatScope(scope: CouncilScope): string {
 	if (scope.kind === "pr") return `PR ${shortOid(scope.base)}..${shortOid(scope.head)}`;
 	if (scope.kind === "base" && scope.base) return `base ${shortOid(scope.base)}`;
 	return "working tree";
@@ -100,14 +83,12 @@ function formatBytes(bytes: number): string {
 
 function sanitizeLine(value: string, maxChars: number): string {
 	const cleaned = value.replace(/[\x00-\x1f\x7f-\x9f\p{Cf}\p{Cs}\u2028\u2029]+/gu, " ").trim();
-	if (cleaned.length <= maxChars) return cleaned;
-	return `${cleaned.slice(0, maxChars - 1)}…`;
+	return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, maxChars - 1)}…`;
 }
 
 function isCouncilDetails(value: unknown): value is CouncilDetails {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-	return "stage" in value
-		&& (value.stage === "running" || value.stage === "done")
+	return !!value && typeof value === "object" && !Array.isArray(value)
+		&& "stage" in value && (value.stage === "running" || value.stage === "done")
 		&& "members" in value && Array.isArray(value.members)
 		&& "updatedAt" in value && typeof value.updatedAt === "number"
 		&& "scope" in value && typeof value.scope === "object" && value.scope !== null;
@@ -132,50 +113,45 @@ function parseReports(result: CouncilToolResultLike): Map<string, string> {
 	return map;
 }
 
-function memberTask(member: CouncilMemberState): string {
+function memberTask(member: ReviewProgress): string {
 	switch (member.status) {
-		case "pending":
-			return "Queued";
+		case "pending": return "Queued";
 		case "running":
 			if (member.phase === "thinking") return "Reasoning";
-			if (member.phase === "writing") {
-				return member.outputBytes ? `Writing (${formatBytes(member.outputBytes)})` : "Writing";
-			}
-			if (member.phase === "waiting") return "Reviewing";
-			return "Connecting";
+			if (member.phase === "writing") return member.outputBytes ? `Writing (${formatBytes(member.outputBytes)})` : "Writing";
+			return member.phase === "waiting" ? "Reviewing" : "Connecting";
 		case "done": {
 			const parts: string[] = [];
 			if (member.outputLines) parts.push(`${member.outputLines} ${member.outputLines === 1 ? "line" : "lines"}`);
 			if (member.outputBytes) parts.push(formatBytes(member.outputBytes));
 			return parts.length ? `Report · ${parts.join(" · ")}` : "Report ready";
 		}
-		case "aborted":
-			return member.error ?? "Review cancelled.";
-		case "failed":
-			return member.error ?? "Reviewer failed.";
+		case "aborted": return member.error ?? "Review cancelled.";
+		case "failed": return member.error ?? "Reviewer failed.";
 	}
 }
 
-function memberTool(member: CouncilMemberState, updatedAt: number): Record<string, unknown> | undefined {
+function memberTool(member: ReviewProgress, updatedAt: number): Record<string, unknown> | undefined {
 	if (member.status !== "running") return undefined;
 	const age = member.phaseStartedAt !== undefined ? Math.max(0, updatedAt - member.phaseStartedAt) : undefined;
+	const base = age !== undefined ? { age } : {};
 	if (member.phase === "thinking") {
-		const intent = member.thoughtBytes ? `Thinking · ${formatBytes(member.thoughtBytes)}` : "Thinking…";
-		return { name: "find", intent, ...(age !== undefined ? { age } : {}) };
+		return { name: "find", intent: member.thoughtBytes ? `Thinking · ${formatBytes(member.thoughtBytes)}` : "Thinking…", ...base };
 	}
 	if (member.phase === "writing") {
 		const intent = member.outputLines
 			? `Writing report · ${member.outputLines} ${member.outputLines === 1 ? "line" : "lines"}`
 			: "Writing report…";
-		return { name: "write", intent, ...(age !== undefined ? { age } : {}) };
+		return { name: "write", intent, ...base };
 	}
-	if (member.phase === "waiting") {
-		return { name: "proc", intent: "Waiting for model response…", ...(age !== undefined ? { age } : {}) };
-	}
-	return { name: "proc", intent: "Starting isolated ACP session…", ...(age !== undefined ? { age } : {}) };
+	return {
+		name: "proc",
+		intent: member.phase === "waiting" ? "Waiting for model response…" : "Starting isolated ACP session…",
+		...base,
+	};
 }
 
-function memberStats(member: CouncilMemberState, updatedAt: number): Record<string, unknown> | undefined {
+function memberStats(member: ReviewProgress, updatedAt: number): Record<string, unknown> | undefined {
 	if (member.status === "pending") return undefined;
 	const stats: Record<string, unknown> = {};
 	if (member.status === "running") {
@@ -189,8 +165,8 @@ function memberStats(member: CouncilMemberState, updatedAt: number): Record<stri
 }
 
 export function buildScope(base?: string | null, head?: string | null): CouncilScope {
-	const baseRef = base === null || base === "" ? undefined : base;
-	const headRef = head === null || head === "" ? undefined : head;
+	const baseRef = nonEmpty(base);
+	const headRef = nonEmpty(head);
 	if (headRef !== undefined) return { kind: "pr", base: baseRef, head: headRef };
 	if (baseRef !== undefined) return { kind: "base", base: baseRef };
 	return { kind: "working-tree" };
@@ -199,15 +175,14 @@ export function buildScope(base?: string | null, head?: string | null): CouncilS
 export function renderCouncilCall(args: CouncilCallArgs | undefined, rt: JsxRuntime | undefined = hostRuntime): unknown {
 	if (!rt) return undefined;
 	const scope = buildScope(args?.base, args?.head);
-	const target = args?.members?.length
-		? args.members.join(", ")
-		: (args?.cabinet || "default cabinet");
-	const spans: Array<{ t: string; s?: string }> = [
-		{ t: "Council", s: "toolTitle strong" },
-		{ t: ` · ${target}`, s: "muted" },
-		{ t: ` · ${formatScope(scope)}`, s: "dim" },
-	];
-	const children: unknown[] = [el(rt, "text", { spans })];
+	const target = args?.members?.length ? args.members.join(", ") : (nonEmpty(args?.cabinet) ?? "default cabinet");
+	const children: unknown[] = [el(rt, "text", {
+		spans: [
+			{ t: "Council", s: "toolTitle strong" },
+			{ t: ` · ${target}`, s: "muted" },
+			{ t: ` · ${formatScope(scope)}`, s: "dim" },
+		],
+	})];
 	const brief = typeof args?.brief === "string" ? sanitizeLine(args.brief, 110) : "";
 	if (brief) children.push(el(rt, "text", { spans: [{ t: brief, s: "muted" }] }));
 	return el(rt, "col", { gap: "xs", children });
@@ -221,8 +196,9 @@ export function renderCouncilResult(
 	if (!rt || !result) return undefined;
 	if (!isCouncilDetails(result.details)) {
 		const message = result.content?.[0]?.text;
-		if (typeof message !== "string" || !message) return undefined;
-		return el(rt, "text", { spans: [{ t: sanitizeLine(message, 240), s: "muted" }] });
+		return typeof message === "string" && message
+			? el(rt, "text", { spans: [{ t: sanitizeLine(message, 240), s: "muted" }] })
+			: undefined;
 	}
 	const details = result.details;
 	const expanded = options?.expanded === true;
@@ -232,7 +208,6 @@ export function renderCouncilResult(
 	if (details.cabinet) headerSpans.push({ t: ` ${details.cabinet}`, s: "muted" });
 	headerSpans.push({ t: ` · ${formatScope(details.scope)}`, s: "dim" });
 
-	const headerChildren: unknown[] = [el(rt, "text", { spans: headerSpans })];
 	let done = 0, failed = 0, aborted = 0, active = 0;
 	for (const member of details.members) {
 		if (member.status === "done") done++;
@@ -241,17 +216,19 @@ export function renderCouncilResult(
 		else active++;
 	}
 	const total = details.members.length;
+	const badge = (text: string, tone: string) => el(rt, "badge", { text, tone });
+	const headerChildren: unknown[] = [el(rt, "text", { spans: headerSpans })];
 	if (active > 0) {
-		headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "info" }));
-		if (failed > 0) headerChildren.push(el(rt, "badge", { text: `${failed} failed`, tone: "error" }));
+		headerChildren.push(badge(`${done}/${total} done`, "info"));
+		if (failed > 0) headerChildren.push(badge(`${failed} failed`, "error"));
 	} else if (aborted === total && total > 0) {
-		headerChildren.push(el(rt, "badge", { text: "cancelled", tone: "warning" }));
+		headerChildren.push(badge("cancelled", "warning"));
 	} else if (failed === 0 && aborted === 0) {
-		headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "success" }));
+		headerChildren.push(badge(`${done}/${total} done`, "success"));
 	} else {
-		if (done > 0) headerChildren.push(el(rt, "badge", { text: `${done}/${total} done`, tone: "warning" }));
-		if (failed > 0) headerChildren.push(el(rt, "badge", { text: `${failed} failed`, tone: "error" }));
-		if (aborted > 0) headerChildren.push(el(rt, "badge", { text: `${aborted} cancelled`, tone: "warning" }));
+		if (done > 0) headerChildren.push(badge(`${done}/${total} done`, "warning"));
+		if (failed > 0) headerChildren.push(badge(`${failed} failed`, "error"));
+		if (aborted > 0) headerChildren.push(badge(`${aborted} cancelled`, "warning"));
 	}
 
 	const header = el(rt, "row", { gap: "sm", align: "center", children: headerChildren });
@@ -260,7 +237,7 @@ export function renderCouncilResult(
 		const hasReport = member.status === "done" && typeof report === "string" && report.length > 0;
 		const stats = memberStats(member, details.updatedAt);
 		const tool = memberTool(member, details.updatedAt);
-		const props: Record<string, unknown> = {
+		return el(rt, "agent", {
 			name: member.member,
 			status: member.status,
 			task: memberTask(member),
@@ -269,8 +246,7 @@ export function renderCouncilResult(
 			...(stats ? { stats } : {}),
 			...(tool ? { tool } : {}),
 			...(hasReport ? { collapsible: true, collapsed: !expanded, children: el(rt, "md", { text: report }) } : {}),
-		};
-		return el(rt, "agent", props, member.member);
+		}, member.member);
 	});
 
 	return el(rt, "col", { gap: "xs", children: [header, ...rows] });

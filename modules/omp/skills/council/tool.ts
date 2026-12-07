@@ -1,30 +1,15 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import {
-	buildScope,
-	type CouncilDetails,
-	type CouncilMemberState,
-	preloadTui,
-	renderCouncilCall,
-	renderCouncilResult,
-} from "./render";
+import { buildScope, type CouncilDetails, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
 import { capturePacket, type ReviewProgress, runCouncil } from "./review";
-import { selectMembers } from "./roster";
+import { nonEmpty, nonEmptyList, selectMembers } from "./roster";
 
 const PROGRESS_COALESCE_MS = 150;
-
-function optionalString(value: string | null | undefined): string | undefined {
-	return value === undefined || value === null || value === "" ? undefined : value;
-}
-
-function optionalMembers(value: string[] | null | undefined): string[] | undefined {
-	return value && value.length > 0 ? value : undefined;
-}
 
 function text(message: string) {
 	return { content: [{ type: "text" as const, text: message }] };
 }
 
-function statusSummary(members: CouncilMemberState[]): string {
+function statusSummary(members: ReviewProgress[]): string {
 	let settled = 0;
 	for (const member of members) {
 		if (member.status === "done" || member.status === "failed" || member.status === "aborted") settled++;
@@ -59,10 +44,10 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 			if (active) return text("A council review is already in progress. Nothing was sent for this call.");
 			const cancelled = () => text("Council review cancelled. Nothing was sent.");
 			if (signal?.aborted) return cancelled();
-			const normCabinet = optionalString(cabinet);
-			const normMembers = optionalMembers(members);
-			const normBase = optionalString(base);
-			const normHead = optionalString(head);
+			const normCabinet = nonEmpty(cabinet);
+			const normMembers = nonEmptyList(members);
+			const normBase = nonEmpty(base);
+			const normHead = nonEmpty(head);
 			active = true;
 			let flushTimer: NodeJS.Timeout | undefined;
 			const clearFlushTimer = () => {
@@ -70,6 +55,9 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 					clearTimeout(flushTimer);
 					flushTimer = undefined;
 				}
+			};
+			const setWorking = (message: string | undefined) => {
+				try { ctx.ui?.setWorkingMessage?.(message); } catch {}
 			};
 			try {
 				await preloadTui();
@@ -81,7 +69,7 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 
 				const scope = buildScope(normBase, normHead);
 				const cabinetLabel = normMembers === undefined ? normCabinet : undefined;
-				const states: CouncilMemberState[] = recipients.map(member => ({ member, status: "pending" }));
+				const states: ReviewProgress[] = recipients.map(member => ({ member, status: "pending" }));
 				const byMember = new Map(states.map(entry => [entry.member, entry]));
 				const snapshot = (stage: CouncilDetails["stage"]): CouncilDetails => ({
 					stage,
@@ -90,41 +78,29 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 					updatedAt: Date.now(),
 					members: states.map(entry => ({ ...entry })),
 				});
-				const emit = (stage: CouncilDetails["stage"]) => {
-					const details = snapshot(stage);
+				let lastEmit = 0;
+				const emitNow = () => {
+					clearFlushTimer();
+					lastEmit = Date.now();
 					try {
 						update?.({
 							content: [{ type: "text" as const, text: statusSummary(states) }],
-							details,
+							details: snapshot("running"),
 						});
 					} catch {
 						// Partial UI updates must not abort the review.
 					}
 				};
-
-				let lastEmit = 0;
-				const emitNow = () => {
-					clearFlushTimer();
-					lastEmit = Date.now();
-					emit("running");
-				};
-				const setWorking = () => {
-					try {
-						ctx.ui?.setWorkingMessage?.(statusSummary(states));
-					} catch {
-						// Optional status line helper.
-					}
-				};
 				const onProgress = (progress: ReviewProgress) => {
 					const entry = byMember.get(progress.member);
 					if (!entry) return;
-					const discrete = entry.status !== progress.status
+					const statusChanged = entry.status !== progress.status;
+					const discrete = statusChanged
 						|| entry.phase !== progress.phase
 						|| entry.model !== progress.model
 						|| entry.thinking !== progress.thinking;
-					const statusChanged = entry.status !== progress.status;
 					Object.assign(entry, progress);
-					if (statusChanged) setWorking();
+					if (statusChanged) setWorking(statusSummary(states));
 					const elapsed = Date.now() - lastEmit;
 					if (discrete || elapsed >= PROGRESS_COALESCE_MS) {
 						emitNow();
@@ -134,32 +110,17 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 					}
 				};
 
-				setWorking();
+				setWorking(statusSummary(states));
 				emitNow();
 				const reports = await runCouncil(recipients, packet, signal, onProgress);
 				clearFlushTimer();
-				for (const report of reports) {
-					const entry = byMember.get(report.member);
-					if (!entry) continue;
-					if (report.report) {
-						entry.status = "done";
-						delete entry.error;
-					} else if (entry.status !== "aborted") {
-						entry.status = report.error === "Review cancelled." ? "aborted" : "failed";
-						entry.error = report.error;
-					}
-				}
 				return {
 					content: [{ type: "text" as const, text: JSON.stringify(reports) }],
 					details: snapshot("done"),
 				};
 			} finally {
 				clearFlushTimer();
-				try {
-					ctx.ui?.setWorkingMessage?.(undefined);
-				} catch {
-					// Ignore UI teardown errors.
-				}
+				setWorking(undefined);
 				active = false;
 			}
 		},

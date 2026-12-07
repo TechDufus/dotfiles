@@ -15,12 +15,12 @@ export default function council(pi: ExtensionAPI): void {
 		description: "Show the live cabinet or invoke the council review skill",
 		handler: async (raw, ctx) => {
 			try {
-				const roster = await rosterText();
 				const request = raw.trim();
-				if (!request || request === "list") return ctx.ui.notify(roster, "info");
 				if (["help", "--help", "-h"].includes(request)) {
 					return ctx.ui.notify("/council [cabinet] review [pr://N | --base REF | --working-tree] [--with A,B] [focus]", "info");
 				}
+				const roster = await rosterText();
+				if (!request || request === "list") return ctx.ui.notify(roster, "info");
 				// sendUserMessage does not expand slash commands. Load the same shipped
 				// skill as /skill:council rather than duplicating its policy here.
 				const skill = await readFile(new URL("../../skills/council/SKILL.md", import.meta.url), "utf8");

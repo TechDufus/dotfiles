@@ -51,9 +51,11 @@ eval:
   autoBackground:
     enabled: true
 secrets:
-  enabled: true
+  enabled: on
 codexResets:
   autoRedeem5h: "yes"
   autoRedeemWeekly: "yes"
 composer:
   tokenRate: true
+dev:
+  autoqaConsent: granted

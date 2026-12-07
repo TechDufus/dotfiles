@@ -10,7 +10,6 @@ const MAX_SKIPPED_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_SKIPPED_STREAM_BYTES = 32 * 1024 * 1024;
 const MAX_WIRE_BYTES = 16 * 1024 * 1024;
 const PREFIX_CHECK_BYTES = 256;
-const REVIEW_SECONDS = 180;
 const CANCEL_GRACE_MS = 1500;
 const MEMBER = /^omp(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
 const SKIPPABLE_LINE_PREFIX = /"method"\s*:\s*"(?:session\/prompt|initialize|session\/new)"|"sessionUpdate"\s*:\s*"available_commands_update"/;
@@ -263,7 +262,7 @@ function quoteAgentArg(arg: string): string {
 function reviewerError(code: number | null): string {
   switch (code) {
     case 2: return "acpx rejected the restricted launch. Update acpx and OMP before retrying.";
-    case 3: return `Reviewer timed out after ${REVIEW_SECONDS} seconds.`;
+    case 3: return "Reviewer timed out.";
     case 5: return "Reviewer requested a capability that council does not allow.";
     case 130: return "Review cancelled.";
     default: return `Reviewer failed${code === null ? "" : ` (exit ${code})`}. Check its wrapper, model credentials, and ACP compatibility.`;
@@ -424,11 +423,6 @@ function dispatch(
     escalation = setTimeout(() => signalGroup("SIGKILL"), CANCEL_GRACE_MS);
   };
   const abort = () => stop("Review cancelled.", true);
-  // acpx's --timeout bounds the turn, not startup and teardown.
-  const watchdog = setTimeout(
-    () => stop(`Reviewer did not start, finish, and shut down within ${REVIEW_SECONDS + 15} seconds.`),
-    (REVIEW_SECONDS + 15) * 1000,
-  );
 
   const lineChunks: Buffer[] = [];
   let lineBytes = 0;
@@ -607,7 +601,6 @@ function dispatch(
   });
   child.once("error", () => stop("Could not launch acpx. Check that it is executable and its interpreter is installed."));
   child.once("close", (code, terminationSignal) => {
-    clearTimeout(watchdog);
     clearTimeout(escalation);
     signal?.removeEventListener("abort", abort);
     if (!failure && code === 0) flushLine();
@@ -724,7 +717,7 @@ export async function runCouncil(
       return dispatch(acpx, [
         "--agent", agent, "--cwd", cwd, "--format", "json", "--json-strict", "--deny-all", "--no-fs", "--no-terminal",
         "--non-interactive-permissions", "fail", "--permission-policy", '{"defaultAction":"deny"}',
-        "--mcp-config", mcp, "--prompt-retries", "0", "--timeout", String(REVIEW_SECONDS), "exec", "--file", "-",
+        "--mcp-config", mcp, "--prompt-retries", "0", "exec", "--file", "-",
       ], cwd, env, member, brief, signal, onProgress);
     }));
   } finally {

@@ -271,7 +271,7 @@ if (member === "omp-cancel") {
     for (const flag of ["--deny-all", "--no-fs", "--no-terminal"]) assert.ok(args.includes(flag));
     assert.deepEqual(JSON.parse(value("--permission-policy")), { defaultAction: "deny" });
     assert.deepEqual(args.slice(-3), ["exec", "--file", "-"]);
-    assert.ok(Number(value("--timeout")) > 0);
+    assert.equal(args.includes("--timeout"), false, "reviewers must not be killed by an arbitrary turn timeout");
     assert.equal(value("--prompt-retries"), "0");
     assert.deepEqual(mcp.mcpServers, []);
     assert.deepEqual(settings.mcp.acpServers, []);

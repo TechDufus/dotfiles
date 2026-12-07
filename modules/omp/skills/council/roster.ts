@@ -13,10 +13,6 @@ export function nonEmptyList(value: string[] | null | undefined): string[] | und
 	return value && value.length > 0 ? value : undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 async function readRoster() {
 	const home = process.env.HOME;
 	if (!home || !isAbsolute(home)) throw new Error(`Cannot locate ${SOURCE}: HOME must be absolute.`);
@@ -26,7 +22,12 @@ async function readRoster() {
 	} catch {
 		throw new Error(`Cannot read or parse ${SOURCE}.`);
 	}
-	if (!isRecord(data) || Object.keys(data).length !== 2 || typeof data.default !== "string" || !isRecord(data.cabinets)) {
+	if (
+		!data || typeof data !== "object" || Array.isArray(data)
+		|| Object.keys(data).length !== 2
+		|| !("default" in data) || typeof data.default !== "string"
+		|| !("cabinets" in data) || !data.cabinets || typeof data.cabinets !== "object" || Array.isArray(data.cabinets)
+	) {
 		throw new Error(`${SOURCE} must contain a default name and a cabinets mapping.`);
 	}
 	const cabinets = new Map<string, string[]>();

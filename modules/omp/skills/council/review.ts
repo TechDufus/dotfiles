@@ -11,7 +11,11 @@ const MAX_STREAM_BYTES = 32 * 1024 * 1024;
 const PREFIX_CHECK_BYTES = 256;
 const CANCEL_GRACE_MS = 1500;
 const SKIPPABLE_LINE_PREFIX = /"method"\s*:\s*"(?:session\/prompt|initialize|session\/new)"|"sessionUpdate"\s*:\s*"available_commands_update"/;
-const THINKING_OPTION_IDS = new Set(["thinking", "thought_level", "reasoning_effort"]);
+const THINKING_OPTION_IDS: Record<string, true> = {
+  thinking: true,
+  thought_level: true,
+  reasoning_effort: true,
+};
 const THINKING_TOKENS: Record<string, string> = {
   off: "thinkingOff",
   minimal: "thinkingMinimal",
@@ -268,32 +272,29 @@ function reviewerError(code: number | null): string {
   }
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
-
-function firstNumber(source: Record<string, unknown> | undefined, keys: readonly string[]): number | undefined {
-  if (!source) return undefined;
-  for (const key of keys) {
-    const value = source[key];
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
-  }
-  return undefined;
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function readCost(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
-  return firstNumber(asRecord(value), ["amount", "usd", "total"]);
+  const direct = finiteNonNegative(value);
+  if (direct !== undefined) return direct;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return ("amount" in value ? finiteNonNegative(value.amount) : undefined)
+    ?? ("usd" in value ? finiteNonNegative(value.usd) : undefined)
+    ?? ("total" in value ? finiteNonNegative(value.total) : undefined);
 }
 
-function readTokens(source: Record<string, unknown> | undefined): number | undefined {
-  if (!source) return undefined;
-  const total = firstNumber(source, ["totalTokens", "total_tokens", "used"]);
+function readTokens(value: unknown): number | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const total = ("totalTokens" in value ? finiteNonNegative(value.totalTokens) : undefined)
+    ?? ("total_tokens" in value ? finiteNonNegative(value.total_tokens) : undefined)
+    ?? ("used" in value ? finiteNonNegative(value.used) : undefined);
   if (total !== undefined) return total;
-  const input = firstNumber(source, ["inputTokens", "input_tokens"]);
-  const output = firstNumber(source, ["outputTokens", "output_tokens"]);
+  const input = ("inputTokens" in value ? finiteNonNegative(value.inputTokens) : undefined)
+    ?? ("input_tokens" in value ? finiteNonNegative(value.input_tokens) : undefined);
+  const output = ("outputTokens" in value ? finiteNonNegative(value.outputTokens) : undefined)
+    ?? ("output_tokens" in value ? finiteNonNegative(value.output_tokens) : undefined);
   return input === undefined && output === undefined ? undefined : (input ?? 0) + (output ?? 0);
 }
 
@@ -302,25 +303,30 @@ function readConfigOptions(options: unknown, fallbackModels?: unknown): { model?
   let thinking: string | undefined;
   if (Array.isArray(options)) {
     for (const item of options) {
-      const option = asRecord(item);
-      if (!option || typeof option.currentValue !== "string" || !option.currentValue) continue;
-      if (option.id === "model" || option.category === "model") {
-        model = option.currentValue;
-      } else if (option.category === "thought_level" || (typeof option.id === "string" && THINKING_OPTION_IDS.has(option.id))) {
-        thinking = THINKING_TOKENS[option.currentValue.toLowerCase()];
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      if (!("currentValue" in item) || typeof item.currentValue !== "string" || !item.currentValue) continue;
+      const id = "id" in item && typeof item.id === "string" ? item.id : undefined;
+      const category = "category" in item && typeof item.category === "string" ? item.category : undefined;
+      if (id === "model" || category === "model") {
+        model = item.currentValue;
+      } else if (category === "thought_level" || (id !== undefined && THINKING_OPTION_IDS[id] === true)) {
+        const level = item.currentValue.toLowerCase();
+        thinking = Object.hasOwn(THINKING_TOKENS, level) ? THINKING_TOKENS[level] : undefined;
       }
     }
   }
-  if (!model) {
-    const currentModel = asRecord(fallbackModels)?.currentModelId;
-    if (typeof currentModel === "string" && currentModel) model = currentModel;
+  if (!model && fallbackModels && typeof fallbackModels === "object" && !Array.isArray(fallbackModels)
+    && "currentModelId" in fallbackModels && typeof fallbackModels.currentModelId === "string" && fallbackModels.currentModelId) {
+    model = fallbackModels.currentModelId;
   }
   return { model, thinking };
 }
 
 function chunkText(content: unknown): string | undefined {
-  const record = asRecord(content);
-  return record?.type === "text" && typeof record.text === "string" ? record.text : undefined;
+  if (!content || typeof content !== "object" || Array.isArray(content)) return undefined;
+  return "type" in content && content.type === "text" && "text" in content && typeof content.text === "string"
+    ? content.text
+    : undefined;
 }
 
 // Byte-safe newline framing that drops oversized echoed outbound requests (e.g. session/prompt)
@@ -484,18 +490,18 @@ function dispatch(
     if (!trimmed.startsWith("{")) return;
     let parsed: unknown;
     try { parsed = JSON.parse(trimmed); } catch { return; }
-    const msg = asRecord(parsed);
-    if (!msg) return;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
 
-    if (msg.method === "session/update") {
-      const update = asRecord(asRecord(msg.params)?.update);
-      if (!update || typeof update.sessionUpdate !== "string") return;
+    if ("method" in parsed && parsed.method === "session/update") {
+      if (!("params" in parsed) || !parsed.params || typeof parsed.params !== "object" || !("update" in parsed.params)) return;
+      const update = parsed.params.update;
+      if (!update || typeof update !== "object" || Array.isArray(update) || !("sessionUpdate" in update) || typeof update.sessionUpdate !== "string") return;
       switch (update.sessionUpdate) {
         case "config_option_update":
-          if (applyConfig(update.configOptions)) emit("running");
+          if ("configOptions" in update && applyConfig(update.configOptions)) emit("running");
           return;
         case "agent_thought_chunk": {
-          const text = chunkText(update.content);
+          const text = "content" in update ? chunkText(update.content) : undefined;
           if (text === undefined) return;
           setPhase("thinking");
           thoughtBytes += Buffer.byteLength(text, "utf8");
@@ -503,7 +509,7 @@ function dispatch(
           return;
         }
         case "agent_message_chunk": {
-          const text = chunkText(update.content);
+          const text = "content" in update ? chunkText(update.content) : undefined;
           if (text === undefined) return;
           reportBytes += Buffer.byteLength(text, "utf8");
           if (reportBytes > REPORT_LIMIT) return stop("Reviewer output exceeds the 1 MiB report limit.");
@@ -517,9 +523,14 @@ function dispatch(
           return;
         }
         case "usage_update": {
-          const meta = asRecord(update._meta);
-          const nextTokens = readTokens(asRecord(meta?.usage)) ?? readTokens(asRecord(update.usage)) ?? readTokens(update);
-          const nextCost = readCost(update.cost) ?? readCost(meta?.cost);
+          const meta = "_meta" in update && update._meta && typeof update._meta === "object" && !Array.isArray(update._meta)
+            ? update._meta
+            : undefined;
+          const nextTokens = readTokens(meta && "usage" in meta ? meta.usage : undefined)
+            ?? readTokens("usage" in update ? update.usage : undefined)
+            ?? readTokens(update);
+          const nextCost = readCost("cost" in update ? update.cost : undefined)
+            ?? readCost(meta && "cost" in meta ? meta.cost : undefined);
           if (applyUsage(nextTokens, nextCost)) emit("running");
           return;
         }
@@ -527,17 +538,23 @@ function dispatch(
       return;
     }
 
-    const result = asRecord(msg.result);
-    if (!result) return;
-    if (typeof result.sessionId === "string") {
+    if (!("result" in parsed) || !parsed.result || typeof parsed.result !== "object" || Array.isArray(parsed.result)) return;
+    const result = parsed.result;
+    if ("sessionId" in result && typeof result.sessionId === "string") {
       const phaseChanged = phase === "starting" && setPhase("waiting");
-      const configChanged = applyConfig(result.configOptions, result.models);
+      const configChanged = applyConfig(
+        "configOptions" in result ? result.configOptions : undefined,
+        "models" in result ? result.models : undefined,
+      );
       if (phaseChanged || configChanged) emit("running");
       return;
     }
-    if (typeof result.stopReason === "string") {
+    if ("stopReason" in result && typeof result.stopReason === "string") {
       stopReason = result.stopReason;
-      applyUsage(readTokens(asRecord(result.usage)), readCost(result.cost));
+      applyUsage(
+        readTokens("usage" in result ? result.usage : undefined),
+        readCost("cost" in result ? result.cost : undefined),
+      );
       emit("running");
     }
   };

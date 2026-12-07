@@ -25,6 +25,7 @@
 "~/.omp/agent/skills/test-audit" = { source = "skills/test-audit" }
 "~/.omp/agent/skills/herdr-workflow" = { source = "skills/herdr-workflow" }
 "~/.omp/agent/skills/semantic-compression" = { source = "skills/semantic-compression" }
+"~/.omp/agent/skills/simplify" = { source = "skills/simplify" }
 "~/.omp/agent/skills/verification" = { source = "skills/verification" }
 "~/.omp/agent/skills/commit" = { source = "skills/commit" }
 "~/.omp/agent/skills/council" = { source = "skills/council" }

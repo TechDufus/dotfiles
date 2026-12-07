@@ -35,15 +35,18 @@ await writeFile(join(bin, "acpx"), `#!/bin/sh
 set -eu
 while [ "$#" -gt 0 ] && [ "$1" != '--agent' ]; do shift; done
 case "$2" in
-  *'/omp-codex"'*) member=omp-codex ;;
-  *'/omp-google"'*) member=omp-google ;;
+  *'/omp-codex"'*) member=omp-codex; model='openai-codex/gpt-6.2-sol'; thinking='max' ;;
+  *'/omp-google"'*) member=omp-google; model='cursor/gemini-4-neon'; thinking='xhigh' ;;
   *) exit 98 ;;
 esac
 dir="$(dirname "$0")"
 printf '%s\\n' "$member" >> "$dir/calls"
 cat > "$dir/input-$member"
+printf '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s-%s","configOptions":[{"id":"model","category":"model","currentValue":"%s"},{"id":"thinking","category":"thought_level","currentValue":"%s"}]}}\\n' "$member" "$model" "$thinking"
+printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"tracing lock order"}}}}\\n' "$member"
 [ "$member" = omp-codex ] || exit 37
-printf 'Independent report from %s\\n' "$member"
+printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Independent report from %s"}}}}\\n' "$member" "$member"
+printf '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn","usage":{"totalTokens":900},"cost":{"amount":0.02}}}\\n'
 `, { mode: 0o700 });
 
 const tracked = join(repo, "tracked.txt");
@@ -60,20 +63,30 @@ git("add", ".");
 git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline");
 
 const { registerReviewTool } = await import(pathToFileURL(join(home, ".omp/agent/skills/council/tool.ts")).href);
+const { renderCouncilCall, renderCouncilResult } = await import(pathToFileURL(join(home, ".omp/agent/skills/council/render.ts")).href);
 // Supply just the registration and terminal input boundary; all selection, Git, and dispatch are real.
 const schema = { int: () => schema, positive: () => schema, optional: () => schema, describe: () => schema };
 const zod = { object: () => schema, string: () => schema, number: () => schema, array: () => schema };
-let execute;
-registerReviewTool({ zod, registerTool(tool) { if (tool.name === "council_review") execute = tool.execute; } });
-assert.ok(execute, "OMP exposes the council review tool");
+let toolDef;
+registerReviewTool({ zod, registerTool(tool) { if (tool.name === "council_review") toolDef = tool; } });
+assert.ok(toolDef?.execute, "OMP exposes the council review tool");
+assert.equal(toolDef.mergeCallAndResult, true, "council_review merges call and result into one native view");
+assert.equal(typeof toolDef.renderCall, "function");
+assert.equal(typeof toolDef.renderResult, "function");
+const execute = toolDef.execute;
 const brief = "Check lock order\twith literal \u001b[31m and \\t.";
 const displayedBrief = String.raw`Check lock order\twith literal \u{1b}[31m and \\t.`;
 const params = { brief, context: [{ path: "caller.txt", start: 2, end: 2 }] };
+const workingMessages = [];
+const updates = [];
 async function invoke(interact, overrides = {}, signal = new AbortController().signal, request = params) {
-  return await execute("fixture-call", request, signal, undefined, {
+  updates.length = 0;
+  workingMessages.length = 0;
+  return await execute("fixture-call", request, signal, partial => updates.push(partial), {
     cwd: repo, mode: "tui", agent: { kind: "main" }, hasUI: true, toolContext: { hasUI: true },
     ...overrides,
     ui: {
+      setWorkingMessage(message) { workingMessages.push(message); },
       async custom(factory, options) {
         assert.ok(interact, "review must not show an approval surface in this case");
         assert.ok(options.overlay && options.fullscreen, "packet belongs on the private alternate screen");
@@ -155,6 +168,53 @@ assert.equal(reports[1].member, "omp-google");
 assert.equal(reports[1].report, undefined);
 assert.match(reports[1].error, /\S/);
 assert.doesNotMatch(JSON.stringify(result), /selected caller marker|frozen diff fixture/);
+assert.equal(updates[0]?.details?.stage, "approving", "preview phase emits awaiting-approval status");
+assert.ok(updates.some(u => u.details?.stage === "running"), "dispatch emits live running progress updates");
+assert.equal(workingMessages.at(-1), undefined, "working message is cleared after completion");
+assert.equal(result.details?.stage, "done");
+assert.equal(result.details?.members?.[0]?.status, "done");
+assert.equal(result.details?.members?.[0]?.model, "openai-codex/gpt-6.2-sol");
+assert.equal(result.details?.members?.[0]?.thinking, "thinkingMax");
+assert.equal(result.details?.members?.[0]?.tokens, 900);
+assert.equal(result.details?.members?.[0]?.cost, 0.02);
+assert.equal(result.details?.members?.[1]?.status, "failed");
+
+// Verify native TSP node rendering (call, partial running, final collapsed/expanded, and fallback text).
+const mockMake = (type, props, key) => ({ type, props, key });
+const mockRt = { jsx: mockMake, jsxs: mockMake };
+const callTree = renderCouncilCall({ brief: "Check\tlock\u001b[31m order", cabinet: "deep" }, mockRt);
+assert.equal(callTree.type, "col");
+assert.doesNotMatch(JSON.stringify(callTree), /\u001b/, "rendered call sanitizes control characters");
+
+const runningUpdate = updates.find(u => u.details?.stage === "running" && u.details.members.some(m => m.phase === "thinking"));
+assert.ok(runningUpdate, "captured live thinking progress snapshot");
+const runningTree = renderCouncilResult(runningUpdate, { expanded: false, isPartial: true }, mockRt);
+assert.equal(runningTree.type, "col");
+const runningAgents = runningTree.props.children.slice(1);
+assert.deepEqual(runningAgents.map(a => a.type), ["agent", "agent"]);
+assert.deepEqual(runningAgents.map(a => a.key), ["omp-codex", "omp-google"]);
+assert.ok(runningAgents.some(a => a.props.tool?.name === "find" && /Thinking/.test(a.props.tool?.intent)), "running thinking row renders line-2 activity");
+
+const collapsedTree = renderCouncilResult(result, { expanded: false, isPartial: false }, mockRt);
+const [doneAgent, failedAgent] = collapsedTree.props.children.slice(1);
+assert.equal(doneAgent.props.status, "done");
+assert.equal(doneAgent.props.model, "openai-codex/gpt-6.2-sol");
+assert.equal(doneAgent.props.thinking, "thinkingMax");
+assert.equal(doneAgent.props.stats.tokens, 900);
+assert.equal(doneAgent.props.stats.cost, 0.02);
+assert.equal(doneAgent.props.collapsible, true);
+assert.equal(doneAgent.props.collapsed, true);
+assert.equal(doneAgent.props.children.type, "md");
+assert.equal(doneAgent.props.children.props.text, "Independent report from omp-codex");
+assert.equal(failedAgent.props.status, "failed");
+assert.equal(failedAgent.props.collapsible, undefined);
+assert.match(failedAgent.props.task, /exit 37/);
+
+const expandedTree = renderCouncilResult(result, { expanded: true, isPartial: false }, mockRt);
+assert.equal(expandedTree.props.children[1].props.collapsed, false);
+
+const plainTree = renderCouncilResult({ content: [{ type: "text", text: "Council review cancelled. Nothing was sent." }] }, { expanded: false, isPartial: false }, mockRt);
+assert.equal(plainTree.type, "text");
 
 // The session stays on the PR base; neither its branch nor its index is the PR head.
 git("switch", "-q", "--detach");

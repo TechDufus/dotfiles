@@ -116,7 +116,7 @@ try {
   // and project PATH entries cannot provide the acpx runner or underlying omp.
   // Tool installations can have their own Git root (for example Homebrew).
   git("init", "-q", bin);
-  for (const file of [join(bin, "omp"), join(bin, "omp-codex"), ...["omp-codex", "omp-muse", "omp-cancel"].map(name => join(wrappers, name))]) {
+  for (const file of [join(bin, "omp"), join(bin, "omp-codex"), ...["omp-codex", "omp-muse", "omp-cancel", "omp-oversize", "omp-cancelled"].map(name => join(wrappers, name))]) {
     writeFileSync(file, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
   }
   writeFileSync(join(bin, "acpx"), `#!/usr/bin/env bun
@@ -128,8 +128,9 @@ const agent = at("--agent");
 const member = agent.match(/\\/(omp(?:-[a-z]+)?)" /)?.[1];
 if (!member) process.exit(91);
 const resultDir = dirname(dirname(process.argv[1]));
+const promptText = Buffer.from(await Bun.stdin.arrayBuffer());
 const state = { args, pid: process.pid, cwd: process.cwd(), entries: readdirSync(process.cwd()),
-  prompt: Buffer.from(await Bun.stdin.arrayBuffer()).toString("base64"),
+  prompt: promptText.toString("base64"),
   inheritedControl: Object.keys(process.env).filter(key => ["PI_CONFIG_FILES", "PI_CODING_AGENT_DIR", "ACPX_PERF_METRICS_FILE", "NODE_OPTIONS"].includes(key)),
   mcp: JSON.parse(readFileSync(at("--mcp-config"), "utf8")),
   settings: Bun.YAML.parse(readFileSync(agent.match(/"--config" "([^"]+)"/)[1], "utf8")),
@@ -137,20 +138,67 @@ const state = { args, pid: process.pid, cwd: process.cwd(), entries: readdirSync
 const recordPath = join(resultDir, member + ".json");
 writeFileSync(recordPath + ".tmp", JSON.stringify(state));
 renameSync(recordPath + ".tmp", recordPath);
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+send({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: 1 } });
+send({
+  jsonrpc: "2.0",
+  id: 1,
+  result: {
+    sessionId: "sess-" + member,
+    configOptions: [
+      { id: "model", category: "model", currentValue: "provider/" + member + "-model" },
+      { id: "thinking", category: "thought_level", currentValue: member === "omp-codex" ? "max" : "high" },
+    ],
+  },
+});
+// Echo outbound session/prompt (including large packets) exactly as real acpx --format json does.
+send({
+  jsonrpc: "2.0",
+  id: 2,
+  method: "session/prompt",
+  params: { sessionId: "sess-" + member, prompt: [{ type: "text", text: promptText.toString("utf8") }] },
+});
 if (member === "omp-cancel") {
   setInterval(() => {}, 1000);
+} else if (member === "omp-oversize") {
+  const chunk = "a".repeat(300_000);
+  for (let i = 0; i < 5; i++) {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-oversize", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } } } });
+  }
+  send({ jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+} else if (member === "omp-cancelled") {
+  send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-cancelled", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial cancelled text" } } } });
+  send({ jsonrpc: "2.0", id: 2, result: { stopReason: "cancelled" } });
 } else {
   // Each reviewer must get as far as receiving the prompt before anyone can report.
-  for (let i = 0; i < 200 && ["omp", "omp-codex", "omp-muse"].some(m => !existsSync(join(resultDir, m + ".json"))); ++i) {
-    await Bun.sleep(10);
+  if (["omp", "omp-codex", "omp-muse"].includes(member)) {
+    for (let i = 0; i < 200 && ["omp", "omp-codex", "omp-muse"].some(m => !existsSync(join(resultDir, m + ".json"))); ++i) {
+      await Bun.sleep(10);
+    }
+    if (["omp", "omp-codex", "omp-muse"].some(m => !existsSync(join(resultDir, m + ".json")))) process.exit(92);
   }
-  if (["omp", "omp-codex", "omp-muse"].some(m => !existsSync(join(resultDir, m + ".json")))) process.exit(92);
+  send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-" + member, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "checking invariants" } } } });
   if (member === "omp-muse") {
-    console.log("partial report must not be kept");
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-muse", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial report must not be kept" } } } });
+    send({ jsonrpc: "2.0", id: 2, error: { code: -32000, message: "PRIVATE_ACP_ERROR_SECRET" } });
     console.error("PRIVATE_TEST_DIAGNOSTIC");
     process.exit(3);
   }
-  console.log(member + " completed independent review");
+  // Split a multi-byte UTF-8 NDJSON line across two stdout writes to verify byte-safe line framing.
+  const lineBuf = Buffer.from(JSON.stringify({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "sess-" + member,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: member + " completed independent review 雪" } },
+    },
+  }) + "\\n", "utf8");
+  const snowAt = lineBuf.indexOf(Buffer.from("雪", "utf8"));
+  process.stdout.write(lineBuf.subarray(0, snowAt + 1));
+  await Bun.sleep(5);
+  process.stdout.write(lineBuf.subarray(snowAt + 1));
+  send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-" + member, update: { sessionUpdate: "usage_update", size: 64000, used: 1800, cost: { amount: 0.04, currency: "USD" } } } });
+  send({ jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn", usage: { inputTokens: 1500, outputTokens: 320, totalTokens: 1820 }, cost: { amount: 0.05, currency: "USD" } } });
 }
 `, { mode: 0o700 });
 
@@ -172,15 +220,33 @@ if (member === "omp-cancel") {
   const rejected = await runCouncil(["omp-codex"], "x".repeat(2 * 1024 * 1024 + 1));
   assert.match(rejected[0].error, /2 MiB review limit/i);
   assert.equal(existsSync(join(fixture, "omp-codex.json")), false);
-  const reports = await runCouncil(["omp-codex", "omp-muse", "omp", "omp-missing", "omp;touch INJECTION"], packet);
+  const progressEvents: Array<Record<string, unknown>> = [];
+  const reports = await runCouncil(
+    ["omp-codex", "omp-muse", "omp", "omp-missing", "omp;touch INJECTION"],
+    packet,
+    undefined,
+    event => progressEvents.push({ ...event }),
+  );
   assert.deepEqual(reports.map(result => result.member), ["omp-codex", "omp-muse", "omp", "omp-missing", "omp;touch INJECTION"]);
-  assert.equal(reports[0].report, "omp-codex completed independent review", reports[0].error);
-  assert.equal(reports[2].report, "omp completed independent review", reports[2].error);
+  assert.equal(reports[0].report, "omp-codex completed independent review 雪", reports[0].error);
+  assert.equal(reports[2].report, "omp completed independent review 雪", reports[2].error);
   assert.match(reports[1].error, /timed out/i);
   assert.equal(reports[1].report, undefined);
   assert.match(reports[3].error, /~\/\.local\/bin\/omp-missing/);
   assert.match(reports[4].error, /invalid.*reviewer/i);
-  assert.doesNotMatch(JSON.stringify(reports), /PRIVATE_TEST_DIAGNOSTIC|partial report/);
+  assert.doesNotMatch(JSON.stringify(reports), /PRIVATE_TEST_DIAGNOSTIC|PRIVATE_ACP_ERROR_SECRET|partial report/);
+  assert.doesNotMatch(JSON.stringify(progressEvents), /PRIVATE_TEST_DIAGNOSTIC|PRIVATE_ACP_ERROR_SECRET/);
+
+  const codexEvents = progressEvents.filter(e => e.member === "omp-codex");
+  assert.ok(codexEvents.some(e => e.phase === "thinking"), "progress should observe agent_thought_chunk");
+  assert.ok(codexEvents.some(e => e.phase === "writing"), "progress should observe agent_message_chunk");
+  const codexDone = codexEvents.at(-1);
+  assert.equal(codexDone?.status, "done");
+  assert.equal(codexDone?.model, "provider/omp-codex-model");
+  assert.equal(codexDone?.thinking, "thinkingMax");
+  assert.equal(codexDone?.tokens, 1820);
+  assert.equal(codexDone?.cost, 0.05);
+  assert.equal(codexDone?.outputLines, 1);
 
   const record = (member: string) => JSON.parse(readFileSync(join(fixture, `${member}.json`), "utf8"));
   const expectedBytes = Buffer.from(packet, "utf8");
@@ -199,7 +265,8 @@ if (member === "omp-cancel") {
     for (const flag of ["--no-tools", "--no-extensions", "--no-context-files", "--no-rules", "--no-skills", "--no-title", "--offline"]) {
       assert.ok(agent.includes(`"${flag}"`), `missing agent restriction ${flag}`);
     }
-    assert.equal(value("--format"), "quiet");
+    assert.equal(value("--format"), "json");
+    assert.ok(args.includes("--json-strict"));
     for (const flag of ["--deny-all", "--no-fs", "--no-terminal"]) assert.ok(args.includes(flag));
     assert.deepEqual(JSON.parse(value("--permission-policy")), { defaultAction: "deny" });
     assert.deepEqual(args.slice(-3), ["exec", "--file", "-"]);
@@ -213,6 +280,23 @@ if (member === "omp-cancel") {
     assert.equal(Object.hasOwn(settings, "defaultThinkingLevel"), false, "council must preserve configured reviewer effort");
     assert.doesNotMatch(agent, /"--thinking(?:=|")/, "council must not pin reviewer effort on the command line");
   }
+
+  // A >1 MiB review packet echoed in outbound session/prompt must not trip the 1 MiB report limit.
+  const largePacket = "z".repeat(1_300_000);
+  const [largeResult] = await runCouncil(["omp-codex"], largePacket);
+  assert.equal(largeResult.report, "omp-codex completed independent review 雪", largeResult.error);
+
+  // Accumulated agent_message_chunk exceeding 1 MiB must still be rejected without partial output.
+  const [oversize] = await runCouncil(["omp-oversize"], packet);
+  assert.match(oversize.error, /1 MiB report limit/i);
+  assert.equal(oversize.report, undefined);
+
+  // An exit-0 cancelled stopReason must not keep partial text.
+  const cancelledEvents: Array<Record<string, unknown>> = [];
+  const [stopCancelled] = await runCouncil(["omp-cancelled"], packet, undefined, e => cancelledEvents.push({ ...e }));
+  assert.match(stopCancelled.error, /cancelled/i);
+  assert.equal(stopCancelled.report, undefined);
+  assert.equal(cancelledEvents.at(-1)?.status, "aborted");
 
   const controller = new AbortController();
   const running = runCouncil(["omp-cancel"], packet, controller.signal);

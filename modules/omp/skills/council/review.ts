@@ -5,9 +5,24 @@ import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 const PACKET_LIMIT = 2 * 1024 * 1024;
 const REPORT_LIMIT = 1024 * 1024;
+const MAX_PARSED_LINE_BYTES = 4 * 1024 * 1024;
+const MAX_SKIPPED_LINE_BYTES = 16 * 1024 * 1024;
+const MAX_SKIPPED_STREAM_BYTES = 32 * 1024 * 1024;
+const MAX_WIRE_BYTES = 16 * 1024 * 1024;
+const PREFIX_CHECK_BYTES = 256;
 const REVIEW_SECONDS = 180;
 const CANCEL_GRACE_MS = 1500;
 const MEMBER = /^omp(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
+const SKIPPABLE_LINE_PREFIX = /"method"\s*:\s*"(?:session\/prompt|initialize|session\/new)"|"sessionUpdate"\s*:\s*"available_commands_update"/;
+const THINKING_TOKENS: Record<string, string> = {
+  off: "thinkingOff",
+  minimal: "thinkingMinimal",
+  low: "thinkingLow",
+  medium: "thinkingMedium",
+  high: "thinkingHigh",
+  xhigh: "thinkingXhigh",
+  max: "thinkingMax",
+};
 
 const REVIEW_SETTINGS = {
   advisor: { enabled: false },
@@ -29,7 +44,27 @@ const REVIEW_SETTINGS = {
   claudeResets: { autoRedeem5h: "no", autoRedeemWeekly: "no", autoRedeemFable: "no" },
 };
 
-interface ReviewResult {
+export type ReviewPhase = "starting" | "thinking" | "writing";
+export type ReviewMemberStatus = "pending" | "running" | "done" | "failed" | "aborted";
+
+export interface ReviewProgress {
+  member: string;
+  status: ReviewMemberStatus;
+  phase?: ReviewPhase;
+  model?: string;
+  thinking?: string;
+  tokens?: number;
+  cost?: number;
+  thoughtBytes?: number;
+  outputBytes?: number;
+  outputLines?: number;
+  startedAt?: number;
+  phaseStartedAt?: number;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface ReviewResult {
   member: string;
   report?: string;
   error?: string;
@@ -235,6 +270,91 @@ function reviewerError(code: number | null): string {
   }
 }
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function firstNumber(source: Record<string, unknown> | undefined, keys: readonly string[]): number | undefined {
+  if (!source) return undefined;
+  for (const key of keys) {
+    const value = finiteNumber(source[key]);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function readCost(value: unknown): number | undefined {
+  const direct = finiteNumber(value);
+  if (direct !== undefined) return direct;
+  const record = asRecord(value);
+  return firstNumber(record, ["amount", "usd", "total"]);
+}
+
+function readTokens(source: Record<string, unknown> | undefined): number | undefined {
+  if (!source) return undefined;
+  const total = firstNumber(source, ["totalTokens", "total_tokens", "used"]);
+  if (total !== undefined) return total;
+  const input = firstNumber(source, ["inputTokens", "input_tokens"]);
+  const output = firstNumber(source, ["outputTokens", "output_tokens"]);
+  if (input === undefined && output === undefined) return undefined;
+  return (input ?? 0) + (output ?? 0);
+}
+
+function readConfigOptions(
+  options: unknown,
+  fallbackModels?: unknown,
+): { model?: string; thinking?: string } {
+  let model: string | undefined;
+  let thinking: string | undefined;
+  if (Array.isArray(options)) {
+    for (const item of options) {
+      const option = asRecord(item);
+      if (!option || typeof option.currentValue !== "string" || !option.currentValue) continue;
+      if (option.id === "model" || option.category === "model") {
+        model = option.currentValue;
+      } else if (
+        option.category === "thought_level"
+        || option.id === "thinking"
+        || option.id === "thought_level"
+        || option.id === "reasoning_effort"
+      ) {
+        thinking = THINKING_TOKENS[option.currentValue.toLowerCase()];
+      }
+    }
+  }
+  if (!model) {
+    const currentModel = asRecord(fallbackModels)?.currentModelId;
+    if (typeof currentModel === "string" && currentModel) model = currentModel;
+  }
+  return { model, thinking };
+}
+
+function chunkText(content: unknown): string | undefined {
+  const record = asRecord(content);
+  if (record?.type !== "text" || typeof record.text !== "string") return undefined;
+  return record.text;
+}
+
+function prefixPreview(chunks: Buffer[], totalBytes: number): string {
+  const len = Math.min(PREFIX_CHECK_BYTES, totalBytes);
+  if (chunks.length === 1) return chunks[0].subarray(0, len).toString("latin1");
+  const out = Buffer.allocUnsafe(len);
+  let offset = 0;
+  for (const chunk of chunks) {
+    const take = Math.min(chunk.length, len - offset);
+    chunk.copy(out, offset, 0, take);
+    offset += take;
+    if (offset >= len) break;
+  }
+  return out.toString("latin1");
+}
+
 function dispatch(
   acpx: string,
   argv: string[],
@@ -243,14 +363,54 @@ function dispatch(
   member: string,
   brief: Buffer,
   signal?: AbortSignal,
+  onProgress?: (progress: ReviewProgress) => void,
 ): Promise<ReviewResult> {
-  if (signal?.aborted) return Promise.resolve({ member, error: "Review cancelled." });
+  if (signal?.aborted) {
+    onProgress?.({ member, status: "aborted", error: "Review cancelled." });
+    return Promise.resolve({ member, error: "Review cancelled." });
+  }
   const { promise, resolve } = Promise.withResolvers<ReviewResult>();
-  // Never surface raw stderr: adapters may include prompt or auth material there.
+  const startedAt = Date.now();
+  let phase: ReviewPhase = "starting";
+  let phaseStartedAt = startedAt;
+  let model: string | undefined;
+  let thinking: string | undefined;
+  let tokens: number | undefined;
+  let cost: number | undefined;
+  let thoughtBytes = 0;
+  let reportBytes = 0;
+  let newlineCount = 0;
+  let outputLines = 0;
+  let stopReason: string | undefined;
+  const reportChunks: string[] = [];
+
+  const emit = (status: ReviewMemberStatus, durationMs?: number, error?: string) => {
+    try {
+      onProgress?.({
+        member,
+        status,
+        phase,
+        model,
+        thinking,
+        tokens,
+        cost,
+        thoughtBytes,
+        outputBytes: reportBytes,
+        outputLines,
+        startedAt,
+        phaseStartedAt,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(error !== undefined ? { error } : {}),
+      });
+    } catch {
+      // Progress observers must never break dispatch or cleanup.
+    }
+  };
+
+  // Never surface raw stderr or raw JSON-RPC errors: adapters may include prompt or auth material there.
   const child = spawn(acpx, argv, { cwd, env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
-  const chunks: Buffer[] = [];
-  let size = 0;
   let failure: string | undefined;
+  let aborted = false;
   let escalation: NodeJS.Timeout | undefined;
   const signalGroup = (sig: NodeJS.Signals) => {
     if (child.pid === undefined) return;
@@ -260,24 +420,186 @@ function dispatch(
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill(sig);
     }
   };
-  const stop = (error: string) => {
+  const stop = (error: string, isAbort = false) => {
     if (failure) return;
     failure = error;
+    aborted = isAbort;
     child.stdin.destroy();
     signalGroup("SIGINT");
     escalation = setTimeout(() => signalGroup("SIGKILL"), CANCEL_GRACE_MS);
   };
-  const abort = () => stop("Review cancelled.");
+  const abort = () => stop("Review cancelled.", true);
   // acpx's --timeout bounds the turn, not startup and teardown.
   const watchdog = setTimeout(
     () => stop(`Reviewer did not start, finish, and shut down within ${REVIEW_SECONDS + 15} seconds.`),
     (REVIEW_SECONDS + 15) * 1000,
   );
+
+  const lineChunks: Buffer[] = [];
+  let lineBytes = 0;
+  let skippingLine = false;
+  let skippedBytes = 0;
+  let totalSkippedBytes = 0;
+  let checkedPrefix = false;
+  let wireBytes = 0;
+
+  const processJsonLine = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    const msg = asRecord(parsed);
+    if (!msg) return;
+
+    if (msg.method === "session/update") {
+      const update = asRecord(asRecord(msg.params)?.update);
+      if (!update || typeof update.sessionUpdate !== "string") return;
+      switch (update.sessionUpdate) {
+        case "config_option_update": {
+          const next = readConfigOptions(update.configOptions);
+          let changed = false;
+          if (next.model && next.model !== model) { model = next.model; changed = true; }
+          if (next.thinking && next.thinking !== thinking) { thinking = next.thinking; changed = true; }
+          if (changed) emit("running");
+          return;
+        }
+        case "agent_thought_chunk": {
+          const text = chunkText(update.content);
+          if (text === undefined) return;
+          if (phase !== "thinking") {
+            phase = "thinking";
+            phaseStartedAt = Date.now();
+          }
+          thoughtBytes += Buffer.byteLength(text, "utf8");
+          emit("running");
+          return;
+        }
+        case "agent_message_chunk": {
+          const text = chunkText(update.content);
+          if (text === undefined) return;
+          const bytes = Buffer.byteLength(text, "utf8");
+          reportBytes += bytes;
+          if (reportBytes > REPORT_LIMIT) {
+            stop("Reviewer output exceeds the 1 MiB report limit.");
+            return;
+          }
+          reportChunks.push(text);
+          if (text.length > 0) {
+            for (let i = 0; i < text.length; i++) {
+              if (text.charCodeAt(i) === 10) newlineCount++;
+            }
+            outputLines = newlineCount + (text.charCodeAt(text.length - 1) === 10 ? 0 : 1);
+          }
+          if (phase !== "writing") {
+            phase = "writing";
+            phaseStartedAt = Date.now();
+          }
+          emit("running");
+          return;
+        }
+        case "usage_update": {
+          const metaUsage = asRecord(asRecord(update._meta)?.usage);
+          const nextTokens = readTokens(metaUsage) ?? readTokens(asRecord(update.usage)) ?? readTokens(update);
+          const nextCost = readCost(update.cost) ?? readCost(asRecord(update._meta)?.cost);
+          let changed = false;
+          if (nextTokens !== undefined && nextTokens !== tokens) { tokens = nextTokens; changed = true; }
+          if (nextCost !== undefined && nextCost !== cost) { cost = nextCost; changed = true; }
+          if (changed) emit("running");
+          return;
+        }
+      }
+      return;
+    }
+
+    const result = asRecord(msg.result);
+    if (!result) return;
+    if (typeof result.sessionId === "string") {
+      const next = readConfigOptions(result.configOptions, result.models);
+      let changed = false;
+      if (next.model && next.model !== model) { model = next.model; changed = true; }
+      if (next.thinking && next.thinking !== thinking) { thinking = next.thinking; changed = true; }
+      if (changed) emit("running");
+      return;
+    }
+    if (typeof result.stopReason === "string") {
+      stopReason = result.stopReason;
+      const nextTokens = readTokens(asRecord(result.usage));
+      const nextCost = readCost(result.cost);
+      if (nextTokens !== undefined) tokens = nextTokens;
+      if (nextCost !== undefined) cost = nextCost;
+      emit("running");
+    }
+  };
+
+  const resetLine = () => {
+    lineChunks.length = 0;
+    lineBytes = 0;
+    skippingLine = false;
+    skippedBytes = 0;
+    checkedPrefix = false;
+  };
+
+  const flushLine = () => {
+    if (failure) { resetLine(); return; }
+    if (!skippingLine && lineBytes > 0) {
+      const raw = (lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks, lineBytes)).toString("utf8");
+      resetLine();
+      processJsonLine(raw);
+      return;
+    }
+    resetLine();
+  };
+
+  const pushSlice = (slice: Buffer) => {
+    if (failure || slice.length === 0) return;
+    if (skippingLine) {
+      skippedBytes += slice.length;
+      totalSkippedBytes += slice.length;
+      if (skippedBytes > MAX_SKIPPED_LINE_BYTES || totalSkippedBytes > MAX_SKIPPED_STREAM_BYTES) {
+        stop("Reviewer output exceeds the stream limit.");
+      }
+      return;
+    }
+    lineChunks.push(slice);
+    lineBytes += slice.length;
+    wireBytes += slice.length;
+    if (!checkedPrefix && lineBytes >= PREFIX_CHECK_BYTES) {
+      checkedPrefix = true;
+      if (SKIPPABLE_LINE_PREFIX.test(prefixPreview(lineChunks, lineBytes))) {
+        skippingLine = true;
+        skippedBytes = lineBytes;
+        totalSkippedBytes += lineBytes;
+        wireBytes -= lineBytes;
+        lineChunks.length = 0;
+        lineBytes = 0;
+        if (skippedBytes > MAX_SKIPPED_LINE_BYTES || totalSkippedBytes > MAX_SKIPPED_STREAM_BYTES) {
+          stop("Reviewer output exceeds the stream limit.");
+        }
+        return;
+      }
+    }
+    if (lineBytes > MAX_PARSED_LINE_BYTES || wireBytes > MAX_WIRE_BYTES) {
+      stop("Reviewer output exceeds the stream limit.");
+    }
+  };
+
   child.stdout.on("data", (chunk: Buffer) => {
     if (failure) return;
-    size += chunk.length;
-    if (size > REPORT_LIMIT) stop("Reviewer output exceeds the 1 MiB report limit.");
-    else chunks.push(chunk);
+    let start = 0;
+    while (start < chunk.length && !failure) {
+      const newline = chunk.indexOf(0x0a, start);
+      if (newline === -1) {
+        pushSlice(chunk.subarray(start));
+        break;
+      }
+      pushSlice(chunk.subarray(start, newline));
+      flushLine();
+      start = newline + 1;
+    }
   });
   child.stdin.on("error", (error: NodeJS.ErrnoException) => {
     // A runner that exits early supplies the more useful exit status.
@@ -288,15 +610,39 @@ function dispatch(
     clearTimeout(watchdog);
     clearTimeout(escalation);
     signal?.removeEventListener("abort", abort);
+    if (!failure && code === 0) flushLine();
+    const durationMs = Math.max(0, Date.now() - startedAt);
     if (failure || code !== 0) signalGroup("SIGKILL");
-    if (failure) return resolve({ member, error: failure });
-    if (code !== 0) return resolve({ member, error: reviewerError(terminationSignal === "SIGINT" ? 130 : code) });
-    const report = Buffer.concat(chunks, size).toString("utf8").trim();
-    resolve(report ? { member, report } : { member, error: "Reviewer returned no report. Retry after checking its model credentials." });
+    if (failure) {
+      emit(aborted ? "aborted" : "failed", durationMs, failure);
+      return resolve({ member, error: failure });
+    }
+    if (code !== 0) {
+      const effectiveCode = terminationSignal === "SIGINT" ? 130 : code;
+      const error = reviewerError(effectiveCode);
+      emit(effectiveCode === 130 ? "aborted" : "failed", durationMs, error);
+      return resolve({ member, error });
+    }
+    if (stopReason === "cancelled") {
+      const error = "Review cancelled.";
+      emit("aborted", durationMs, error);
+      return resolve({ member, error });
+    }
+    const report = reportChunks.join("").trim();
+    if (!report) {
+      const error = "Reviewer returned no report. Retry after checking its model credentials.";
+      emit("failed", durationMs, error);
+      return resolve({ member, error });
+    }
+    emit("done", durationMs);
+    resolve({ member, report });
   });
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
-  else child.stdin.end(brief);
+  else {
+    emit("running");
+    child.stdin.end(brief);
+  }
   return promise;
 }
 
@@ -304,10 +650,21 @@ export async function runCouncil(
   members: string[],
   packet: string,
   signal?: AbortSignal,
+  onProgress?: (progress: ReviewProgress) => void,
 ): Promise<ReviewResult[]> {
   if (!members.length) return [];
-  const failures = (error: string) => members.map(member => ({ member, error }));
-  if (signal?.aborted) return failures("Review cancelled.");
+  const notify = (progress: ReviewProgress) => {
+    try {
+      onProgress?.(progress);
+    } catch {
+      // Progress observers must never break dispatch or cleanup.
+    }
+  };
+  const failures = (error: string, status: ReviewMemberStatus = "failed") => members.map(member => {
+    notify({ member, status, error });
+    return { member, error };
+  });
+  if (signal?.aborted) return failures("Review cancelled.", "aborted");
   const home = process.env.HOME;
   if (Buffer.byteLength(packet) > PACKET_LIMIT) return failures("Council packet exceeds the 2 MiB review limit.");
   if (!home || !isAbsolute(home)) return failures("Set HOME to the absolute path of your OMP user directory's home.");
@@ -330,7 +687,10 @@ export async function runCouncil(
     const wrapper = join(home, ".local", "bin", member);
     return executable(wrapper) ? { member, wrapper } : { member, error: `Install the reviewer wrapper at ~/.local/bin/${member}.` };
   });
-  if (!reviewers.some(reviewer => reviewer.wrapper)) return reviewers;
+  if (!reviewers.some(reviewer => reviewer.wrapper)) {
+    for (const reviewer of reviewers) notify({ member: reviewer.member, status: "failed", error: reviewer.error });
+    return reviewers;
+  }
   const brief = Buffer.from(packet, "utf8");
   // Do not use TMPDIR from a project environment: it can point into the checkout.
   const tempParent = realpathSync("/tmp");
@@ -342,7 +702,10 @@ export async function runCouncil(
     await writeFile(overlay, JSON.stringify(REVIEW_SETTINGS), { mode: 0o600 });
     await writeFile(mcp, '{"mcpServers":[]}', { mode: 0o600 });
     const tasks = await Promise.all(reviewers.map(async ({ member, wrapper, error }, i) => {
-      if (!wrapper) return { member, error };
+      if (!wrapper) {
+        notify({ member, status: "failed", error });
+        return { member, error };
+      }
       const cwd = join(tempRoot, `work-${i}`);
       await mkdir(cwd, { mode: 0o700 });
       return { member, wrapper, cwd, sessionDir: join(tempRoot, `session-${i}`) };
@@ -359,10 +722,10 @@ export async function runCouncil(
         "--append-system-prompt=",
       ].map(quoteAgentArg).join(" ");
       return dispatch(acpx, [
-        "--agent", agent, "--cwd", cwd, "--format", "quiet", "--deny-all", "--no-fs", "--no-terminal",
+        "--agent", agent, "--cwd", cwd, "--format", "json", "--json-strict", "--deny-all", "--no-fs", "--no-terminal",
         "--non-interactive-permissions", "fail", "--permission-policy", '{"defaultAction":"deny"}',
         "--mcp-config", mcp, "--prompt-retries", "0", "--timeout", String(REVIEW_SECONDS), "exec", "--file", "-",
-      ], cwd, env, member, brief, signal);
+      ], cwd, env, member, brief, signal, onProgress);
     }));
   } finally {
     await rm(tempRoot, { recursive: true, force: true });

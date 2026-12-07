@@ -55,7 +55,7 @@ Edit [`modules/omp/cabinets.yml`](../modules/omp/cabinets.yml) to change the def
 
 Reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
 
-The prompt for each reviewer contains the same captured patch and review focus. Untracked files are not included. Inspect the scope and recipients before approving: the review sends code to each wrapper's configured provider. `omp` means the current base OMP configuration, not a permanently pinned Astra model. The command runs temporary, tool-disabled OMP reviewers through `acpx` in parallel; it doesn't open Tern panes or apply fixes. Failed seats are reported, not replaced.
+Reviewers see **only the displayed diff hunks and review focus**. They cannot open files, trace unchanged callers, or inspect untracked files. The parent OMP session can check callers and contracts when verifying their findings. Inspect the scope and recipients before approving: the review sends code to each wrapper's configured provider. `omp` means the current base OMP configuration, not a permanently pinned Astra model. Reviews run in parallel through `acpx`, without opening Tern panes or applying fixes. Failed seats are reported, not replaced.
 
 ## Rex
 

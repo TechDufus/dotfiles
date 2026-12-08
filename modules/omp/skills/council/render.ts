@@ -1,3 +1,4 @@
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import type { ReviewProgress } from "./review";
 import { nonEmpty } from "./roster";
 
@@ -172,18 +173,35 @@ export function buildScope(base?: string | null, head?: string | null): CouncilS
 	return { kind: "working-tree" };
 }
 
+const indicators = {
+	pending: ["status.pending", "muted"],
+	running: ["status.running", "accent"],
+	thinking: ["icon.intelligence", "thinkingHigh"],
+	writing: ["tool.write", "info"],
+	done: ["status.done", "success"],
+	failed: ["status.error", "error"],
+	aborted: ["status.aborted", "warning"],
+} as const;
+
 // Transcript presenter rows sit outside the tool body's collapsed line limit.
 export function compactCouncil(details: unknown) {
 	if (!isCouncilDetails(details)) return undefined;
+	const { symbols } = currentTheme();
+	const nameWidth = Math.min(20, details.members.reduce((width, m) => Math.max(width, m.member.length), 0));
 	let settled = 0;
 	const rows = details.members.map(member => {
 		const { status } = member;
 		const active = status === "pending" || status === "running";
 		if (!active) settled++;
 		const state = active ? memberTask(member) : status === "done" ? "Done" : status === "failed" ? "Failed" : "Cancelled";
-		const tone = status === "failed" ? "error" : status === "aborted" ? "warning" : status === "done" ? "success" : "muted";
-		const row = [{ t: member.member, s: "strong" }, { t: `  ${state}`, s: tone }];
-		if (member.model) row.push({ t: `  ${sanitizeLine(member.model, 100)}`, s: "dim" });
+		const phase = status === "running" && (member.phase === "thinking" || member.phase === "writing") ? member.phase : status;
+		const [key, tone] = indicators[phase];
+		const row = [
+			{ t: symbols.symbol(key), s: symbols.preset === "nerd" ? `icon ${tone}` : tone, fx: status === "running" ? "pulse" as const : undefined },
+			{ t: ` ${member.member.padEnd(nameWidth)}`, s: "strong" },
+			{ t: `  ${state}`, s: tone },
+		];
+		if (member.model) row.push({ t: ` · ${sanitizeLine(member.model, 100)}`, s: "dim" });
 		return row;
 	});
 	const cabinet = details.cabinet ? ` ${details.cabinet}` : "";

@@ -58,7 +58,7 @@ Reviewers use the default OMP profile's saved provider sign-ins, not credentials
 
 The lead selects relevant callers, contracts and tests, then dispatches a single frozen packet — reviewer brief, tracked staged and unstaged diff, and selected line ranges from tracked files **in the Git index** (unstaged changes appear in the diff, not the excerpts) — in parallel through `acpx` with live per-reviewer progress in Tern. Reviewers get identical snapshots and cannot browse the checkout. The lead checks their findings and reports disagreements and failed seats without applying fixes.
 
-The collapsed council review shows one line per reviewer in roster order: name, status, and model once known. Expand it (`Ctrl+O` in the terminal) for activity, usage, and reports.
+The collapsed council review shows one line per reviewer in roster order. A themed status icon distinguishes reasoning, writing, and finished reviews; the status label stays visible beside the name, followed by the model once known. Expand it (`Ctrl+O` in the terminal) for activity, usage, and reports.
 
 ## Rex
 

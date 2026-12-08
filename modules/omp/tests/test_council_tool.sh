@@ -12,10 +12,14 @@ ln -s "$repo_root/modules/omp/skills/council" "$agent/skills/council"
 
 env -i HOME="$home" TMPDIR="$root" PATH="$root/bin:/usr/bin:/bin" \
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$bun_bin" - "$root" <<'TS'
+import { mock } from "bun:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+const icons = { "status.pending": "○", "status.running": "↻", "icon.intelligence": "◈", "tool.write": "✎", "status.done": "✓", "status.error": "×", "status.aborted": "■" };
+mock.module("@oh-my-pi/pi-tui/theme/runtime", () => ({ currentTheme: () => ({ symbols: { preset: "unicode", symbol: key => icons[key] } }) }));
 
 const root = process.argv[2];
 const home = process.env.HOME;
@@ -145,9 +149,9 @@ const block = { type: "toolCall", toolName: "council_review", result };
 const visibleRows = (result) => present({ ...block, result }).compact.rows.map(row => row.map(span => span.t).join(""));
 assert.equal(present({ ...block, toolName: "task" }), undefined, "other tools keep their own presentation");
 assert.equal(present({ ...block, result: emptyResult }), undefined, "no-dispatch messages remain visible");
-assert.deepEqual(visibleRows(updates[0]).map(row => row.trim().split(/\s+/)), [["omp-codex", "Queued"], ["omp-google", "Queued"]]);
+assert.deepEqual(visibleRows(updates[0]).map(row => row.trim().split(/\s+/)), [["○", "omp-codex", "Queued"], ["○", "omp-google", "Queued"]]);
 assert.deepEqual(visibleRows(result).map(row => row.trim().split(/\s+/)), [
-  ["omp-codex", "Done", "openai-codex/gpt-6.2-sol"], ["omp-google", "Failed", "cursor/gemini-4-neon"],
+  ["✓", "omp-codex", "Done", "·", "openai-codex/gpt-6.2-sol"], ["×", "omp-google", "Failed", "·", "cursor/gemini-4-neon"],
 ]);
 assert.match(present(block).compact.label, /2\/2 settled/);
 
@@ -162,7 +166,7 @@ assert.match(JSON.stringify(defaultCallTree), /default cabinet.*working tree/);
 
 const waitingUpdate = updates.find(u => u.details?.members?.some(m => m.phase === "waiting"));
 assert.ok(waitingUpdate, "captured live waiting progress snapshot");
-assert.ok(visibleRows(waitingUpdate).some(row => /Reviewing\s+\S+\/\S+/.test(row)), "show the model as soon as it reports in");
+assert.ok(visibleRows(waitingUpdate).some(row => /^↻ .*Reviewing · \S+\/\S+/.test(row)), "show live activity and the reported model");
 const waitingTree = renderCouncilResult(waitingUpdate, { expanded: false, isPartial: true }, mockRt);
 const waitingAgents = waitingTree.props.children.slice(1);
 assert.ok(waitingAgents.some(a => a.props.task === "Reviewing" && /Waiting for model response/.test(a.props.tool?.intent)), "waiting phase renders reviewing activity");

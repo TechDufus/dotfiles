@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { buildScope, type CouncilDetails, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
+import { buildScope, compactCouncil, type CouncilDetails, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
 import { capturePacket, type ReviewProgress, runCouncil } from "./review";
 import { nonEmpty, nonEmptyList, selectMembers } from "./roster";
 
@@ -19,6 +19,9 @@ function statusSummary(members: ReviewProgress[]): string {
 
 export function registerReviewTool(pi: ExtensionAPI): void {
 	void preloadTui();
+	pi.registerTranscriptPresenter(block => {
+		if (block.type === "toolCall" && block.toolName === "council_review") return compactCouncil(block.result?.details);
+	});
 	const z = pi.zod;
 	let active = false;
 	pi.registerTool({

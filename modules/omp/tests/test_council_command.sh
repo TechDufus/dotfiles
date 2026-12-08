@@ -35,7 +35,7 @@ const schema = new Proxy(() => schema, { get: () => schema });
 extension({
   on: (name, fn) => hooks.set(name, fn),
   registerCommand: (name, cmd) => commands.set(name, cmd),
-  registerTool() {}, zod: schema,
+  registerTool() {}, registerTranscriptPresenter() {}, zod: schema,
   sendUserMessage: (text) => messages.push(text),
 });
 const command = (args: string, hasUI = true) => commands.get("council").handler(args, { cwd: repo, hasUI, ui });

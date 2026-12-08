@@ -172,6 +172,25 @@ export function buildScope(base?: string | null, head?: string | null): CouncilS
 	return { kind: "working-tree" };
 }
 
+// Transcript presenter rows sit outside the tool body's collapsed line limit.
+export function compactCouncil(details: unknown) {
+	if (!isCouncilDetails(details)) return undefined;
+	let settled = 0;
+	const rows = details.members.map(member => {
+		const { status } = member;
+		const active = status === "pending" || status === "running";
+		if (!active) settled++;
+		const state = active ? memberTask(member) : status === "done" ? "Done" : status === "failed" ? "Failed" : "Cancelled";
+		const tone = status === "failed" ? "error" : status === "aborted" ? "warning" : status === "done" ? "success" : "muted";
+		const row = [{ t: member.member, s: "strong" }, { t: `  ${state}`, s: tone }];
+		if (member.model) row.push({ t: `  ${sanitizeLine(member.model, 100)}`, s: "dim" });
+		return row;
+	});
+	const cabinet = details.cabinet ? ` ${details.cabinet}` : "";
+	const label = `Council${cabinet} · ${formatScope(details.scope)} · ${settled}/${rows.length} settled`;
+	return { compact: { label, rows } };
+}
+
 export function renderCouncilCall(args: CouncilCallArgs | undefined, rt: JsxRuntime | undefined = hostRuntime): unknown {
 	if (!rt) return undefined;
 	const scope = buildScope(args?.base, args?.head);

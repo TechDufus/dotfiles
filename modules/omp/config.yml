@@ -16,6 +16,8 @@ compaction:
 theme:
   dark: dark-catppuccin
 symbolPreset: nerd
+extensionRenderers:
+  transcriptPresenters: true
 defaultThinkingLevel: xhigh
 advisor:
   enabled: true

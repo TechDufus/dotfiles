@@ -58,6 +58,8 @@ Reviewers use the default OMP profile's saved provider sign-ins, not credentials
 
 The lead selects relevant callers, contracts and tests, then dispatches a single frozen packet — reviewer brief, tracked staged and unstaged diff, and selected line ranges from tracked files **in the Git index** (unstaged changes appear in the diff, not the excerpts) — in parallel through `acpx` with live per-reviewer progress in Tern. Reviewers get identical snapshots and cannot browse the checkout. The lead checks their findings and reports disagreements and failed seats without applying fixes.
 
+The collapsed council review shows one line per reviewer in roster order: name, status, and model once known. Expand it (`Ctrl+O` in the terminal) for activity, usage, and reports.
+
 ## Rex
 
 On macOS 15 or later, `bootstrap:rex` installs [Superlogical Rex](https://www.superlogical.com/rex/download) in `/Applications` from the signed vendor disk image. It preserves an existing `Rex.app` in `/Applications` or `~/Applications` and doesn't change your default terminal. Omarchy is unchanged; Superlogical does not yet ship a Linux desktop client.

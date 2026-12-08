@@ -67,8 +67,12 @@ const { renderCouncilCall, renderCouncilResult } = await import(pathToFileURL(jo
 // Supply just the registration boundary; all selection, Git, and dispatch are real.
 const schema = { int: () => schema, positive: () => schema, optional: () => schema, describe: () => schema };
 const zod = { object: () => schema, string: () => schema, number: () => schema, array: () => schema };
-let toolDef;
-registerReviewTool({ zod, registerTool(tool) { if (tool.name === "council_review") toolDef = tool; } });
+let toolDef, present;
+registerReviewTool({
+  zod,
+  registerTool(tool) { if (tool.name === "council_review") toolDef = tool; },
+  registerTranscriptPresenter(fn) { present = fn; },
+});
 assert.ok(toolDef?.execute, "OMP exposes the council review tool");
 assert.equal(toolDef.loadMode, "essential", "council_review stays a top-level tool rather than a bash tool command");
 assert.equal(toolDef.mergeCallAndResult, true, "council_review merges call and result into one native view");
@@ -137,6 +141,16 @@ assert.equal(result.details?.members?.[0]?.tokens, 900);
 assert.equal(result.details?.members?.[0]?.cost, 0.02);
 assert.equal(result.details?.members?.[1]?.status, "failed");
 
+const block = { type: "toolCall", toolName: "council_review", result };
+const visibleRows = (result) => present({ ...block, result }).compact.rows.map(row => row.map(span => span.t).join(""));
+assert.equal(present({ ...block, toolName: "task" }), undefined, "other tools keep their own presentation");
+assert.equal(present({ ...block, result: emptyResult }), undefined, "no-dispatch messages remain visible");
+assert.deepEqual(visibleRows(updates[0]).map(row => row.trim().split(/\s+/)), [["omp-codex", "Queued"], ["omp-google", "Queued"]]);
+assert.deepEqual(visibleRows(result).map(row => row.trim().split(/\s+/)), [
+  ["omp-codex", "Done", "openai-codex/gpt-6.2-sol"], ["omp-google", "Failed", "cursor/gemini-4-neon"],
+]);
+assert.match(present(block).compact.label, /2\/2 settled/);
+
 // Verify native TSP node rendering (call, waiting, thinking, final collapsed/expanded, and fallback text).
 const mockMake = (type, props, key) => ({ type, props, key });
 const mockRt = { jsx: mockMake, jsxs: mockMake };
@@ -148,6 +162,7 @@ assert.match(JSON.stringify(defaultCallTree), /default cabinet.*working tree/);
 
 const waitingUpdate = updates.find(u => u.details?.members?.some(m => m.phase === "waiting"));
 assert.ok(waitingUpdate, "captured live waiting progress snapshot");
+assert.ok(visibleRows(waitingUpdate).some(row => /Reviewing\s+\S+\/\S+/.test(row)), "show the model as soon as it reports in");
 const waitingTree = renderCouncilResult(waitingUpdate, { expanded: false, isPartial: true }, mockRt);
 const waitingAgents = waitingTree.props.children.slice(1);
 assert.ok(waitingAgents.some(a => a.props.task === "Reviewing" && /Waiting for model response/.test(a.props.tool?.intent)), "waiting phase renders reviewing activity");

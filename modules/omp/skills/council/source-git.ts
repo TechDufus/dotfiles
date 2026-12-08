@@ -29,6 +29,7 @@ export interface PinnedSource {
   repo: string;
   head: string;
   patch: string;
+  discussion?: string;
 }
 
 async function git(source: PinnedSource, args: string[], limit: number) {
@@ -66,15 +67,17 @@ async function git(source: PinnedSource, args: string[], limit: number) {
 }
 
 export async function readReviewSource(source: PinnedSource, args: Record<string, unknown>) {
-  if (args.input === "patch") {
+  if (args.input === "patch" || args.input === "discussion") {
+    const path = source[args.input];
+    if (!path) throw new Error("There is no PR discussion for this target.");
     const offset = args.offset ?? 0;
     if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || args.path !== undefined || args.start !== undefined || args.end !== undefined) {
-      throw new Error("For the frozen patch, supply input: patch and optionally an integer byte offset.");
+      throw new Error("For a frozen review input, supply only its name and an optional integer byte offset.");
     }
-    const file = await open(source.patch, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await file.stat();
-      if (!info.isFile() || offset > info.size) throw new Error("Patch offset is outside the frozen patch.");
+      if (!info.isFile() || offset > info.size) throw new Error("Offset is outside the frozen review input.");
       const limit = Math.min(info.size - offset, TEXT_BYTES + 1);
       const buffer = Buffer.allocUnsafe(limit);
       let total = 0;
@@ -89,7 +92,7 @@ export async function readReviewSource(source: PinnedSource, args: Record<string
         while (end > TEXT_BYTES - 4 && (buffer[end] & 0xc0) === 0x80) end--;
       }
       const nextOffset = offset + end;
-      return { input: "patch", offset, size: info.size, nextOffset: nextOffset < info.size ? nextOffset : null, text: buffer.toString("utf8", 0, end) };
+      return { input: args.input, offset, size: info.size, nextOffset: nextOffset < info.size ? nextOffset : null, text: buffer.toString("utf8", 0, end) };
     } finally {
       await file.close();
     }

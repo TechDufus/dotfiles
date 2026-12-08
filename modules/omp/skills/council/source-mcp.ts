@@ -3,13 +3,16 @@ import { createInterface } from "node:readline";
 import { OBJECT_ID, readReviewSource, searchReviewSource } from "./source-git";
 
 const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const [git, repo, head, patch, discussion] = process.argv.slice(2);
+if (![git, repo, patch].every(value => value && isAbsolute(value)) || !OBJECT_ID.test(head) || (discussion !== undefined && !isAbsolute(discussion))) process.exit(1);
+const source = { git, repo, head, patch, discussion };
 const tools = [
   {
     name: "read_review_source",
-    description: "Read pinned source by repo-relative tracked regular-file path and inclusive line range, or the frozen change patch with input: patch and a byte offset (default 0; use nextOffset to continue).",
+    description: "Read a tracked file by repo-relative path and inclusive line range, or a frozen review input by name and byte offset (default 0; use nextOffset to continue).",
     inputSchema: { type: "object", properties: {
       path: { type: "string" }, start: { type: "integer", minimum: 1 }, end: { type: "integer", minimum: 1 },
-      input: { type: "string", enum: ["patch"] }, offset: { type: "integer", minimum: 0 },
+      input: { type: "string", enum: discussion ? ["patch", "discussion"] : ["patch"] }, offset: { type: "integer", minimum: 0 },
     }, additionalProperties: false },
     annotations,
   },
@@ -21,9 +24,6 @@ const tools = [
   },
 ];
 
-const [git, repo, head, patch] = process.argv.slice(2);
-if (![git, repo, patch].every(value => value && isAbsolute(value)) || !OBJECT_ID.test(head)) process.exit(1);
-const source = { git, repo, head, patch };
 const handlers = { read_review_source: readReviewSource, search_review_source: searchReviewSource };
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });

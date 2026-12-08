@@ -85,10 +85,18 @@ case "\${1-}:\${2-}:\${3-}:\${4-}:\${5-}:\${6-}" in
     read -r merge < "$fixture/merge-base"
     printf '{"base":"%s","merge":"%s"}\\n' "\${range%%...*}" "$merge"
     exit ;;
+  api:--hostname:*:--method:GET:repos/upstream/project/issues/42/comments\\?per_page=100) feed=conversation ;;
+  api:--hostname:*:--method:GET:repos/upstream/project/pulls/42/reviews\\?per_page=100) feed=reviews ;;
+  api:--hostname:*:--method:GET:repos/upstream/project/pulls/42/comments\\?per_page=100) feed=inline ;;
   *) printf 'fixture internal diagnostic\\n' >&2; exit 94 ;;
 esac
 git rev-parse --is-inside-work-tree >/dev/null
-exec /bin/cat "$fixture/pr.json"`);
+if [[ -n \${feed:-} ]]; then
+  jq -cr "$8" "$fixture/$feed-1.json"
+  if [[ " $* " == *" --paginate "* && -e "$fixture/$feed-2.json" ]]; then jq -cr "$8" "$fixture/$feed-2.json"; fi
+else
+  exec jq -c "$8" "$fixture/pr.json"
+fi`);
 await Promise.all([chmod(join(bin, "git"), 0o700), chmod(join(bin, "gh"), 0o700)]);
 Object.assign(process.env, {
   HOME: home, XDG_CONFIG_HOME: home, GH_CONFIG_DIR: home,
@@ -212,13 +220,28 @@ git(remote, "config", "uploadpack.allowReachableSHA1InWant", "true");
 git(remote, "fetch", "-q", upstream, "refs/heads/main:refs/heads/main", "refs/heads/fork-tip:refs/pull/42/head");
 git(source, "update-ref", "refs/pull/42/head", workingBase);
 git(source, "remote", "add", "origin", "git@github.com:caller/unrelated.git");
+git(source, "switch", "-qc", "in-progress");
+await put(source, "wip", "index-only work");
+git(source, "add", "--", "wip");
+await put(source, "wip", "unstaged work");
+await put(source, "scratch", "untracked work");
+const sourceIndex = git(source, "rev-parse", "--path-format=absolute", "--git-path", "index");
+const indexBeforePr = await readFile(sourceIndex);
 const pr = {
   number: 42,
+  title: "Repair missing evidence", body: "The PR author explains the change.", user: { login: "author" },
   base: { repo: { full_name: "upstream/project" }, ref: "main", sha: baseTip },
   head: { repo: { full_name: "fork-author/project" }, sha: forkTip },
 };
 const setMetadata = (data: object) => put(root, "pr.json", JSON.stringify(data));
-await setMetadata(pr);
+// Metadata predates an unrelated advance of main on the Git server.
+await setMetadata({ ...pr, base: { ...pr.base, sha: forkPoint } });
+const item = { id: 12, user: { login: "reviewer" }, body: "Conversation starts here." };
+await put(root, "conversation-1.json", JSON.stringify([item]));
+await put(root, "conversation-2.json", JSON.stringify([{ ...item, id: 13, body: "Conversation continues on the next page." }]));
+await put(root, "reviews-1.json", JSON.stringify([{ ...item, id: 14, state: "CHANGES_REQUESTED", commit_id: forkPoint, body: "Address the original behavior." }]));
+await put(root, "inline-1.json", JSON.stringify([{ ...item, id: 15, path: "pr.txt", line: null, original_line: 7, original_commit_id: forkPoint,
+  in_reply_to_id: 10, body: "Inline reply on an earlier revision." }]));
 await put(root, "merge-base", forkPoint);
 const url = "https://github.com/upstream/project/pull/42";
 async function serverFiles(dir: string): Promise<unknown> {
@@ -238,6 +261,18 @@ const packet = await capturePacket(fetched, [{ path: "pr.txt", start: 1, end: 1 
 assert.match(packet, /^\+pinned fork excerpt$/m);
 assert.match(packet, /Context "pr\.txt":1-1 \(head\):\npinned fork excerpt/);
 assert.doesNotMatch(packet, /base advance outside PR|unrelated dirty caller content|branch-only/);
+const records = packet.split("\n").filter(line => line.startsWith('{"kind":')).map(line => JSON.parse(line));
+assert.deepEqual(records.map(r => r.body), [pr.body, item.body, "Conversation continues on the next page.", "Address the original behavior.", "Inline reply on an earlier revision."]);
+assert.equal(records[0].title, pr.title);
+assert.equal(records[2].author, "reviewer");
+assert.equal(records[3].state, "CHANGES_REQUESTED");
+assert.deepEqual([records[4].path, records[4].original_line, records[4].original_commit_id, records[4].in_reply_to_id], ["pr.txt", 7, forkPoint, 10]);
+assert.doesNotMatch(packet, /index-only work|unstaged work|untracked work/);
+assert.equal(git(source, "symbolic-ref", "--short", "HEAD"), "in-progress");
+assert.deepEqual(await readFile(sourceIndex), indexBeforePr);
+assert.equal(git(source, "show", ":wip"), "index-only work");
+assert.equal(await readFile(join(source, "wip"), "utf8"), "unstaged work\n");
+assert.equal(await readFile(join(source, "scratch"), "utf8"), "untracked work\n");
 assert.equal((await resolveTarget(source, { kind: "pr", pr: "pr://upstream/project/42" }, snapshots)).head, forkTip);
 const enterprise = await resolveTarget(source, { kind: "pr", pr: "https://github.corp.example/upstream/project/pull/42" }, snapshots);
 assert.equal(enterprise.head, forkTip);
@@ -250,10 +285,21 @@ await setMetadata({ ...pr, number: 43 });
 await assert.rejects(resolveTarget(source, { kind: "pr", pr: "pr://upstream/project/43" }, snapshots), /Cannot fetch/);
 await setMetadata({ ...pr, base: { ...pr.base, repo: { full_name: "attacker/project" } } });
 await assert.rejects(resolveTarget(source, { kind: "pr", pr: url }, snapshots), /verify .*metadata/);
-await setMetadata({ ...pr, base: { ...pr.base, sha: forkPoint } });
-await assert.rejects(resolveTarget(source, { kind: "pr", pr: url }, snapshots), /refs moved/);
+await setMetadata(pr);
+await rm(join(root, "reviews-1.json"));
+await assert.rejects(resolveTarget(source, { kind: "pr", pr: url }, snapshots), /Cannot read review history/);
+await put(root, "reviews-1.json", "[]");
+const longBody = "Long conversation. ".repeat(120_000) + "Final comment marker.";
+await put(root, "conversation-2.json", JSON.stringify([{ ...item, body: longBody }]));
+const long = await resolveTarget(source, { kind: "pr", pr: url }, snapshots);
+await assert.rejects(capturePacket(long, [], "Review"), /Use source access/);
+const paged = await capturePacket(long, [], "Review", join(root, "review.patch"));
+assert.match(paged, /input=discussion/);
+assert.doesNotMatch(paged, /Long conversation/);
+assert.match(await readFile(long.discussion, "utf8"), /Final comment marker/);
 await setMetadata({ ...pr, head: { ...pr.head, sha: forkPoint } });
-await assert.rejects(resolveTarget(source, { kind: "pr", pr: url }, snapshots), /refs moved/);
+await assert.rejects(resolveTarget(source, { kind: "pr", pr: url }, snapshots), (err: Error) =>
+  err.message.includes(`expected ${forkPoint}, fetched ${forkTip}`));
 assert.deepEqual(await serverFiles(remote), remoteBefore, "PR resolution must not mutate its server");
 
 await Promise.all([rm(source, { recursive: true }), rm(linked, { recursive: true }), rm(remote, { recursive: true })]);

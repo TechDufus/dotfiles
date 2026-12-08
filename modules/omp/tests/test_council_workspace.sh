@@ -144,7 +144,11 @@ try {
   const controller = new AbortController();
   let opened: string | undefined;
   let config: string | undefined;
-  await withReviewWorkspace(repo, head, patch, controller.signal, async workspace => {
+  const discussion = join(fixture, "discussion.jsonl");
+  const comments = "a".repeat(17000) + "last inline reply";
+  writeFileSync(discussion, comments);
+  const target = { repo, head, roots: [repo] as [string], discussion };
+  await withReviewWorkspace(target, patch, controller.signal, async workspace => {
     ({ cwd: opened, mcpConfig: config } = workspace);
     assert.equal(readFileSync(join(opened, "source", "src", "caller.ts"), "utf8"), "before\nneedle.* pinned\nafter\n");
     for (const candidate of [".omp", ".acpxrc.json", "bunfig.toml", "preload.ts"]) assert.ok(!existsSync(join(opened, candidate)), candidate);
@@ -170,6 +174,10 @@ try {
       assert.match(next.text, /-removed line/);
       assert.equal(first.text + next.text, fullPatch);
       assert.equal(next.nextOffset, null);
+      const thread = output(await read({ input: "discussion" }));
+      const tail = output(await read({ input: "discussion", offset: thread.nextOffset }));
+      assert.equal(thread.text + tail.text, comments);
+      assert.equal(tail.nextOffset, null);
       assert.deepEqual(output(await search({ query: "needle.*", path: "src" })).matches, [{ path: "src/caller.ts", line: 2, text: "needle.* pinned" }]);
       assert.deepEqual(output(await search({ query: "needle.*" })).matches, [{ path: "src/caller.ts", line: 2, text: "needle.* pinned" }]);
       const bounded = output(await search({ query: "repeat-match" }));
@@ -197,9 +205,9 @@ try {
       const { pid } = JSON.parse(readFileSync(join(fixture, `${member}.ready`), "utf8"));
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     }
-  }, [repo]);
+  });
   assert.ok(!existsSync(opened!) && !existsSync(config!), "cleanup after cancelled reviewers");
-  await assert.rejects(withReviewWorkspace(repo, head, patch, undefined, async () => { throw new Error("fixture failure"); }, [repo]), /fixture failure/);
+  await assert.rejects(withReviewWorkspace(target, patch, undefined, async () => { throw new Error("fixture failure"); }), /fixture failure/);
   assert.ok(!existsSync(readFileSync(latestCwd, "utf8")), "cleanup after owner failure");
 
   // Simulate cancellation while the daemon has created the checkout but the CLI
@@ -207,9 +215,9 @@ try {
   rmSync(latestCwd);
   writeFileSync(holdNew, "");
   const acquiring = new AbortController();
-  const acquisition = assert.rejects(withReviewWorkspace(repo, head, patch, acquiring.signal, async () => {
+  const acquisition = assert.rejects(withReviewWorkspace(target, patch, acquiring.signal, async () => {
     assert.fail("started a review after cancellation");
-  }, [repo]), { name: "AbortError" });
+  }), { name: "AbortError" });
   try {
     for (let i = 0; i < 200 && !existsSync(latestCwd); i++) await Bun.sleep(10);
     assert.ok(existsSync(readFileSync(latestCwd, "utf8")));
@@ -227,7 +235,7 @@ try {
       rmSync(launcher);
       symlinkSync(command, launcher);
     }
-    await withReviewWorkspace(repo, head, patch, undefined, probeInstalledAcpx, [repo]);
+    await withReviewWorkspace(target, patch, undefined, probeInstalledAcpx);
   } else console.log("skip: native OMP through acpx (omp or acpx not installed)");
   if (ovnfs) await probeInstalledOvnfs(ovnfs, head);
   else console.log("skip: native ovnfs probe (ovnfs not installed)");
@@ -299,11 +307,11 @@ async function probeInstalledOvnfs(ovnfs: string, head: string) {
     }
     testFile(join(bin, "ovnfs"), `#!/bin/sh\nexec ${JSON.stringify(ovnfs)} --state ${JSON.stringify(state)} --mount ${JSON.stringify(nativeMount)} "$@"\n`);
     let checkout: string | undefined;
-    await withReviewWorkspace(repo, head, patch, undefined, async ({ cwd }) => {
+    await withReviewWorkspace({ repo, head, roots: [repo] }, patch, undefined, async ({ cwd }) => {
       checkout = cwd;
       assert.equal(readFileSync(join(cwd, "source", "src", "caller.ts"), "utf8"), "before\nneedle.* pinned\nafter\n");
       assert.ok(!existsSync(join(cwd, "bunfig.toml")));
-    }, [repo]);
+    });
     assert.ok(checkout?.startsWith(nativeMount + "/"));
     const inventory = execFileSync(ovnfs, [...native, "--json", "ls"], { cwd: fixture, env, encoding: "utf8" });
     assert.deepEqual(JSON.parse(inventory).checkouts, []);

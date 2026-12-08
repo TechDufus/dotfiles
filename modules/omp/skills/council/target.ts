@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { copyFile, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findOnPath, gitRoot, searchPath } from "./executables";
 
@@ -10,6 +10,7 @@ export type CouncilTarget =
 
 export type ResolvedTarget = {
   repo: string; base: string; head: string; label: string; git: string; roots: [string, ...string[]];
+  discussion?: string;
 };
 
 type RunGit<T = string> = (
@@ -18,18 +19,18 @@ type RunGit<T = string> = (
 
 function run(
   exe: string, cwd: string, args: string[], env: NodeJS.ProcessEnv, error: string,
-  signal?: AbortSignal, acceptMissing = false, input?: Buffer,
+  signal?: AbortSignal, { acceptMissing = false, input, stdout }: { acceptMissing?: boolean; input?: Buffer; stdout?: number } = {},
 ): Promise<Buffer> {
   signal?.throwIfAborted();
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
-  const child = spawn(exe, args, { cwd, env, detached: true, stdio: [input ? "pipe" : "ignore", "pipe", "ignore"] });
+  const child = spawn(exe, args, { cwd, env, detached: true, stdio: [input ? "pipe" : "ignore", stdout ?? "pipe", "ignore"] });
   const chunks: Buffer[] = [];
   const abort = () => {
     if (child.pid === undefined) return;
     try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
   };
   signal?.addEventListener("abort", abort, { once: true });
-  child.stdout!.on("data", (data: Buffer) => chunks.push(data));
+  child.stdout?.on("data", (data: Buffer) => chunks.push(data));
   let failed = false;
   child.once("error", () => { failed = true; });
   child.stdin?.on("error", () => { failed = true; });
@@ -232,7 +233,7 @@ function shellQuote(value: string): string {
 async function pullRequest(
   git: RunGit, listed: PullSelector, repo: string, paths: string[], roots: ResolvedTarget["roots"],
   env: NodeJS.ProcessEnv, signal?: AbortSignal,
-): Promise<{ base: string; head: string; label: string }> {
+): Promise<Pick<ResolvedTarget, "base" | "head" | "label" | "discussion">> {
   const gh = findOnPath("gh", paths, ...roots);
   if (!gh) throw new Error("GitHub CLI is required for a pull request council review");
   const auth: NodeJS.ProcessEnv = {
@@ -248,40 +249,36 @@ async function pullRequest(
     // not establish that an untrusted URL refers to a configured host.
     const hostError = "A PR URL must point to GitHub or a configured GitHub Enterprise host";
     const [user, globalUser] = await Promise.all([
-      run(gh, repo, ["config", "get", "user", "--host", host], { ...env, ...auth }, hostError, signal, true),
-      run(gh, repo, ["config", "get", "user"], { ...env, ...auth }, hostError, signal, true),
+      run(gh, repo, ["config", "get", "user", "--host", host], { ...env, ...auth }, hostError, signal, { acceptMissing: true }),
+      run(gh, repo, ["config", "get", "user"], { ...env, ...auth }, hostError, signal, { acceptMissing: true }),
     ]);
     if (!user.toString().trim() || user.equals(globalUser)) throw new Error(hostError);
   }
   const error = "Cannot verify the selected GitHub pull request metadata";
-  const raw = await run(gh, repo, [
-    "api", "--hostname", host, "--method", "GET", `repos/${listed.name}/pulls/${listed.id}`,
-    "--jq", "{number, base: {repo: {full_name: .base.repo.full_name}, ref: .base.ref, sha: .base.sha}, head: {sha: .head.sha}}",
-  ], { ...env, ...auth }, error, signal);
-  let metadata: { number?: unknown; base?: { repo?: { full_name?: unknown }; ref?: unknown; sha?: unknown }; head?: { sha?: unknown } };
+  const ghEnv = { ...env, ...auth };
+  const api = (endpoint: string, query: string, action: string, stdout?: number) =>
+    run(gh, repo, ["api", "--hostname", host, "--method", "GET", endpoint, "--jq", query, ...(stdout === undefined ? [] : ["--paginate"])],
+      ghEnv, action, signal, { stdout });
+  const pr = `repos/${listed.name}/pulls/${listed.id}`;
+  const raw = await api(pr, "{number, title, body, author: .user.login, base: {repo: {full_name: .base.repo.full_name}, sha: .base.sha}, head: {sha: .head.sha}}", error);
+  let metadata: { number?: unknown; title?: string; body?: string | null; author?: string | null; base?: { repo?: { full_name?: unknown }; sha?: unknown }; head?: { sha?: unknown } };
   try { metadata = JSON.parse(raw.toString()); } catch { throw new Error(error); }
   const name = metadata?.base?.repo?.full_name;
-  const branch = metadata?.base?.ref;
   const baseTip = metadata?.base?.sha;
   const headTip = metadata?.head?.sha;
   if (metadata?.number !== Number(listed.id) || !isGithubRepo(name) || name.toLowerCase() !== listed.name.toLowerCase() ||
-      typeof branch !== "string" || !branch || typeof baseTip !== "string" || !githubOid.test(baseTip) ||
+      typeof baseTip !== "string" || !githubOid.test(baseTip) ||
       typeof headTip !== "string" || !githubOid.test(headTip)) throw new Error(error);
-  const baseRef = `refs/heads/${branch}`;
   const headRef = `refs/pull/${listed.id}/head`;
-  await git(repo, ["check-ref-format", baseRef], error);
   const comparisonError = "Cannot verify the merge base of the pinned GitHub pull request";
-  const comparison = await run(gh, repo, [
-    "api", "--hostname", host, "--method", "GET", `repos/${name}/compare/${baseTip}...${headTip}?per_page=1`,
-    "--jq", "{base: .base_commit.sha, merge: .merge_base_commit.sha}",
-  ], { ...env, ...auth }, comparisonError, signal);
+  const comparison = await api(`repos/${name}/compare/${baseTip}...${headTip}?per_page=1`,
+    "{base: .base_commit.sha, merge: .merge_base_commit.sha}", comparisonError);
   let pinned: { base?: unknown; merge?: unknown };
   try { pinned = JSON.parse(comparison.toString()); } catch { throw new Error(comparisonError); }
   const merge = pinned?.merge;
   if (pinned?.base !== baseTip || typeof merge !== "string" || !githubOid.test(merge)) throw new Error(comparisonError);
-  // Fetch both advertised refs from the base repo, even for forks. Verify
-  // them against the independently pinned REST IDs before using any objects.
-  const localBase = "refs/council/base";
+  // The target branch may advance independently. Only the PR head and its
+  // immutable merge base belong in the review, including for fork PRs.
   const localHead = "refs/council/head";
   const localMerge = "refs/council/comparison";
   const fetchError = "Cannot fetch the selected pull request refs from the verified GitHub repository";
@@ -289,16 +286,32 @@ async function pullRequest(
     "-c", "credential.helper=", "-c", `credential.https://${host}.helper=!${shellQuote(gh)} auth git-credential`,
     "-c", "http.followRedirects=false", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
     "--no-auto-maintenance", "--depth=1", `https://${host}/${name}.git`,
-    `${baseRef}:${localBase}`, `${headRef}:${localHead}`, `${merge}:${localMerge}`,
+    `${headRef}:${localHead}`, `${merge}:${localMerge}`,
   ], fetchError, { ...auth, GIT_ALLOW_PROTOCOL: "https" });
-  const tips = await git(repo, ["rev-parse", "--verify", localBase], fetchError);
-  const fetched = await git(repo, ["rev-parse", "--verify", localHead], fetchError);
-  if (tips.trim() !== baseTip || fetched.trim() !== headTip ||
-      await commit(git, repo, localBase, fetchError) !== baseTip || await commit(git, repo, localHead, fetchError) !== headTip) {
-    throw new Error("The selected GitHub pull request refs moved or could not be verified");
+  const fetched = await commit(git, repo, localHead, fetchError);
+  if (fetched !== headTip) {
+    throw new Error(`PR #${listed.id} head changed during capture: expected ${headTip}, fetched ${fetched}. Run the review again for the new head.`);
   }
   if (await commit(git, repo, localMerge, comparisonError) !== merge) throw new Error(comparisonError);
-  return { base: merge, head: headTip, label: `${host === "github.com" ? "" : `${host}/`}${name}#${listed.id}` };
+  // Keep paginated discussion outside the tracked tree. One JSON record per
+  // line preserves authorship, replies and outdated locations without loading
+  // a large conversation into every reviewer's initial prompt.
+  const discussion = join(repo, ".git", "pr-discussion.jsonl");
+  const file = await open(discussion, "ax", 0o600);
+  try {
+    await file.writeFile(JSON.stringify({ kind: "PR", title: metadata.title, author: metadata.author, body: metadata.body }) + "\n");
+    for (const [endpoint, kind, fields] of [
+      [`repos/${name}/issues/${listed.id}/comments`, "conversation comment", "created_at"],
+      [`${pr}/reviews`, "review", "state, submitted_at, commit_id"],
+      [`${pr}/comments`, "inline comment", "path, line, original_line, side, start_line, commit_id, original_commit_id, in_reply_to_id, created_at"],
+    ]) {
+      await api(`${endpoint}?per_page=100`, `.[] | {kind: "${kind}", id, author: .user.login, body, ${fields}} | @json`,
+        `Cannot read ${kind} history for ${name}#${listed.id}. No review was dispatched.`, file.fd);
+    }
+  } finally {
+    await file.close();
+  }
+  return { base: merge, head: headTip, discussion, label: `${host === "github.com" ? "" : `${host}/`}${name}#${listed.id}` };
 }
 
 export async function resolveTarget(
@@ -328,7 +341,7 @@ export async function resolveTarget(
     GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", LC_ALL: "C",
   };
   const gitBytes: RunGit<Buffer> = (dir, args, error, extra, acceptMissing, input) =>
-    run(executable, dir, [...gitOptions, ...args], { ...env, ...extra }, error, signal, acceptMissing, input);
+    run(executable, dir, [...gitOptions, ...args], { ...env, ...extra }, error, signal, { acceptMissing, input });
   const git: RunGit = async (...args) => (await gitBytes(...args)).toString();
   const listed = target.kind === "pr" ? await prSelector(target.pr, root, git) : undefined;
   const objectFormat = listed ? "sha1" : (await git(root!, ["rev-parse", "--show-object-format"],

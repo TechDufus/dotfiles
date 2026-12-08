@@ -131,8 +131,8 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 				setWorking(statusSummary(states));
 				emitNow();
 				const reports = patch
-					? await withReviewWorkspace(pinned.repo, pinned.head, patch, signal,
-						ws => runCouncil(recipients, packet, signal, onProgress, ws, pinned.roots), pinned.roots)
+					? await withReviewWorkspace(pinned, patch, signal,
+						ws => runCouncil(recipients, packet, signal, onProgress, ws, pinned.roots))
 					: await runCouncil(recipients, packet, signal, onProgress, undefined, pinned.roots);
 				clearFlushTimer();
 				return {

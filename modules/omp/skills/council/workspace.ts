@@ -6,6 +6,7 @@ import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findOnPath, gitRoot, searchPath } from "./executables";
 import { gitEnvironment, OBJECT_ID } from "./source-git";
+import type { ResolvedTarget } from "./target";
 
 export interface ReviewWorkspace {
   cwd: string;
@@ -24,9 +25,8 @@ function command(file: string, args: string[], cwd: string, env: NodeJS.ProcessE
 }
 
 export async function withReviewWorkspace<T>(
-  repo: string, head: string, patchPath: string, signal: AbortSignal | undefined,
+  { repo, head, discussion, roots }: Pick<ResolvedTarget, "repo" | "head" | "discussion" | "roots">, patchPath: string, signal: AbortSignal | undefined,
   run: (workspace: ReviewWorkspace) => Promise<T>,
-  excludedRoots: string[] = [],
 ): Promise<T> {
   signal?.throwIfAborted();
   if (!isAbsolute(repo) || !isAbsolute(patchPath) || !OBJECT_ID.test(head)) {
@@ -36,10 +36,10 @@ export async function withReviewWorkspace<T>(
   if (gitRoot(tempParent)) throw new Error("Cannot isolate the council checkout inside another Git working tree.");
   const launch = realpathSync(process.cwd());
   const root = gitRoot(launch) ?? launch;
-  const paths = searchPath(root, ...excludedRoots);
-  const ovnfs = findOnPath("ovnfs", paths, root, ...excludedRoots);
-  const git = findOnPath("git", paths, root, ...excludedRoots);
-  const bun = findOnPath("bun", paths, root, ...excludedRoots);
+  const paths = searchPath(root, ...roots);
+  const ovnfs = findOnPath("ovnfs", paths, root, ...roots);
+  const git = findOnPath("git", paths, root, ...roots);
+  const bun = findOnPath("bun", paths, root, ...roots);
   const home = process.env.HOME;
   if (!git || !ovnfs || !bun || !home || !isAbsolute(home)) {
     throw new Error("Council source browsing requires Git, ovnfs and Bun on PATH outside the working tree, and an absolute HOME.");
@@ -83,7 +83,7 @@ export async function withReviewWorkspace<T>(
     await writeFile(mcpConfig, JSON.stringify({ mcpServers: [{
       name: "council_source",
       command: bun,
-      args: ["--no-env-file", `--config=${bunConfig}`, fileURLToPath(new URL("./source-mcp.ts", import.meta.url)), git, repo, head, patchPath],
+      args: ["--no-env-file", `--config=${bunConfig}`, fileURLToPath(new URL("./source-mcp.ts", import.meta.url)), git, repo, head, patchPath, ...(discussion ? [discussion] : [])],
       env: [],
     }] }), { mode: 0o600 });
     signal?.throwIfAborted();

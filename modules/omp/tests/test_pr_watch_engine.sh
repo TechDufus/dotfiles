@@ -32,8 +32,15 @@ assert.deepEqual(parseWatchArgs("-h"), { kind: "help" });
 assert.deepEqual(parseWatchArgs("help"), { kind: "help" });
 assert.deepEqual(parseWatchArgs("--auto --help"), { kind: "help" });
 assert.throws(() => parseWatchArgs("mode bogus"), /Usage/);
+assert.throws(() => parseWatchArgs("mode"), /Usage/);
+assert.throws(() => parseWatchArgs("mode bogus #453"), /Usage/);
+assert.throws(() => parseWatchArgs("#453 mode"), /Usage/);
+assert.throws(() => parseWatchArgs("#453 mode bogus"), /Usage/);
 assert.throws(() => parseWatchArgs("--quiet=1s"), /between/);
+assert.throws(() => parseWatchArgs("--quiet"), /requires a duration/);
 assert.throws(() => parseWatchArgs("--max-pushes=99"), /between/);
+assert.throws(() => parseWatchArgs("--max-pushes="), /integer/);
+assert.throws(() => parseWatchArgs("--allow --auto"), /username/);
 assert.throws(() => parseWatchArgs("--unknown"), /Unknown/);
 
 const customStart = parseWatchArgs("pr://team/app/42 --auto --quiet=45s --poll=20s --max-wait=2m --max-pushes=3 --allow=@Alice,bob --from-now");
@@ -47,6 +54,45 @@ assert.equal(customStart.config.maxWaitMs, 120_000);
 assert.equal(customStart.config.maxAutoPushes, 3);
 assert.deepEqual(customStart.config.allowAuthors, ["alice", "bob"]);
 assert.equal(customStart.config.fromNow, true);
+
+// Mode + PR selector and space-separated options work in any order.
+for (const raw of [
+  "mode auto #453",
+  "#453 mode auto",
+  "--mode auto #453",
+  "#453 --mode=auto",
+  "#453 mode=auto",
+  "auto #453",
+  "#453 auto",
+  "--auto #453",
+  "#453 --auto",
+]) {
+  const parsed = parseWatchArgs(raw);
+  assert.equal(parsed.kind, "start", raw);
+  assert.equal(parsed.selector, "#453", raw);
+  assert.equal(parsed.config.mode, "auto", raw);
+}
+
+const spaced = parseWatchArgs("mode auto --quiet 45s --poll 20s --max-wait 2m --max-pushes 3 --allow @Alice,bob pr://team/app/42");
+assert.equal(spaced.kind, "start");
+assert.equal(spaced.selector, "pr://team/app/42");
+assert.equal(spaced.config.mode, "auto");
+assert.equal(spaced.config.quietMs, 45_000);
+assert.equal(spaced.config.pollMs, 20_000);
+assert.equal(spaced.config.maxWaitMs, 120_000);
+assert.equal(spaced.config.maxAutoPushes, 3);
+assert.deepEqual(spaced.config.allowAuthors, ["alice", "bob"]);
+
+const modeWithFlag = parseWatchArgs("mode auto --from-now");
+assert.equal(modeWithFlag.kind, "start");
+assert.equal(modeWithFlag.selector, undefined);
+assert.equal(modeWithFlag.config.mode, "auto");
+assert.equal(modeWithFlag.config.fromNow, true);
+
+const bareAuto = parseWatchArgs("auto");
+assert.equal(bareAuto.kind, "start");
+assert.equal(bareAuto.selector, undefined);
+assert.equal(bareAuto.config.mode, "auto");
 
 // --- 2. Fake clock & deterministic controller tests ---
 function createFakeTimers() {

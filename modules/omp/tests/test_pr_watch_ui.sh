@@ -225,8 +225,9 @@ const persisted = [];
 let presenter;
 const schema = new Proxy(() => schema, { get: () => schema });
 
+let lastSelector;
 const mockGithub = {
-  async resolveTarget() { return target; },
+  async resolveTarget(selector) { lastSelector = selector; return target; },
   async fetchSnapshot() {
     return {
       target, title: "Add watch card", state: "OPEN", isDraft: false,
@@ -324,6 +325,20 @@ assert.equal(notices.length, beforeOverlayNotices, "must not show auto-dismissin
 await commands.get("watch").handler("stop", fakeCtx);
 assert.equal(widgets.get("pr-watch").val, undefined);
 assert.equal(statuses.get("pr-watch"), undefined);
+
+// Mode + PR selector starts a watch in either argument order.
+for (const args of ["mode auto #142", "#142 mode auto"]) {
+  lastSelector = undefined;
+  await commands.get("watch").handler(args, fakeCtx);
+  assert.equal(lastSelector, "#142", args);
+  assert.match(notices.at(-1).msg, /Watching team\/app#142 \(auto gate/, args);
+  await commands.get("watch").handler("stop", fakeCtx);
+}
+
+// Standalone `/watch mode auto` with no active watch warns with start syntax.
+await commands.get("watch").handler("mode auto", fakeCtx);
+assert.equal(notices.at(-1).level, "warning");
+assert.match(notices.at(-1).msg, /No active PR watch/);
 
 console.log("pr-watch ui and extension tests passed");
 TS

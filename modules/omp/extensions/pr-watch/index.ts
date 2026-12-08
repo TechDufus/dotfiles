@@ -386,7 +386,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						return;
 					case "mode":
 						if (!controller?.getState()) {
-							ctx.ui?.notify?.("No active PR watch.", "warning");
+							ctx.ui?.notify?.(`No active PR watch. Start one with /watch --${parsed.mode} [pr] or /watch mode ${parsed.mode} [pr].`, "warning");
 							return;
 						}
 						controller.setMode(parsed.mode);

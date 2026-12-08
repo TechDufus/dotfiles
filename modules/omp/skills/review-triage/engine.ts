@@ -39,14 +39,15 @@ export const WATCH_HELP_TEXT = `Usage:
   /watch approve [all|push|replies]
                                  Execute pending gated actions for the latest wave
   /watch skip                    Discard pending gated actions and keep watching
-  /watch mode <ask|auto>         Switch remote-write gate without restarting
+  /watch mode <ask|auto>         Switch gate on active watch (or combine with PR/options to start)
   /watch details                 Open the full PR watch dashboard overlay
   /watch compact                 Toggle compact / expanded dock card
   /watch stop                    Stop watching and clear the dock card
 
-Options (on start):
-  --auto                         Auto-push/reply/resolve verified valid-simple items from collaborators
-  --ask                          Require /watch approve before pushing or commenting (default)
+Options (on start; before or after PR, --flag=val or --flag val):
+  --auto | auto | mode auto      Auto-push/reply/resolve verified valid-simple items from collaborators
+  --ask | ask | mode ask         Require /watch approve before pushing or commenting (default)
+  --mode=<ask|auto>              Same as --ask / --auto
   --quiet=<dur>                  Quiet window before waking agent (default: 60s, e.g. 45s, 2m)
   --poll=<dur>                   Idle polling interval (default: 30s)
   --max-wait=<dur>               Maximum coalescing wait cap (default: 5m)
@@ -96,6 +97,32 @@ export function parseDurationMs(raw: string, flagName: string, minMs: number, ma
 	return totalMs;
 }
 
+function parseModeValue(raw: string | undefined): WatchMode {
+	const lower = raw?.toLowerCase();
+	if (lower === "ask" || lower === "auto") return lower;
+	throw new Error("Usage: /watch mode <ask|auto> (or --ask / --auto)");
+}
+
+function parseMaxPushes(raw: string): number {
+	const trimmed = raw.trim();
+	if (!/^\d+$/.test(trimmed)) {
+		throw new Error("--max-pushes must be an integer between 0 and 50.");
+	}
+	const n = Number(trimmed);
+	if (!Number.isInteger(n) || n < 0 || n > 50) {
+		throw new Error("--max-pushes must be an integer between 0 and 50.");
+	}
+	return n;
+}
+
+function parseAllowAuthors(raw: string): string[] {
+	const names = raw.split(",").map(s => s.trim().replace(/^@/, "")).filter(Boolean);
+	if (names.length === 0 || names.some(name => name.startsWith("-"))) {
+		throw new Error("--allow requires at least one GitHub username.");
+	}
+	return names;
+}
+
 export function parseWatchArgs(raw: string): ParsedWatchCommand {
 	const tokens = raw.trim() ? raw.trim().split(/\s+/) : [];
 	if (tokens.length === 0) {
@@ -135,11 +162,9 @@ export function parseWatchArgs(raw: string): ParsedWatchCommand {
 		if (tokens.length > 1) throw new Error(`Unexpected arguments to /watch ${first}.`);
 		return { kind: "stop" };
 	}
-	if (first === "mode") {
-		if (tokens.length !== 2 || (tokens[1] !== "ask" && tokens[1] !== "auto")) {
-			throw new Error("Usage: /watch mode <ask|auto>");
-		}
-		return { kind: "mode", mode: tokens[1] };
+	if (first === "mode" && tokens.length <= 2) {
+		if (tokens.length !== 2) throw new Error("Usage: /watch mode <ask|auto>");
+		return { kind: "mode", mode: parseModeValue(tokens[1]) };
 	}
 	if (first === "approve") {
 		if (tokens.length > 2) throw new Error("Usage: /watch approve [all|push|replies]");
@@ -154,26 +179,36 @@ export function parseWatchArgs(raw: string): ParsedWatchCommand {
 	let selector: string | undefined;
 	const startTokens = first === "start" ? tokens.slice(1) : tokens;
 
-	for (const token of startTokens) {
-		if (token === "--auto") config.mode = "auto";
-		else if (token === "--ask" || token === "--gate") config.mode = "ask";
-		else if (token === "--from-now") config.fromNow = true;
-		else if (token.startsWith("--quiet=")) {
-			config.quietMs = parseDurationMs(token.slice(8), "--quiet", 5_000, 30 * 60_000);
-		} else if (token.startsWith("--poll=")) {
-			config.pollMs = parseDurationMs(token.slice(7), "--poll", 5_000, 10 * 60_000);
-		} else if (token.startsWith("--max-wait=")) {
-			config.maxWaitMs = parseDurationMs(token.slice(11), "--max-wait", 10_000, 30 * 60_000);
-		} else if (token.startsWith("--max-pushes=")) {
-			const n = Number(token.slice(13));
-			if (!Number.isInteger(n) || n < 0 || n > 50) {
-				throw new Error("--max-pushes must be an integer between 0 and 50.");
-			}
-			config.maxAutoPushes = n;
-		} else if (token.startsWith("--allow=")) {
-			const names = token.slice(8).split(",").map(s => s.trim().replace(/^@/, "")).filter(Boolean);
-			if (names.length === 0) throw new Error("--allow requires at least one GitHub username.");
-			config.allowAuthors.push(...names);
+	for (let i = 0; i < startTokens.length; i++) {
+		const token = startTokens[i];
+		const lower = token.toLowerCase();
+		if (lower === "--auto" || lower === "auto") {
+			config.mode = "auto";
+		} else if (lower === "--ask" || lower === "--gate" || lower === "ask") {
+			config.mode = "ask";
+		} else if (lower === "--mode" || lower === "mode") {
+			config.mode = parseModeValue(startTokens[++i]);
+		} else if (lower.startsWith("--mode=")) {
+			config.mode = parseModeValue(token.slice(7));
+		} else if (lower.startsWith("mode=")) {
+			config.mode = parseModeValue(token.slice(5));
+		} else if (lower === "--from-now") {
+			config.fromNow = true;
+		} else if (lower === "--quiet" || lower.startsWith("--quiet=")) {
+			const val = lower === "--quiet" ? (startTokens[++i] ?? "") : token.slice(8);
+			config.quietMs = parseDurationMs(val, "--quiet", 5_000, 30 * 60_000);
+		} else if (lower === "--poll" || lower.startsWith("--poll=")) {
+			const val = lower === "--poll" ? (startTokens[++i] ?? "") : token.slice(7);
+			config.pollMs = parseDurationMs(val, "--poll", 5_000, 10 * 60_000);
+		} else if (lower === "--max-wait" || lower.startsWith("--max-wait=")) {
+			const val = lower === "--max-wait" ? (startTokens[++i] ?? "") : token.slice(11);
+			config.maxWaitMs = parseDurationMs(val, "--max-wait", 10_000, 30 * 60_000);
+		} else if (lower === "--max-pushes" || lower.startsWith("--max-pushes=")) {
+			const val = lower === "--max-pushes" ? (startTokens[++i] ?? "") : token.slice(13);
+			config.maxAutoPushes = parseMaxPushes(val);
+		} else if (lower === "--allow" || lower.startsWith("--allow=")) {
+			const val = lower === "--allow" ? (startTokens[++i] ?? "") : token.slice(8);
+			config.allowAuthors.push(...parseAllowAuthors(val));
 		} else if (token.startsWith("-")) {
 			throw new Error(`Unknown /watch option: ${token}`);
 		} else if (selector === undefined) {
@@ -188,7 +223,7 @@ export function parseWatchArgs(raw: string): ParsedWatchCommand {
 	}
 	config.coalescePollMs = Math.min(config.pollMs, 15_000);
 	config.allowAuthors = [...new Set(config.allowAuthors.map(a => a.toLowerCase()))];
-	return { kind: "start", selector, config };
+	return { kind: "start", ...(selector !== undefined ? { selector } : {}), config };
 }
 
 export function isTrustedAuthor(author: string, association: string, allowAuthors: string[]): boolean {

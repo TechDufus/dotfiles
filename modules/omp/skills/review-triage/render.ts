@@ -709,7 +709,7 @@ export function renderWatchHelpOverlay(
 									{ k: "/watch pause | resume", v: "Pause or resume polling" },
 									{ k: "/watch approve [all|push|replies]", v: "Execute staged gated actions for the latest wave" },
 									{ k: "/watch skip", v: "Discard staged actions and keep watching" },
-									{ k: "/watch mode <ask|auto>", v: "Switch remote-write gate without restarting" },
+									{ k: "/watch mode <ask|auto>", v: "Switch gate on active watch (or combine with PR/options to start)" },
 									{ k: "/watch details", v: "Open the full dashboard overlay (Ctrl+Alt+W)" },
 									{ k: "/watch compact", v: "Toggle compact / expanded dock card" },
 									{ k: "/watch stop", v: "Stop watching and clear the dock card" },
@@ -717,11 +717,12 @@ export function renderWatchHelpOverlay(
 							}),
 						}),
 						el(rt, "section", {
-							head: [{ t: "Options (on start)", s: "strong" }],
+							head: [{ t: "Options (on start; any order, = or space)", s: "strong" }],
 							children: el(rt, "kv", {
 								items: [
-									{ k: "--ask", v: "Require /watch approve before pushing or commenting (default)" },
-									{ k: "--auto", v: "Auto-push/reply/resolve verified valid-simple fixes from collaborators" },
+									{ k: "--ask | mode ask", v: "Require /watch approve before pushing or commenting (default)" },
+									{ k: "--auto | mode auto", v: "Auto-push/reply/resolve verified valid-simple fixes from collaborators" },
+									{ k: "--mode=<ask|auto>", v: "Same as --ask / --auto" },
 									{ k: "--quiet=<dur>", v: "Quiet window before waking agent (default: 60s, e.g. 45s, 2m)" },
 									{ k: "--poll=<dur>", v: "Idle polling interval (default: 30s)" },
 									{ k: "--max-wait=<dur>", v: "Maximum coalescing wait cap (default: 5m)" },

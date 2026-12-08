@@ -1,0 +1,8 @@
+---
+modelRoles:
+  default: xai-oauth/grok-4.7:xhigh
+  smol: "@default:low"
+  task: "@default:high"
+  advisor: "@default:medium"
+enabledModels:
+  - xai-oauth/*

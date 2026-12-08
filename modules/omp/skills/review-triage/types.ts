@@ -38,6 +38,7 @@ export interface PrComment {
 	databaseId?: number;
 	author: string;
 	authorAssociation: AuthorAssociation;
+	authorIsBot?: boolean;
 	body: string;
 	createdAt: string;
 	updatedAt: string;
@@ -59,6 +60,7 @@ export interface PrReview {
 	id: string;
 	author: string;
 	authorAssociation: AuthorAssociation;
+	authorIsBot?: boolean;
 	state: string;
 	body: string;
 	submittedAt: string;
@@ -70,6 +72,7 @@ export interface PrSnapshot {
 	title: string;
 	state: PrLifecycleState;
 	isDraft: boolean;
+	isPrivate?: boolean;
 	headRefName: string;
 	headRefOid: string;
 	baseRefName: string;
@@ -90,6 +93,7 @@ export interface ActivityItem {
 	line?: number;
 	author: string;
 	authorAssociation: AuthorAssociation;
+	authorIsBot?: boolean;
 	trusted: boolean;
 	body: string;
 	createdAt: string;
@@ -132,6 +136,7 @@ export interface ThreadVerdict {
 	resolveRequested: boolean;
 	resolveAllowed: boolean;
 	resolveDeniedReason?: string;
+	gateReason?: string;
 	fixedCommit?: string;
 	status: VerdictStatus;
 	replied?: boolean;
@@ -190,6 +195,7 @@ export interface WatchState {
 	branch: string;
 	baseBranch: string;
 	prState: PrLifecycleState;
+	isPrivate?: boolean;
 	knownHeadOid: string;
 	viewerLogin: string;
 	config: WatchConfig;

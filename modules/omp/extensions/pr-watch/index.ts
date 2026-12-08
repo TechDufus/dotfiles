@@ -12,6 +12,7 @@ import {
 	createHostSignal,
 	formatWatchStatus,
 	preloadTui,
+	renderWatchConfigOverlayLive,
 	renderWatchHelpOverlay,
 	renderWatchOverlayLive,
 	renderWatchRecordCall,
@@ -178,6 +179,11 @@ function persistSnapshot(pi: ExtensionAPI, state: WatchState): void {
 			target: state.target,
 			phase: state.phase,
 			mode: state.config.mode,
+			quietMs: state.config.quietMs,
+			pollMs: state.config.pollMs,
+			maxWaitMs: state.config.maxWaitMs,
+			maxAutoPushes: state.config.maxAutoPushes,
+			allowAuthors: state.config.allowAuthors,
 			knownHeadOid: state.knownHeadOid,
 			handledIds: state.handledIds.slice(-500),
 			autoPushCount: state.autoPushCount,
@@ -199,7 +205,9 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 
 	let controller: WatchController | undefined;
 	let activeCtx: ExtensionContextLike | undefined;
-	let overlayOpen = false;
+	type OverlayKind = "details" | "config" | "help";
+	let activeOverlay: { kind: OverlayKind; close: () => void } | undefined;
+	let pendingOverlaySwitch: OverlayKind | undefined;
 	let overlayRerender: (() => void) | undefined;
 	let activeAttention: {
 		key: string;
@@ -274,6 +282,9 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		if (!state) {
 			try { ui.setWidget?.(WIDGET_KEY, undefined); } catch {}
 			try { ui.setStatus?.(STATUS_KEY, undefined); } catch {}
+			if (activeOverlay && activeOverlay.kind !== "help") {
+				activeOverlay.close();
+			}
 			overlayRerender?.();
 			return;
 		}
@@ -311,12 +322,21 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			ctx.ui?.notify?.("No active PR watch. Start one with /watch.", "info");
 			return;
 		}
-		if (!ctx.ui?.custom || overlayOpen) return;
+		if (!ctx.ui?.custom) return;
+		if (activeOverlay) {
+			if (activeOverlay.kind !== "details") {
+				pendingOverlaySwitch = "details";
+				activeOverlay.close();
+			}
+			return;
+		}
 		await preloadTui();
-		overlayOpen = true;
+		let closeFn: (() => void) | undefined;
+		activeOverlay = { kind: "details", close: () => closeFn?.() };
 		try {
 			await ctx.ui.custom(
 				(tui, _theme, kb, done) => {
+					closeFn = () => done(undefined);
 					const rev = createHostSignal(0);
 					let count = 0;
 					overlayRerender = () => {
@@ -342,8 +362,78 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 				{ overlay: true },
 			);
 		} finally {
-			overlayOpen = false;
+			activeOverlay = undefined;
 			overlayRerender = undefined;
+			const next = pendingOverlaySwitch;
+			pendingOverlaySwitch = undefined;
+			if (next === "config" && controller?.getState()) {
+				void openConfigOverlay(ctx);
+			} else if (next === "help") {
+				void openHelpOverlay(ctx);
+			}
+		}
+	};
+
+	const openConfigOverlay = async (ctx: ExtensionContextLike) => {
+		const state = controller?.getState();
+		if (!state) {
+			ctx.ui?.notify?.("No active PR watch. Start one with /watch.", "info");
+			return;
+		}
+		if (!ctx.ui?.custom) {
+			ctx.ui?.notify?.("Interactive config popup requires UI mode. Use /watch mode <ask|auto>.", "info");
+			return;
+		}
+		if (activeOverlay) {
+			if (activeOverlay.kind !== "config") {
+				pendingOverlaySwitch = "config";
+				activeOverlay.close();
+			}
+			return;
+		}
+		await preloadTui();
+		let closeFn: (() => void) | undefined;
+		activeOverlay = { kind: "config", close: () => closeFn?.() };
+		try {
+			await ctx.ui.custom(
+				(tui, _theme, kb, done) => {
+					closeFn = () => done(undefined);
+					const rev = createHostSignal(0);
+					let count = 0;
+					overlayRerender = () => {
+						count++;
+						rev?.set(count);
+						tui.requestRender?.();
+					};
+					return renderWatchConfigOverlayLive(
+						() => {
+							rev?.();
+							return controller?.getState();
+						},
+						{
+							onUpdateConfig: patch => {
+								controller?.updateConfig(patch);
+							},
+							onAction: action => void handleUiAction(action),
+							onClose: () => done(undefined),
+							requestRender: () => tui.requestRender?.(),
+						},
+						undefined,
+						extractKeybindings(kb),
+					);
+				},
+				{ overlay: true },
+			);
+		} finally {
+			activeOverlay = undefined;
+			overlayRerender = undefined;
+			const next = pendingOverlaySwitch;
+			pendingOverlaySwitch = undefined;
+			if (next === "details" && controller?.getState()) {
+				void openOverlay(ctx);
+			} else if (next === "help") {
+				void openHelpOverlay(ctx);
+			}
 		}
 	};
 
@@ -352,13 +442,21 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			ctx.ui?.notify?.(WATCH_HELP_TEXT, "info");
 			return;
 		}
-		if (overlayOpen) return;
+		if (activeOverlay) {
+			if (activeOverlay.kind !== "help") {
+				pendingOverlaySwitch = "help";
+				activeOverlay.close();
+			}
+			return;
+		}
 		await preloadTui();
-		overlayOpen = true;
+		let closeFn: (() => void) | undefined;
+		activeOverlay = { kind: "help", close: () => closeFn?.() };
 		let fellBack = false;
 		try {
 			await ctx.ui.custom(
 				(_tui, _theme, kb, done) => {
+					closeFn = () => done(undefined);
 					const node = renderWatchHelpOverlay(() => done(undefined), undefined, extractKeybindings(kb));
 					if (!node) {
 						fellBack = true;
@@ -370,7 +468,14 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 				{ overlay: true },
 			);
 		} finally {
-			overlayOpen = false;
+			activeOverlay = undefined;
+			const next = pendingOverlaySwitch;
+			pendingOverlaySwitch = undefined;
+			if (next === "config" && controller?.getState()) {
+				void openConfigOverlay(ctx);
+			} else if (next === "details" && controller?.getState()) {
+				void openOverlay(ctx);
+			}
 		}
 		if (fellBack) {
 			ctx.ui?.notify?.(WATCH_HELP_TEXT, "info");
@@ -410,6 +515,9 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					notify(`Approved: ${res.summary}`, res.failed > 0 ? "warning" : "info");
 					break;
 				}
+				case "config":
+					if (activeCtx) await openConfigOverlay(activeCtx);
+					break;
 				case "details":
 					if (activeCtx) await openOverlay(activeCtx);
 					break;
@@ -520,6 +628,9 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						}
 						controller.toggleCompact();
 						return;
+					case "config":
+						await openConfigOverlay(ctx);
+						return;
 					case "details":
 						await openOverlay(ctx);
 						return;
@@ -600,7 +711,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		description: "Fetch structured unresolved PR review threads (including resolution/outdated status and author associations), reviews, and conversation comments via GitHub GraphQL.",
 		parameters: z.object({
 			pr: z.string().optional().describe("Optional PR selector (pr://N, pr://owner/repo/N, #N, or GitHub PR URL). Omit to auto-detect the current branch's open PR."),
-			allowAuthors: z.array(z.string()).optional().describe("Optional extra GitHub logins to mark as trusted collaborators."),
+			allowAuthors: z.array(z.string()).optional().describe("Optional extra GitHub logins (or '*') to mark as auto-trusted on public PRs."),
 		}).strict(),
 		async execute(_id, params: { pr?: string; allowAuthors?: string[] }, signal, _update, ctx: ExtensionContextLike) {
 			try {
@@ -635,7 +746,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 	pi.registerTool({
 		name: "pr_watch_record",
 		label: "Record PR watch triage",
-		description: "Record verified review-feedback verdicts for the active /watch wave. Enforces collaborator trust, thread-resolution hygiene, push caps, and ask/auto gating, updating the pinned watch card and emitting the wave summary.",
+		description: "Record verified review-feedback verdicts for the active /watch wave. Enforces the active ask/auto gate (in auto mode: auto-posts replies, resolves fixed/outdated threads, and fast-forward pushes verified valid-simple fixes within the push cap while gating complex code changes and untrusted public-PR authors).",
 		loadMode: "essential",
 		mergeCallAndResult: true,
 		parameters: z.object({

@@ -18,12 +18,17 @@ const {
   describeWatchAttention,
   evaluateActionPolicy,
   extractNewActivity,
+  isTrustedAuthor,
   parseWatchArgs,
 } = engineMod;
 
 // --- 1. Argument parsing ---
 assert.deepEqual(parseWatchArgs(""), { kind: "start", config: { ...DEFAULT_WATCH_CONFIG, allowAuthors: [] } });
 assert.deepEqual(parseWatchArgs("stop"), { kind: "stop" });
+assert.deepEqual(parseWatchArgs("config"), { kind: "config" });
+assert.deepEqual(parseWatchArgs("settings"), { kind: "config" });
+assert.deepEqual(parseWatchArgs("configure"), { kind: "config" });
+assert.throws(() => parseWatchArgs("config extra"), /Unexpected arguments/);
 assert.deepEqual(parseWatchArgs("approve"), { kind: "approve", scope: "all" });
 assert.deepEqual(parseWatchArgs("approve push"), { kind: "approve", scope: "push" });
 assert.deepEqual(parseWatchArgs("mode auto"), { kind: "mode", mode: "auto" });
@@ -237,7 +242,8 @@ assert.equal(askPolicy.requiresApproval.length, 2);
 assert.equal(askPolicy.verdicts[0].resolveAllowed, true);
 assert.equal(askPolicy.verdicts[1].resolveAllowed, false, "declined threads must never be auto-resolved");
 
-// 4b. auto mode allows trusted valid-simple push/reply/resolve, gates untrusted & declined.
+// 4b. auto mode auto-posts replies for ALL trusted verdicts (valid-simple, question, declined, valid-complex without commit),
+// never auto-resolves declined/complex threads, and gates untrusted external public-PR authors + complex code changes with gateReason.
 const autoPolicy = evaluateActionPolicy({
   mode: "auto",
   maxAutoPushes: 5,
@@ -253,8 +259,37 @@ const autoPolicy = evaluateActionPolicy({
   ],
 });
 assert.equal(autoPolicy.autoPushEligible, true);
-assert.deepEqual(autoPolicy.autoExecutable.map(v => v.itemId), ["c-1"]);
-assert.deepEqual(autoPolicy.requiresApproval.map(v => v.itemId), ["c-2", "r-body"]);
+assert.deepEqual(autoPolicy.autoExecutable.map(v => v.itemId), ["c-1", "r-body"]);
+assert.equal(autoPolicy.verdicts[2].resolveAllowed, false, "declined replies auto-post in auto mode but never auto-resolve");
+assert.deepEqual(autoPolicy.requiresApproval.map(v => v.itemId), ["c-2"]);
+assert.match(autoPolicy.requiresApproval[0].gateReason ?? "", /External reviewer on public PR/);
+
+// 4b2. Trust context: private repos, GitHub App bots, and --allow=* auto-trust in auto mode.
+assert.equal(isTrustedAuthor("driveby", "NONE", []), false);
+assert.equal(isTrustedAuthor("driveby", "NONE", [], { isPrivate: true }), true);
+assert.equal(isTrustedAuthor("copilot-pull-request-reviewer", "NONE", [], { authorIsBot: true }), true);
+assert.equal(isTrustedAuthor("driveby", "NONE", ["*"]), true);
+
+// Complex code change with fixedCommit is still gated in auto mode (while reply-only valid-complex auto-posts).
+const complexPolicy = evaluateActionPolicy({
+  mode: "auto",
+  maxAutoPushes: 5,
+  autoPushCount: 0,
+  itemsById,
+  pushRequested: true,
+  localHead: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  expectedRemoteHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  proposed: [
+    { itemId: "c-1", verdict: "valid-complex", summary: "Refactor API", reply: "Proposed refactor in bbbbbbb", fixedCommit: "bbbbbbb" },
+    { itemId: "r-body", verdict: "valid-complex", summary: "Discuss tradeoff", reply: "Two options: A or B", resolve: true },
+  ],
+});
+assert.equal(complexPolicy.autoPushEligible, false);
+assert.equal(complexPolicy.pushRequiresApproval, true);
+assert.deepEqual(complexPolicy.autoExecutable.map(v => v.itemId), ["r-body"], "reply-only valid-complex auto-posts without resolving");
+assert.equal(complexPolicy.verdicts[1].resolveAllowed, false);
+assert.deepEqual(complexPolicy.requiresApproval.map(v => v.itemId), ["c-1"]);
+assert.match(complexPolicy.requiresApproval[0].gateReason ?? "", /Complex code change/);
 
 // 4c. auto push cap gates push and holds commit-dependent replies.
 const cappedPolicy = evaluateActionPolicy({
@@ -586,6 +621,65 @@ assert.equal(describeWatchAttention(controller.getState()), undefined);
   assert.ok(describeWatchAttention(controller.getState()), "attention restores after failed approval");
   github.pushBranch = savedPush;
   controller.skipPending();
+}
+
+// Live instance config updates via controller.updateConfig(): clamps, preserves invariants,
+// recomputes trust on buffered comments, reschedules timers, and adjusts/flushes coalescing deadline!
+{
+  const beforeNextPoll = controller.getState().nextPollAt;
+  const updated = controller.updateConfig({ mode: "auto", pollMs: 120_000, quietMs: 120_000, maxWaitMs: 60_000, maxAutoPushes: 99, allowAuthors: ["@Alice", "alice", "-bad", "bob"] });
+  assert.equal(updated.mode, "auto");
+  assert.equal(updated.pollMs, 120_000);
+  assert.equal(updated.coalescePollMs, 15_000);
+  assert.equal(updated.quietMs, 120_000);
+  assert.equal(updated.maxWaitMs, 120_000, "when both quietMs and maxWaitMs are passed, maxWaitMs bumps to >= quietMs");
+  assert.equal(updated.maxAutoPushes, 50, "clamps maxAutoPushes to upper bound 50");
+  assert.deepEqual(updated.allowAuthors, ["alice", "bob"]);
+  assert.notEqual(controller.getState().nextPollAt, beforeNextPoll, "changing pollMs reschedules polling immediately");
+  assert.equal(controller.getState().nextPollAt, clock.now() + 120_000);
+
+  // Lowering maxWaitMs alone trims quietMs so user's edit takes effect.
+  const lowered = controller.updateConfig({ maxWaitMs: 60_000 });
+  assert.equal(lowered.maxWaitMs, 60_000);
+  assert.equal(lowered.quietMs, 60_000);
+
+  // No-op update does not add duplicate event log entries.
+  const eventsBeforeNoop = controller.getState().events.length;
+  controller.updateConfig({ mode: "auto", pollMs: 120_000 });
+  assert.equal(controller.getState().events.length, eventsBeforeNoop);
+
+  // While coalescing: changing allowAuthors immediately updates pendingItems[].trusted,
+  // and shrinking quietMs below elapsed time flushes immediately!
+  controller.updateConfig({ pollMs: 30_000, quietMs: 60_000, maxWaitMs: 300_000, allowAuthors: [] });
+  currentSnapshot = makeSnapshot({
+    headRefOid: checkoutHead,
+    threads: [{
+      id: "t-livecfg", isResolved: false, isOutdated: false, path: "src/cfg.ts", line: 3, originalLine: 3, diffSide: "RIGHT",
+      comments: [{ id: "c-livecfg", author: "ext-reviewer", authorAssociation: "NONE", body: "Check config", createdAt: "2026-12-08T10:40:00Z", updatedAt: "2026-12-08T10:40:00Z" }],
+    }],
+  });
+  await clock.advance(30_000);
+  assert.equal(controller.getState().phase, "coalescing");
+  assert.equal(controller.getState().pendingItems[0].trusted, false);
+
+  // Trusting ext-reviewer live updates the buffered item immediately.
+  controller.updateConfig({ allowAuthors: ["ext-reviewer"] });
+  assert.equal(controller.getState().pendingItems[0].trusted, true);
+
+  // Advance 20s into the 60s quiet window, then shrink quietMs to 15s -> flushes immediately!
+  const wakesBeforeShrink = wakes.length;
+  await clock.advance(20_000);
+  assert.equal(controller.getState().phase, "coalescing");
+  controller.updateConfig({ quietMs: 15_000 });
+  assert.equal(controller.getState().phase, "evaluating");
+  assert.equal(wakes.length, wakesBeforeShrink + 1, "shrinking quietMs past elapsed time flushes active coalescing wave immediately");
+  assert.match(wakes.at(-1).prompt, /trusted=true/, "flushed wave reflects live allowAuthors update");
+
+  await controller.recordWave({
+    summary: "Handled live config wave",
+    verdicts: [{ itemId: "c-livecfg", verdict: "question", summary: "Answered", reply: "Done" }],
+  });
+  assert.equal(controller.getState().phase, "polling");
 }
 
 // PR merged -> watch stops cleanly and clears timers!

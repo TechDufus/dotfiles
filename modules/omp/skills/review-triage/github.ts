@@ -187,6 +187,13 @@ function readAuthorLogin(raw: object): string {
 	return "ghost";
 }
 
+function readAuthorIsBot(raw: object): boolean {
+	if ("author" in raw && typeof raw.author === "object" && raw.author !== null && "__typename" in raw.author) {
+		return raw.author.__typename === "Bot";
+	}
+	return false;
+}
+
 function readGraphqlNodes(parent: object, field: string): unknown[] {
 	if (!(field in parent)) return [];
 	const conn: unknown = Reflect.get(parent, field);
@@ -355,6 +362,7 @@ const PR_SNAPSHOT_QUERY = `
 query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
   viewer { login }
   repository(owner: $owner, name: $repo) {
+    isPrivate
     pullRequest(number: $number) {
       number
       title
@@ -371,7 +379,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
           body
           submittedAt
           authorAssociation
-          author { login }
+          author { __typename login }
           commit { oid }
         }
       }
@@ -384,7 +392,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
           updatedAt
           url
           authorAssociation
-          author { login }
+          author { __typename login }
         }
       }
       reviewThreads(first: 100, after: $cursor) {
@@ -409,7 +417,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
               updatedAt
               url
               authorAssociation
-              author { login }
+              author { __typename login }
             }
           }
         }
@@ -485,6 +493,7 @@ function normalizeComment(raw: unknown): PrComment | undefined {
 		databaseId: "databaseId" in raw && typeof raw.databaseId === "number" ? raw.databaseId : undefined,
 		author: readAuthorLogin(raw),
 		authorAssociation: "authorAssociation" in raw && typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
+		authorIsBot: readAuthorIsBot(raw),
 		body: "body" in raw && typeof raw.body === "string" ? raw.body : "",
 		createdAt,
 		updatedAt: "updatedAt" in raw && typeof raw.updatedAt === "string" ? raw.updatedAt : createdAt,
@@ -521,6 +530,7 @@ function normalizeReview(raw: unknown): PrReview | undefined {
 		id: raw.id,
 		author: readAuthorLogin(raw),
 		authorAssociation: "authorAssociation" in raw && typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
+		authorIsBot: readAuthorIsBot(raw),
 		state: "state" in raw && typeof raw.state === "string" ? raw.state : "COMMENTED",
 		body: "body" in raw && typeof raw.body === "string" ? raw.body : "",
 		submittedAt: "submittedAt" in raw && typeof raw.submittedAt === "string" ? raw.submittedAt : "",
@@ -533,6 +543,7 @@ interface PrHeaderMeta {
 	title: string;
 	state: PrLifecycleState;
 	isDraft: boolean;
+	isPrivate?: boolean;
 	headRefName: string;
 	headRefOid: string;
 	baseRefName: string;
@@ -569,6 +580,7 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 				title: "title" in pr && typeof pr.title === "string" ? pr.title : `${target.name}#${target.number}`,
 				state: rawState === "MERGED" || rawState === "CLOSED" ? rawState : "OPEN",
 				isDraft: "isDraft" in pr && pr.isDraft === true,
+				isPrivate: repo && "isPrivate" in repo && typeof repo.isPrivate === "boolean" ? repo.isPrivate : undefined,
 				headRefName: "headRefName" in pr && typeof pr.headRefName === "string" ? pr.headRefName : "",
 				headRefOid: "headRefOid" in pr && typeof pr.headRefOid === "string" ? pr.headRefOid : "",
 				baseRefName: "baseRefName" in pr && typeof pr.baseRefName === "string" ? pr.baseRefName : "",
@@ -613,6 +625,7 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 		title: prMeta.title,
 		state: prMeta.state,
 		isDraft: prMeta.isDraft,
+		...(prMeta.isPrivate !== undefined ? { isPrivate: prMeta.isPrivate } : {}),
 		headRefName: prMeta.headRefName,
 		headRefOid: prMeta.headRefOid,
 		baseRefName: prMeta.baseRefName,

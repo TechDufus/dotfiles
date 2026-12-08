@@ -22,6 +22,8 @@ const extMod = await import(pathToFileURL(join(repoRoot, "modules/omp/extensions
 const {
   compactWatchRecord,
   formatWatchStatus,
+  renderWatchConfigOverlay,
+  renderWatchConfigOverlayLive,
   renderWatchHelpOverlay,
   renderWatchOverlay,
   renderWatchRecordCall,
@@ -665,6 +667,217 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(aEvents.length, eventsBeforeHeadless);
   assert.equal(aNotifies.length, notifiesBeforeHeadless);
   await aCommands.get("watch").handler("stop", headlessCtx);
+}
+
+// 7. Part A & Part B UI: auto-mode gateReason display, card click-to-configure, live <prefs> config popup, and overlay switching.
+{
+  // 7a. Watch card surfaces gateReason in auto mode, is directly clickable for config, and includes Config button + right-click menu.
+  const autoHeldState = {
+    ...approvalState,
+    isPrivate: false,
+    config: { ...approvalState.config, mode: "auto", allowAuthors: ["alice"] },
+    pendingPlan: {
+      ...approvalState.pendingPlan,
+      verdicts: [{
+        ...approvalState.pendingPlan.verdicts[0],
+        trusted: false,
+        gateReason: "External reviewer on public PR (use --allow to auto-handle)",
+      }],
+    },
+  };
+  const autoHeldTree = renderWatchWidget(autoHeldState, 145_000, a => actions.push(a), mockRt);
+  assert.match(JSON.stringify(autoHeldTree), /Held in auto mode:/);
+  assert.match(JSON.stringify(autoHeldTree), /External reviewer on public PR/);
+  assert.equal(autoHeldTree.props.actions.click, "config", "clicking anywhere on the watch card opens live config");
+  assert.ok(Array.isArray(autoHeldTree.props.actions.menu), "card provides right-click context menu");
+  assert.ok(findNodes(autoHeldTree, n => n.type === "button" && n.props.text === "Config" && n.props.actions?.click === "config").length === 1);
+
+  const compactClickTree = renderWatchWidget({ ...autoHeldState, collapsed: true }, 145_000, a => actions.push(a), mockRt);
+  assert.equal(compactClickTree.props.actions.click, "config", "clicking compact watch card opens live config");
+  assert.ok(findNodes(compactClickTree, n => n.type === "button" && n.props.text === "Config").length === 1);
+
+  // Dashboard overlay displays _Held: gateReason_, Auto-trusted summary, and Config button.
+  const heldOverlay = renderWatchOverlay(autoHeldState, 145_000, () => {}, () => {}, mockRt);
+  const heldOverlayJson = JSON.stringify(heldOverlay.props.children.props.children());
+  assert.match(heldOverlayJson, /_Held: External reviewer on public PR/);
+  assert.match(heldOverlayJson, /Collaborators, GitHub bots, alice/);
+  assert.match(heldOverlayJson, /"text":"Config"/);
+
+  const privateOverlay = renderWatchOverlay({ ...autoHeldState, isPrivate: true }, 145_000, () => {}, () => {}, mockRt);
+  assert.match(JSON.stringify(privateOverlay.props.children.props.children()), /All reviewers \(private repo\)/);
+
+  // 7b. Live <prefs> config popup controls, reset, inline text editing, and keyboard nav.
+  let cfgState = structuredClone(baseState);
+  cfgState.isPrivate = false;
+  const patches = [];
+  const cfgActions = [];
+  let cfgCloses = 0;
+  const cfgNode = renderWatchConfigOverlayLive(
+    () => cfgState,
+    {
+      onUpdateConfig: patch => {
+        patches.push(patch);
+        cfgState = { ...cfgState, config: { ...cfgState.config, ...patch } };
+      },
+      onAction: act => {
+        cfgActions.push(act);
+        if (act === "compact") cfgState = { ...cfgState, collapsed: !cfgState.collapsed };
+      },
+      onClose: () => { cfgCloses++; },
+    },
+    mockRt,
+  );
+  assert.equal(cfgNode.type, "prefs");
+  assert.equal(cfgNode.props.role, undefined, "must omit role on prefs so terminal OMP gl(prefs) stays active");
+  assert.equal(cfgNode.props.page, "watch");
+  assert.equal(cfgNode.props.sections().length, 4);
+
+  // Flip gate mode -> auto, quietMs -> 30s, pollMs -> 60s, maxWaitMs -> 2m, maxAutoPushes -> 10.
+  cfgNode.props.onChange({ item: "mode", value: "auto" });
+  cfgNode.props.onChange({ item: "quietMs", value: 30 });
+  cfgNode.props.onChange({ item: "pollMs", value: 60 });
+  cfgNode.props.onChange({ item: "maxWaitMs", value: 120 });
+  cfgNode.props.onChange({ item: "maxAutoPushes", value: 10 });
+  assert.equal(cfgState.config.mode, "auto");
+  assert.equal(cfgState.config.quietMs, 30_000);
+  assert.equal(cfgState.config.pollMs, 60_000);
+  assert.equal(cfgState.config.maxWaitMs, 120_000);
+  assert.equal(cfgState.config.maxAutoPushes, 10);
+  assert.equal(cfgNode.props.pages()[0].changed, 5);
+
+  // Single-row Reset (value: null) restores default for quietMs only.
+  cfgNode.props.onChange({ item: "quietMs", value: null });
+  assert.equal(cfgState.config.quietMs, 60_000);
+
+  // Trust all switch adds/removes '*' while preserving custom logins.
+  cfgNode.props.onActivate("allowAuthors");
+  assert.deepEqual(cfgNode.props.editing(), { row: "allowAuthors", draft: "", cursor: 0 });
+  cfgNode.props.onKey({ text: "@alice" });
+  cfgNode.props.onPaste({ text: ", bob" });
+  cfgNode.props.onKey({ id: "enter" });
+  assert.equal(cfgNode.props.editing(), null);
+  assert.deepEqual(cfgState.config.allowAuthors, ["alice", "bob"]);
+
+  cfgNode.props.onChange({ item: "trustAll", value: true });
+  assert.deepEqual(cfgState.config.allowAuthors, ["*", "alice", "bob"]);
+  cfgNode.props.onChange({ item: "trustAll", value: false });
+  assert.deepEqual(cfgState.config.allowAuthors, ["alice", "bob"]);
+
+  // Escape cancels inline text editing without mutating allowAuthors.
+  cfgNode.props.onActivate("allowAuthors");
+  cfgNode.props.onKey({ text: ", mallory" });
+  cfgNode.props.onKey({ id: "escape" });
+  assert.equal(cfgNode.props.editing(), null);
+  assert.deepEqual(cfgState.config.allowAuthors, ["alice", "bob"]);
+
+  // Compact toggle forwards compact action; reset_all restores all defaults.
+  cfgNode.props.onChange({ item: "compact", value: true });
+  assert.equal(cfgState.collapsed, true);
+  cfgNode.props.onAction("reset_all");
+  assert.equal(cfgState.config.mode, "ask");
+  assert.equal(cfgState.config.maxAutoPushes, 5);
+  assert.deepEqual(cfgState.config.allowAuthors, []);
+
+  // Keyboard navigation: onSelect updates focus; left/right steps focused row; up/down moves focus; escape closes.
+  assert.equal(cfgNode.props.focus(), "allowAuthors");
+  cfgNode.props.onSelect("mode");
+  assert.equal(cfgNode.props.focus(), "mode");
+  assert.equal(cfgNode.props.onKey({ id: "right" }), true);
+  assert.equal(cfgState.config.mode, "auto");
+  assert.equal(cfgNode.props.onKey({ id: "down" }), true);
+  assert.equal(cfgNode.props.focus(), "maxAutoPushes");
+  assert.equal(cfgNode.props.onKey({ id: "right" }), true);
+  assert.equal(cfgState.config.maxAutoPushes, 10);
+  assert.equal(cfgNode.props.onKey({ id: "escape" }), true);
+  assert.equal(cfgCloses, 1);
+
+  // Private repo disables trust rows cleanly.
+  const privCfg = renderWatchConfigOverlay({ ...baseState, isPrivate: true }, { onUpdateConfig() {}, onAction() {}, onClose() {} }, mockRt);
+  const trustRows = privCfg.props.sections().find(s => s.id === "trust").rows;
+  assert.ok(trustRows.every(r => /Private repository/.test(r.disabled)));
+
+  // 7c. End-to-end extension wiring: clicking the live watch card opens <prefs> config popup,
+  // live edits mutate the running instance immediately, and switching Config <-> Details works seamlessly!
+  const cCommands = new Map();
+  let cWidgetFactory;
+  const openOverlays = [];
+  const overlayResolvers = [];
+  const cCtx = {
+    cwd: "/tmp/repo",
+    hasUI: true,
+    agent: { kind: "main" },
+    isIdle: () => true,
+    setInterval: () => 1,
+    setTimeout: () => 2,
+    clearTimer: () => {},
+    ui: {
+      notify() {},
+      setWidget: (_k, factory) => { cWidgetFactory = factory; },
+      setStatus() {},
+      custom: (factory, opts) => new Promise(resolve => {
+        const done = v => resolve(v);
+        const node = factory({ requestRender() {} }, {}, {}, done);
+        openOverlays.push({ opts, node, done });
+        overlayResolvers.push(done);
+      }),
+    },
+  };
+
+  registerPrWatch({
+    zod: schema,
+    on() {},
+    registerCommand: (name, def) => cCommands.set(name, def),
+    registerTool() {},
+    registerTranscriptPresenter() {},
+    registerMessageRenderer() {},
+    registerShortcut() {},
+    sendMessage() {},
+    appendEntry() {},
+  }, { github: mockGithub });
+
+  await cCommands.get("watch").handler("", cCtx);
+  const liveCard = cWidgetFactory();
+  assert.equal(liveCard.kind, "card");
+  assert.equal(liveCard.props().actions.click, "config");
+
+  // Click the card -> opens <prefs> config overlay!
+  liveCard.handlers.onAction("config");
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(openOverlays.length, 1);
+  assert.deepEqual(openOverlays[0].opts, { overlay: true });
+  assert.equal(openOverlays[0].node.kind, "prefs");
+
+  // Flip mode to auto & quietMs to 30s directly in the popup -> immediately re-renders the dock card with gate: auto!
+  openOverlays[0].node.handlers.onChange({ item: "mode", value: "auto" });
+  openOverlays[0].node.handlers.onChange({ item: "quietMs", value: 30 });
+  const updatedCard = cWidgetFactory();
+  const findBadges = n => {
+    const out = [];
+    const walk = x => {
+      if (!x) return;
+      if (x.kind === "badge") out.push(x.props().text);
+      for (const ch of x.children?.() ?? []) walk(ch);
+    };
+    walk(n);
+    return out;
+  };
+  assert.ok(findBadges(updatedCard).includes("gate: auto"), "clicking Auto in popup updates live dock card immediately");
+
+  // Click 'Open details…' inside Config -> smoothly closes Config and opens Details dashboard!
+  openOverlays[0].node.handlers.onAction("details");
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(openOverlays.length, 2, "switching from Config to Details opens Details overlay");
+  assert.equal(openOverlays[1].node.kind, "card");
+
+  // Click 'Config' inside Details -> smoothly closes Details and re-opens Config!
+  openOverlays[1].node.handlers.onAction("config");
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(openOverlays.length, 3, "switching from Details back to Config opens Config overlay");
+  assert.equal(openOverlays[2].node.kind, "prefs");
+
+  // Stopping the watch closes the open Config overlay cleanly.
+  await cCommands.get("watch").handler("stop", cCtx);
 }
 
 console.log("pr-watch ui and extension tests passed");

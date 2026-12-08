@@ -9,7 +9,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const { capturePacket, runCouncil } = await import(pathToFileURL(process.argv[2]).href);
+const entry = pathToFileURL(process.argv[2]);
+const { runCouncil } = await import(entry.href);
+const { capturePacket } = await import(new URL("./packet.ts", entry).href);
+const { resolveTarget } = await import(new URL("./target.ts", entry).href);
 const fixture = mkdtempSync(join(realpathSync("/tmp"), "omp council dispatch-"));
 const repo = join(fixture, "workspace");
 const home = join(fixture, "user home");
@@ -48,7 +51,6 @@ try {
   writeFileSync(local("committed.txt"), "committed branch change\n");
   git("add", "committed.txt");
   git("commit", "-qm", "Feature advance");
-  assert.equal(await capturePacket(repo, undefined, [], "Review the changes."), "");
   writeFileSync(local("staged.txt"), "staged change\n");
   git("add", "staged.txt");
   writeFileSync(local("unstaged.txt"), "unstaged change\n");
@@ -66,37 +68,27 @@ try {
   process.env.HOME = home;
   process.env.PATH = `${bin}:${systemPath}`;
   const brief = "Look for regressions; $(touch FOCUS_INJECTION) 'quotes' 雪\n--approve-all";
-  const againstHead = await capturePacket(local("subdir"), undefined, [], brief);
+  const working = await resolveTarget(local("subdir"), { kind: "working" }, mkdtempSync(join(fixture, "target-")));
+  const againstHead = await capturePacket(working, [], brief);
   assert.match(againstHead, /^\+staged change$/m);
   assert.match(againstHead, /^\+unstaged change$/m);
   assert.doesNotMatch(againstHead, /committed\.txt|base-only\.txt|untracked\.txt/);
-  const packet = await capturePacket(local("subdir"), "baseline", [
+  const packet = await capturePacket(working, [
     { path: "caller.ts", start: 2, end: 2 },
     { path: "test/caller.test.ts", start: 1, end: 1 },
     { path: ":(glob)*", start: 1, end: 1 },
   ], brief);
   assert.ok(packet.startsWith(`${brief}\n`));
-  assert.match(packet, /^\+committed branch change$/m);
   assert.match(packet, /^\+staged change$/m);
   assert.match(packet, /^\+unstaged change$/m);
   assert.doesNotMatch(packet, /base-only\.txt|untracked\.txt/);
-  assert.ok(packet.includes('Context "caller.ts":2-2 (index):\ncallUpdatedApi();\n'));
-  assert.ok(packet.includes('Context "test/caller.test.ts":1-1 (index):\nassertApiContract();\n'));
-  assert.ok(packet.includes('Context ":(glob)*":1-1 (index):\nliteral path\n'));
+  assert.ok(packet.includes('Context "caller.ts":2-2 (head):\ncallUpdatedApi();\n'));
+  assert.ok(packet.includes('Context "test/caller.test.ts":1-1 (head):\nassertApiContract();\n'));
+  assert.ok(packet.includes('Context ":(glob)*":1-1 (head):\nliteral path\n'));
   assert.doesNotMatch(packet, /not requested/);
-  const base = git("rev-parse", "baseline").toString().trim();
-  const prExcerpt = (path: string) => capturePacket(local("subdir"), base, [{ path, start: 1, end: 1 }], brief, gitlink);
-  assert.ok((await prExcerpt(":(glob)*")).includes("literal path\n"));
-  for (const path of ["link.txt", "test", "untracked.txt"]) {
-    await assert.rejects(() => prExcerpt(path), /not a tracked regular file.*PR head/i);
-  }
-  await assert.rejects(() => capturePacket(repo, undefined, [], brief, gitlink), /full base and head commit IDs/i);
-  await assert.rejects(() => capturePacket(repo, base, [], brief, "feature"), /full base and head commit IDs/i);
-  await assert.rejects(() => capturePacket(repo, base, [], brief, "f".repeat(40)), /cannot resolve council head/i);
-  const excerpt = (path: string, start = 1, end = start) => capturePacket(repo, undefined, [{ path, start, end }], brief);
-  await assert.rejects(() => capturePacket(repo, "--output=ARGUMENT_INJECTION", [], brief), /base.*commit/i);
+  const excerpt = (path: string, start = 1, end = start) => capturePacket(working, [{ path, start, end }], brief);
   for (const path of ["link.txt", "untracked.txt", "test", "missing.txt", "gitlink"]) {
-    await assert.rejects(() => excerpt(path), /not a tracked regular file.*Git index/i);
+    await assert.rejects(() => excerpt(path), /not a tracked regular file.*pinned head/i);
   }
   for (const path of ["../outside.txt", join(fixture, "outside.txt"), "test/../caller.ts"]) {
     await assert.rejects(() => excerpt(path), /invalid repo-relative context path/i);
@@ -104,12 +96,20 @@ try {
   await assert.rejects(() => excerpt("caller.ts", 0), /invalid context line range/i);
   await assert.rejects(() => excerpt("caller.ts", 1, 3), /exceeds the line count/i);
   await assert.rejects(() => excerpt("binary.dat"), /binary/i);
-  await assert.rejects(() => excerpt("large.txt"), /2 MiB review limit/i);
-  await assert.rejects(() => capturePacket(repo, undefined, [], "雪".repeat(699_000)), /2 MiB review limit/i);
-  await assert.rejects(() => capturePacket(repo, undefined, [], "x".repeat(2 * 1024 * 1024)), /2 MiB review limit/i);
-  writeFileSync(local("caller.ts"), "not the index version\n");
-  const indexPacket = await excerpt("caller.ts", 2);
-  assert.ok(indexPacket.includes('Context "caller.ts":2-2 (index):\ncallUpdatedApi();\n'));
+  await assert.rejects(() => excerpt("large.txt"), /2 MiB packet limit/i);
+  await assert.rejects(() => capturePacket(working, [], "雪".repeat(699_000)), /2 MiB packet limit/i);
+  await assert.rejects(() => capturePacket(working, [], "x".repeat(2 * 1024 * 1024)), /2 MiB packet limit/i);
+  writeFileSync(local("caller.ts"), "changed after capture\n");
+  assert.ok((await excerpt("caller.ts", 2)).endsWith("callUpdatedApi();\n"));
+
+  // Source mode pages a complete large patch instead of sending an incomplete inline diff.
+  writeFileSync(local("staged.txt"), "large patch line\n".repeat(135_000) + "last patch marker\n");
+  const large = await resolveTarget(repo, { kind: "working" }, mkdtempSync(join(fixture, "large-")));
+  await assert.rejects(() => capturePacket(large, [], brief), /2 MiB packet limit/i);
+  const diffFile = join(fixture, "changes.patch");
+  const sourcePacket = await capturePacket(large, [], brief, diffFile);
+  assert.ok(sourcePacket.includes("input=patch") && !sourcePacket.includes("last patch marker"));
+  assert.match(readFileSync(diffFile, "utf8"), /^\+last patch marker$/m);
   assert.equal(existsSync(marker), false, "Git ran an external diff, textconv, or clean driver");
 
   // Real lookups: an executable in HOME is preferred over a same-named PATH executable,

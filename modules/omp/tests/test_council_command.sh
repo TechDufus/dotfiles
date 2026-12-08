@@ -62,7 +62,7 @@ await command("list");
 assert.match(notices.at(-1).text, /other.*omp-codex/);
 assert.deepEqual(messages, [], "listing must not start a model turn");
 
-const request = "other review --base main -- preserve   whitespace\nin focus";
+const request = "other review branch topic against main -- preserve   whitespace\nin focus";
 await command(request);
 assert.equal(messages.length, 1);
 assert.ok(messages[0].includes(request), "operator selection and focus must reach the lead unchanged");

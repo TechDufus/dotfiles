@@ -69,8 +69,8 @@ git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "comm
 const { registerReviewTool } = await import(pathToFileURL(join(home, ".omp/agent/skills/council/tool.ts")).href);
 const { renderCouncilCall, renderCouncilResult } = await import(pathToFileURL(join(home, ".omp/agent/skills/council/render.ts")).href);
 // Supply just the registration boundary; all selection, Git, and dispatch are real.
-const schema = { int: () => schema, positive: () => schema, optional: () => schema, describe: () => schema };
-const zod = { object: () => schema, string: () => schema, number: () => schema, array: () => schema };
+const schema = new Proxy(() => schema, { get: () => schema });
+const zod = schema;
 let toolDef, present;
 registerReviewTool({
   zod,
@@ -84,7 +84,7 @@ assert.equal(typeof toolDef.renderCall, "function");
 assert.equal(typeof toolDef.renderResult, "function");
 const execute = toolDef.execute;
 const brief = "Check lock order\twith literal \u001b[31m and \\t.";
-const params = { brief, context: [{ path: "caller.txt", start: 2, end: 2 }] };
+const params = { target: { kind: "working" }, access: "packet", brief, context: [{ path: "caller.txt", start: 2, end: 2 }] };
 const workingMessages = [];
 const updates = [];
 async function invoke(overrides = {}, signal = new AbortController().signal, request = params) {
@@ -117,10 +117,10 @@ const cancelResult = await invoke({}, aborted.signal);
 assert.match(cancelResult.content[0].text, /cancelled/i);
 assert.deepEqual(await calls(), [], "aborted calls do not launch reviewers");
 
-const result = await invoke({}, undefined, { ...params, cabinet: "deep", members: [], base: "", head: "" });
+const result = await invoke({}, undefined, { ...params, cabinet: "deep", members: [] });
 assert.deepEqual(await calls(), ["omp-codex", "omp-google"]);
 assert.equal(result.details?.cabinet, "deep", "empty strict-mode members array preserves named cabinet");
-assert.equal(result.details?.scope?.kind, "working-tree", "empty strict-mode base/head preserves working-tree scope");
+assert.equal(result.details?.scope?.kind, "working");
 const codexInput = await readFile(join(bin, "input-omp-codex"), "utf8");
 const googleInput = await readFile(join(bin, "input-omp-google"), "utf8");
 assert.equal(codexInput, googleInput, "all reviewers receive the identical frozen packet");
@@ -158,11 +158,12 @@ assert.match(present(block).compact.label, /2\/2 settled/);
 // Verify native TSP node rendering (call, waiting, thinking, final collapsed/expanded, and fallback text).
 const mockMake = (type, props, key) => ({ type, props, key });
 const mockRt = { jsx: mockMake, jsxs: mockMake };
-const callTree = renderCouncilCall({ brief: "Check\tlock\u001b[31m order", cabinet: "deep", members: [], base: "", head: "" }, mockRt);
+const callTree = renderCouncilCall({ brief: "Check\tlock\u001b[31m order", cabinet: "deep", target: { kind: "pr", pr: "pr://team/repo/12" } }, mockRt);
 assert.equal(callTree.type, "col");
 assert.doesNotMatch(JSON.stringify(callTree), /\u001b/, "rendered call sanitizes control characters");
-const defaultCallTree = renderCouncilCall({ cabinet: "", members: [], base: null, head: null }, mockRt);
-assert.match(JSON.stringify(defaultCallTree), /default cabinet.*working tree/);
+assert.match(JSON.stringify(callTree), /team\/repo\/12/);
+const defaultCallTree = renderCouncilCall({ target: params.target }, mockRt);
+assert.match(JSON.stringify(defaultCallTree), /default cabinet.*working changes/);
 
 const waitingUpdate = updates.find(u => u.details?.members?.some(m => m.phase === "waiting"));
 assert.ok(waitingUpdate, "captured live waiting progress snapshot");
@@ -180,11 +181,11 @@ await assert.rejects(
   /Choose a cabinet or a nonempty list/,
 );
 await writeFile(ledger, "");
-const memberOnly = await invoke({}, undefined, { ...params, cabinet: "", members: ["omp-codex"], base: null, head: null });
+const memberOnly = await invoke({}, undefined, { ...params, cabinet: "", members: ["omp-codex"] });
 assert.deepEqual(await calls(), ["omp-codex"]);
 assert.equal(memberOnly.details?.cabinet, undefined);
 await writeFile(ledger, "");
-const strictDefault = await invoke({}, undefined, { ...params, cabinet: null, members: [], base: null, head: null });
+const strictDefault = await invoke({}, undefined, { ...params, cabinet: null, members: [] });
 assert.deepEqual(await calls(), ["omp-codex", "omp-google"]);
 assert.equal(strictDefault.details?.cabinet, undefined);
 const runningTree = renderCouncilResult(runningUpdate, { expanded: false, isPartial: true }, mockRt);
@@ -215,26 +216,33 @@ assert.equal(expandedTree.props.children[1].props.collapsed, false);
 const plainTree = renderCouncilResult({ content: [{ type: "text", text: "Council review cancelled. Nothing was sent." }] }, { expanded: false, isPartial: false }, mockRt);
 assert.equal(plainTree.type, "text");
 
-// PR reviews pin to base..head without picking up unrelated local staged/unstaged changes.
+// A named branch is not a base for the dirty current checkout.
 await writeFile(ledger, "");
-git("switch", "-q", "--detach");
-await writeFile(tracked, "change belonging to the PR\n");
+const mergeBase = git("rev-parse", "HEAD");
+git("switch", "-q", "-c", "topic");
+await writeFile(tracked, "branch change\n");
 git("add", "tracked.txt");
-git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "PR");
+git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "topic");
 const head = git("rev-parse", "HEAD");
 git("switch", "-q", "main");
 await writeFile(join(repo, "caller.txt"), "base-only change\nbase-only excerpt\n");
 git("add", "caller.txt");
 git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base advanced independently");
-const base = git("rev-parse", "HEAD");
 await writeFile(join(repo, "caller.txt"), "unrelated staged\nunrelated staged excerpt\n");
 git("add", "caller.txt");
 await writeFile(tracked, "unrelated unstaged\n");
-await invoke({}, undefined, { ...params, base, head });
-const prPacket = await readFile(join(bin, "input-omp-codex"), "utf8");
-assert.match(prPacket, /^\+change belonging to the PR$/m);
-assert.match(prPacket, /^selected caller marker$/m, "excerpt comes from the PR head");
-assert.doesNotMatch(prPacket, /base-only|unrelated staged|unrelated unstaged/);
-assert.ok(prPacket.includes(base) && prPacket.includes(head), "packet records both pinned commits");
+const branch = await invoke({}, undefined, { ...params, target: { kind: "branch", branch: "topic", base: "main" } });
+const branchPacket = await readFile(join(bin, "input-omp-codex"), "utf8");
+assert.match(branchPacket, /^\+branch change$/m);
+assert.match(branchPacket, /^selected caller marker$/m, "excerpt comes from the topic head");
+assert.doesNotMatch(branchPacket, /base-only|unrelated staged|unrelated unstaged/);
+assert.ok(branchPacket.includes(mergeBase) && branchPacket.includes(head));
+assert.ok(branch.content[1].text.includes(head), "the lead receives the actual reviewed revision");
+assert.equal(git("branch", "--show-current"), "main");
+await writeFile(ledger, "");
+await assert.rejects(() => invoke({}, undefined, { ...params, target: { kind: "branch", branch: "absent", base: "main" } }));
+assert.deepEqual(await calls(), [], "an unresolved branch never dispatches a working-tree review");
+await assert.rejects(() => invoke({}, undefined, { ...params, access: "source" }), /ovnfs/);
+assert.deepEqual(await calls(), [], "unavailable source access must not fall back to packet-only dispatch");
 console.log("council tool tests passed");
 TS

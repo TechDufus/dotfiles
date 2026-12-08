@@ -1,6 +1,7 @@
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import type { ReviewProgress } from "./review";
 import { nonEmpty } from "./roster";
+import type { CouncilTarget } from "./target";
 
 type JsxFactory = (type: string, props: Record<string, unknown>, key?: string) => unknown;
 
@@ -10,7 +11,8 @@ interface JsxRuntime {
 }
 
 export interface CouncilScope {
-	kind: "working-tree" | "base" | "pr";
+	kind: CouncilTarget["kind"] | "working-tree" | "base";
+	label?: string;
 	base?: string;
 	head?: string;
 }
@@ -27,8 +29,7 @@ interface CouncilCallArgs {
 	brief?: string;
 	cabinet?: string | null;
 	members?: string[] | null;
-	base?: string | null;
-	head?: string | null;
+	target?: CouncilTarget;
 }
 
 interface CouncilToolResultLike {
@@ -71,6 +72,7 @@ function shortOid(ref: string | undefined): string {
 }
 
 function formatScope(scope: CouncilScope): string {
+	if (scope.label) return `${sanitizeLine(scope.label, 120)}${scope.head ? ` @ ${shortOid(scope.head)}` : ""}`;
 	if (scope.kind === "pr") return `PR ${shortOid(scope.base)}..${shortOid(scope.head)}`;
 	if (scope.kind === "base" && scope.base) return `base ${shortOid(scope.base)}`;
 	return "working tree";
@@ -165,12 +167,10 @@ function memberStats(member: ReviewProgress, updatedAt: number): Record<string, 
 	return Object.keys(stats).length ? stats : undefined;
 }
 
-export function buildScope(base?: string | null, head?: string | null): CouncilScope {
-	const baseRef = nonEmpty(base);
-	const headRef = nonEmpty(head);
-	if (headRef !== undefined) return { kind: "pr", base: baseRef, head: headRef };
-	if (baseRef !== undefined) return { kind: "base", base: baseRef };
-	return { kind: "working-tree" };
+function requestedScope(target?: CouncilTarget): string {
+	if (target?.kind === "pr") return sanitizeLine(target.pr ?? "", 120);
+	if (target?.kind === "branch") return sanitizeLine(`${target.branch ?? ""} against ${target.base ?? ""}`, 120);
+	return target?.repo ? sanitizeLine(`working changes in ${target.repo}`, 120) : "working changes";
 }
 
 const indicators = {
@@ -211,13 +211,12 @@ export function compactCouncil(details: unknown) {
 
 export function renderCouncilCall(args: CouncilCallArgs | undefined, rt: JsxRuntime | undefined = hostRuntime): unknown {
 	if (!rt) return undefined;
-	const scope = buildScope(args?.base, args?.head);
 	const target = args?.members?.length ? args.members.join(", ") : (nonEmpty(args?.cabinet) ?? "default cabinet");
 	const children: unknown[] = [el(rt, "text", {
 		spans: [
 			{ t: "Council", s: "toolTitle strong" },
 			{ t: ` · ${target}`, s: "muted" },
-			{ t: ` · ${formatScope(scope)}`, s: "dim" },
+			{ t: ` · ${requestedScope(args?.target)}`, s: "dim" },
 		],
 	})];
 	const brief = typeof args?.brief === "string" ? sanitizeLine(args.brief, 110) : "";

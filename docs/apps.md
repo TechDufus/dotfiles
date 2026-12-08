@@ -51,12 +51,15 @@ Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [
 - `/council` — show the current cabinets without contacting reviewers.
 - `/council review` — review tracked changes against `HEAD` with the default cabinet.
 - `/council review --with omp-google,omp-muse` — use only these members for this review; both must already appear in the roster.
-- `/council quick review --base main` — use the smaller cabinet; review the working tree against its merge base with `main`.
+- `/council quick review branch feature against main` — review the committed branch against its merge base with `main`, without switching branches or including unrelated working changes.
+- `/council review https://github.com/owner/repo/pull/123` — review that PR even from another repository. Use `pr://N` for a PR in the current repository.
 - `/skill:council quick review` — invoke the skill directly; `/council` is the shorter entry point.
 
 Reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
 
-The lead selects relevant callers, contracts and tests, then dispatches a single frozen packet — reviewer brief, tracked staged and unstaged diff, and selected line ranges from tracked files **in the Git index** (unstaged changes appear in the diff, not the excerpts) — in parallel through `acpx` with live per-reviewer progress in Tern. Reviewers get identical snapshots and cannot browse the checkout. The lead checks their findings and reports disagreements and failed seats without applying fixes.
+Council pins the comparison before dispatch. Working reviews include tracked staged and unstaged changes; untracked and ignored build outputs are not added. Packet-only reviews send the same diff and any selected excerpts to each reviewer. When a review needs broader context, council opens one disposable `ovnfs` checkout and lets each reviewer independently read and search tracked text at the frozen head. Large diffs can be read in pages, including deleted lines. Reviewers cannot run commands or edit files. The lead verifies findings and reports gaps without modifying the PR.
+
+PR reviews use `gh` to verify the requested repository and revisions and fetch Git objects into a temporary local repository. The current branch and index stay untouched. Packet access needs no `ovnfs`; source access requires `ovnfs` and Bun and grants the selected reviewers access to tracked text beyond the diff. An unavailable target or checkout fails the review rather than silently falling back to local changes or a different access mode.
 
 The collapsed council review shows one line per reviewer in roster order. A themed status icon distinguishes reasoning, writing, and finished reviews; the status label stays visible beside the name, followed by the model once known. Expand it (`Ctrl+O` in the terminal) for activity, usage, and reports.
 

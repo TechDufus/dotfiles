@@ -1,7 +1,14 @@
+import { realpathSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { buildScope, compactCouncil, type CouncilDetails, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
-import { capturePacket, type ReviewProgress, runCouncil } from "./review";
+import { gitRoot } from "./executables";
+import { capturePacket } from "./packet";
+import { compactCouncil, type CouncilDetails, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
+import { type ReviewProgress, runCouncil } from "./review";
 import { nonEmpty, nonEmptyList, selectMembers } from "./roster";
+import { resolveTarget } from "./target";
+import { withReviewWorkspace } from "./workspace";
 
 const PROGRESS_COALESCE_MS = 150;
 
@@ -27,20 +34,24 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "council_review",
 		label: "Council review",
-		description: "Capture an isolated review packet (diff and selected excerpts) and dispatch it in parallel to the selected council cabinet; return each reviewer's report or error.",
+		description: "Review tracked working changes, a local branch against a base, or a GitHub PR with the selected council. Packet access sends only the diff and optional excerpts; source access lets reviewers read/search the pinned source and page the diff.",
 		loadMode: "essential",
 		mergeCallAndResult: true,
 		parameters: z.object({
 			brief: z.string(),
-			context: z.array(z.object({ path: z.string(), start: z.number().int().positive(), end: z.number().int().positive() })),
+			target: z.union([
+				z.object({ kind: z.literal("working"), repo: z.string().optional() }).strict(),
+				z.object({ kind: z.literal("branch"), branch: z.string(), base: z.string(), repo: z.string().optional() }).strict(),
+				z.object({ kind: z.literal("pr"), pr: z.string() }).strict(),
+			]).describe("Local targets use the session repository unless repo is specified. For a PR pass its URL or pr:// reference, not commit IDs."),
+			access: z.enum(["packet", "source"]).describe("Use packet for diff-only review; source if reviewers need to follow code or inspect a large diff."),
+			context: z.array(z.object({ path: z.string(), start: z.number().int().positive(), end: z.number().int().positive() })).optional().describe("Optional tracked-file excerpts at the frozen head; inclusive 1-based lines."),
 			cabinet: z.string().optional().describe("Named cabinet instead of the default; omit or leave empty when selecting explicit members."),
 			members: z.array(z.string()).optional().describe("Explicit rostered recipients; omit or pass [] when selecting a cabinet."),
-			base: z.string().optional().describe("Working tree: comparison base ref (omit or empty for HEAD). PR: full base commit ID from the PR."),
-			head: z.string().optional().describe("Review this exact PR head commit instead of the working tree (omit or empty for working tree). Requires full base and head commit IDs."),
-		}),
+		}).strict(),
 		renderCall: args => renderCouncilCall(args),
 		renderResult: (result, options) => renderCouncilResult(result, options),
-		async execute(_id, { brief, context, cabinet, members, base, head }, signal, update, ctx) {
+		async execute(_id, { brief, context, cabinet, members, target, access }, signal, update, ctx) {
 			if (ctx.agent.kind !== "main") {
 				return text("Council review is only available in the main session. Nothing was sent.");
 			}
@@ -49,8 +60,7 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 			if (signal?.aborted) return cancelled();
 			const normCabinet = nonEmpty(cabinet);
 			const normMembers = nonEmptyList(members);
-			const normBase = nonEmpty(base);
-			const normHead = nonEmpty(head);
+			let root: string | undefined;
 			active = true;
 			let flushTimer: NodeJS.Timeout | undefined;
 			const clearFlushTimer = () => {
@@ -66,11 +76,16 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 				await preloadTui();
 				const recipients = await selectMembers(normCabinet, normMembers);
 				if (signal?.aborted) return cancelled();
-				const packet = await capturePacket(ctx.cwd, normBase, context, brief, normHead);
+				const temp = realpathSync("/tmp");
+				if (gitRoot(temp)) throw new Error("Cannot prepare a private council repository inside a working tree.");
+				root = await mkdtemp(join(temp, "council-target-"));
+				const pinned = await resolveTarget(ctx.cwd, target, root, signal);
+				const patch = access === "source" ? join(root, "changes.patch") : undefined;
+				const packet = await capturePacket(pinned, context ?? [], brief, patch, signal);
 				if (signal?.aborted) return cancelled();
 				if (!packet) return text("No tracked changes in the selected scope. Nothing was sent.");
 
-				const scope = buildScope(normBase, normHead);
+				const scope = { kind: target.kind, label: pinned.label, head: pinned.head, base: pinned.base };
 				const cabinetLabel = normMembers === undefined ? normCabinet : undefined;
 				const states: ReviewProgress[] = recipients.map(member => ({ member, status: "pending" }));
 				const byMember = new Map(states.map(entry => [entry.member, entry]));
@@ -115,16 +130,23 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 
 				setWorking(statusSummary(states));
 				emitNow();
-				const reports = await runCouncil(recipients, packet, signal, onProgress);
+				const reports = patch
+					? await withReviewWorkspace(pinned.repo, pinned.head, patch, signal,
+						ws => runCouncil(recipients, packet, signal, onProgress, ws, pinned.roots), pinned.roots)
+					: await runCouncil(recipients, packet, signal, onProgress, undefined, pinned.roots);
 				clearFlushTimer();
 				return {
-					content: [{ type: "text" as const, text: JSON.stringify(reports) }],
+					content: [
+						{ type: "text" as const, text: JSON.stringify(reports) },
+						{ type: "text" as const, text: `Reviewed ${pinned.label}\nBase: ${pinned.base}\nHead: ${pinned.head}\nAccess: ${access}` },
+					],
 					details: snapshot("done"),
 				};
 			} finally {
 				clearFlushTimer();
 				setWorking(undefined);
 				active = false;
+				if (root) await rm(root, { recursive: true, force: true });
 			}
 		},
 	});

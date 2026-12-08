@@ -17,7 +17,7 @@ export default function council(pi: ExtensionAPI): void {
 			try {
 				const request = raw.trim();
 				if (["help", "--help", "-h"].includes(request)) {
-					return ctx.ui.notify("/council [cabinet] review [pr://N | --base REF | --working-tree] [--with A,B] [focus]", "info");
+					return ctx.ui.notify("/council [cabinet] review [working changes | branch BRANCH against BASE | PR URL or pr://N] [--with A,B] [focus]", "info");
 				}
 				const roster = await rosterText();
 				if (!request || request === "list") return ctx.ui.notify(roster, "info");

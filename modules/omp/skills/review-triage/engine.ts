@@ -497,6 +497,7 @@ export interface WatchAttention {
 
 export function describeWatchAttention(state: WatchState | undefined): WatchAttention | undefined {
 	if (!state) return undefined;
+	if (state.busy?.action === "approve" || state.busy?.action === "resume") return undefined;
 	const pr = `${state.target.name}#${state.target.number}`;
 	if (state.phase === "awaiting_approval" && state.pendingPlan) {
 		const plan = state.pendingPlan;
@@ -568,6 +569,7 @@ export class WatchController {
 	private tickTimer: unknown | undefined;
 	private pollInFlight: Promise<void> | undefined;
 	private pollAgain = false;
+	private approveInFlight = false;
 	private consecutiveUnrecordedWaves = 0;
 	private abortController: AbortController | undefined;
 	private readonly now: () => number;
@@ -691,12 +693,21 @@ export class WatchController {
 			this.flushCoalescing();
 			return;
 		}
+		const showBusy = flushIfCoalescing && !this.state.busy;
+		if (showBusy) {
+			this.state.busy = { action: "now", label: "Polling GitHub…" };
+			this.emit();
+		}
 		if (this.pollInFlight) {
 			this.pollAgain = true;
 			await this.pollInFlight;
 			if (this.pollAgain) {
 				this.pollAgain = false;
 				return this.pollNow(flushIfCoalescing);
+			}
+			if (showBusy && this.state?.busy?.action === "now") {
+				this.state.busy = undefined;
+				this.emit();
 			}
 			return;
 		}
@@ -720,6 +731,9 @@ export class WatchController {
 				this.scheduleTimers();
 			} finally {
 				this.pollInFlight = undefined;
+				if (showBusy && this.state?.busy?.action === "now") {
+					this.state.busy = undefined;
+				}
 				this.emit();
 			}
 		})();
@@ -1075,68 +1089,133 @@ export class WatchController {
 		if (!this.state || !this.state.pendingPlan) {
 			throw new Error("No pending PR watch actions to approve.");
 		}
+		if (this.approveInFlight) {
+			throw new Error("Approval is already in progress.");
+		}
 		const plan = this.state.pendingPlan;
 		if (plan.pushStale && (scope === "all" || scope === "push")) {
 			throw new Error("Remote PR head moved since this wave was evaluated. Reconcile locally, then /watch skip or re-run.");
 		}
 
-		let pushedOid: string | undefined;
-		if (plan.pushRequested && (scope === "all" || scope === "push")) {
-			const checkout = await this.host.github.inspectCheckout(this.host.cwd, this.abortController?.signal);
-			const targetHead = plan.localHead || checkout.head;
-			pushedOid = await this.host.github.pushBranch(
-				this.host.cwd,
-				this.state.branch,
-				targetHead,
-				plan.expectedRemoteHead,
-				this.state.target,
-				this.abortController?.signal,
-			);
-			this.state.knownHeadOid = pushedOid;
-			this.state.totalPushes++;
-			plan.pushRequested = false;
-			const matchingWave = this.state.waves.find(w => w.waveNumber === plan.waveNumber);
-			if (matchingWave) matchingWave.pushedOid = pushedOid;
-			this.log("success", `Approved & pushed ${pushedOid.slice(0, 7)} to ${this.state.branch}.`);
-		}
+		const willPush = Boolean(plan.pushRequested && (scope === "all" || scope === "push"));
+		const eligibleVerdicts = (scope === "all" || scope === "replies")
+			? plan.verdicts.filter(v => v.status !== "applied" && (!plan.pushRequested || willPush || !v.fixedCommit))
+			: [];
+		const totalSteps = (willPush ? 1 : 0) + eligibleVerdicts.length;
+		let completedSteps = 0;
 
-		let applied = 0;
-		let failed = 0;
-		const remaining: ThreadVerdict[] = [];
-		if (scope === "all" || scope === "replies") {
-			for (const verdict of plan.verdicts) {
-				if (verdict.status === "applied") continue;
-				if (plan.pushRequested && verdict.fixedCommit) {
-					// Do not post/resolve a fix reply before its commit is actually pushed.
-					remaining.push(verdict);
-					continue;
+		this.approveInFlight = true;
+		this.state.busy = {
+			action: "approve",
+			label: willPush
+				? `Pushing ${this.state.branch}…`
+				: totalSteps > 0
+					? `Applying 0/${totalSteps}…`
+					: "Applying approval…",
+			completed: 0,
+			total: totalSteps > 0 ? totalSteps : undefined,
+		};
+		this.emit();
+
+		try {
+			let pushedOid: string | undefined;
+			if (willPush) {
+				const checkout = await this.host.github.inspectCheckout(this.host.cwd, this.abortController?.signal);
+				if (!this.state || !this.state.pendingPlan) {
+					throw new Error("Watch stopped while applying approval.");
 				}
-				await this.executeRemoteVerdict(verdict);
-				if (verdict.status === "applied") applied++;
-				else {
-					failed++;
-					remaining.push(verdict);
+				const targetHead = plan.localHead || checkout.head;
+				pushedOid = await this.host.github.pushBranch(
+					this.host.cwd,
+					this.state.branch,
+					targetHead,
+					plan.expectedRemoteHead,
+					this.state.target,
+					this.abortController?.signal,
+				);
+				if (!this.state || !this.state.pendingPlan) {
+					throw new Error("Watch stopped while applying approval.");
+				}
+				this.state.knownHeadOid = pushedOid;
+				this.state.totalPushes++;
+				plan.pushRequested = false;
+				const matchingWave = this.state.waves.find(w => w.waveNumber === plan.waveNumber);
+				if (matchingWave) matchingWave.pushedOid = pushedOid;
+				this.log("success", `Approved & pushed ${pushedOid.slice(0, 7)} to ${this.state.branch}.`);
+				completedSteps++;
+				if (completedSteps < totalSteps) {
+					this.state.busy = {
+						action: "approve",
+						label: eligibleVerdicts.length > 0
+							? `Posting replies (${completedSteps}/${totalSteps})…`
+							: "Finishing…",
+						completed: completedSteps,
+						total: totalSteps,
+					};
+					this.emit();
 				}
 			}
-			plan.verdicts = remaining;
-		}
 
-		if (!plan.pushRequested && plan.verdicts.length === 0) {
-			this.state.pendingPlan = undefined;
-			this.state.phase = "polling";
-			this.log("success", `Wave #${plan.waveNumber} approved (${applied} applied${pushedOid ? `, pushed ${pushedOid.slice(0, 7)}` : ""}).`);
-		} else {
-			this.state.phase = "awaiting_approval";
-		}
+			let applied = 0;
+			let failed = 0;
+			const remaining: ThreadVerdict[] = [];
+			if (scope === "all" || scope === "replies") {
+				for (const verdict of plan.verdicts) {
+					if (!this.state || !this.state.pendingPlan) break;
+					if (verdict.status === "applied") continue;
+					if (plan.pushRequested && verdict.fixedCommit) {
+						// Do not post/resolve a fix reply before its commit is actually pushed.
+						remaining.push(verdict);
+						continue;
+					}
+					await this.executeRemoteVerdict(verdict);
+					if (verdict.status === "applied") applied++;
+					else {
+						failed++;
+						remaining.push(verdict);
+					}
+					completedSteps++;
+					if (this.state && completedSteps < totalSteps) {
+						this.state.busy = {
+							action: "approve",
+							label: `Applying ${completedSteps}/${totalSteps}…`,
+							completed: completedSteps,
+							total: totalSteps,
+						};
+						this.emit();
+					}
+				}
+				plan.verdicts = remaining;
+			}
 
-		this.scheduleTimers();
-		this.persist();
-		this.emit();
-		const parts: string[] = [];
-		if (pushedOid) parts.push(`pushed ${pushedOid.slice(0, 7)}`);
-		if (applied > 0) parts.push(`${applied} thread action${applied === 1 ? "" : "s"} applied`);
-		if (failed > 0) parts.push(`${failed} failed`);
-		return { pushedOid, applied, failed, summary: parts.join(", ") || "Nothing remaining." };
+			if (!this.state) {
+				return { pushedOid, applied, failed, summary: "Watch stopped." };
+			}
+
+			if (!plan.pushRequested && plan.verdicts.length === 0) {
+				this.state.pendingPlan = undefined;
+				this.state.phase = "polling";
+				this.log("success", `Wave #${plan.waveNumber} approved (${applied} applied${pushedOid ? `, pushed ${pushedOid.slice(0, 7)}` : ""}).`);
+			} else {
+				this.state.phase = "awaiting_approval";
+			}
+
+			this.state.busy = undefined;
+			this.scheduleTimers();
+			this.persist();
+			this.emit();
+			const parts: string[] = [];
+			if (pushedOid) parts.push(`pushed ${pushedOid.slice(0, 7)}`);
+			if (applied > 0) parts.push(`${applied} thread action${applied === 1 ? "" : "s"} applied`);
+			if (failed > 0) parts.push(`${failed} failed`);
+			return { pushedOid, applied, failed, summary: parts.join(", ") || "Nothing remaining." };
+		} finally {
+			this.approveInFlight = false;
+			if (this.state?.busy?.action === "approve") {
+				this.state.busy = undefined;
+				this.emit();
+			}
+		}
 	}
 
 	skipPending(): void {
@@ -1170,8 +1249,20 @@ export class WatchController {
 		this.state.phase = this.state.pendingPlan ? "awaiting_approval" : "polling";
 		this.log("info", "Watch resumed.");
 		this.scheduleTimers();
+		if (this.state.phase === "polling") {
+			this.state.busy = { action: "resume", label: "Resuming & polling…" };
+			this.emit();
+			try {
+				await this.pollNow();
+			} finally {
+				if (this.state?.busy?.action === "resume") {
+					this.state.busy = undefined;
+					this.emit();
+				}
+			}
+			return;
+		}
 		this.emit();
-		if (this.state.phase === "polling") await this.pollNow();
 	}
 
 	setMode(mode: WatchMode): void {
@@ -1192,10 +1283,12 @@ export class WatchController {
 	stop(reason = "Stopped by user"): void {
 		this.clearTimers();
 		this.pollAgain = false;
+		this.approveInFlight = false;
 		this.consecutiveUnrecordedWaves = 0;
 		this.abortController?.abort(new Error(reason));
 		this.abortController = undefined;
 		if (!this.state) return;
+		this.state.busy = undefined;
 		this.state.phase = "stopped";
 		this.state.stopReason = reason;
 		this.log("muted", reason);

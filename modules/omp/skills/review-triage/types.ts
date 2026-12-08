@@ -177,6 +177,13 @@ export interface WatchConfig {
 	fromNow: boolean;
 }
 
+export interface WatchBusyState {
+	action: "approve" | "now" | "resume";
+	label: string;
+	completed?: number;
+	total?: number;
+}
+
 export interface WatchState {
 	target: PrTarget;
 	title: string;
@@ -187,6 +194,7 @@ export interface WatchState {
 	viewerLogin: string;
 	config: WatchConfig;
 	phase: WatchPhase;
+	busy?: WatchBusyState;
 	startedAt: number;
 	lastPollAt?: number;
 	nextPollAt?: number;

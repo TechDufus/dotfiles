@@ -207,6 +207,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		msg: string;
 		release: () => void;
 	} | undefined;
+	let lastNotifiedKey: string | undefined;
 
 	const releaseAttention = () => {
 		if (!activeAttention) return;
@@ -218,11 +219,13 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 	const syncAttention = (state: WatchState | undefined) => {
 		if (!state || activeCtx?.hasUI === false || !activeCtx?.ui) {
 			releaseAttention();
+			lastNotifiedKey = undefined;
 			return;
 		}
 		const next = describeWatchAttention(state);
 		if (!next) {
 			releaseAttention();
+			if (!state.busy) lastNotifiedKey = undefined;
 			return;
 		}
 		if (!options.attention && !attentionLoaded) {
@@ -238,7 +241,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			return;
 		}
 		const prev = activeAttention;
-		const isNewAlert = !prev || prev.key !== next.key;
+		const isNewAlert = lastNotifiedKey !== next.key;
 		let release: () => void = () => {};
 		try {
 			const maybeRelease = attention.holdBlocked({ state: "blocked", kind: next.kind, msg: next.msg });
@@ -250,6 +253,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			try { prev.release(); } catch {}
 		}
 		if (isNewAlert) {
+			lastNotifiedKey = next.key;
 			const title = pi.getSessionName?.()?.trim() || "omp";
 			try {
 				attention.notify({

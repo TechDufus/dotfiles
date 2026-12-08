@@ -425,7 +425,23 @@ const resolveOnlyAttention = describeWatchAttention({
 assert.equal(resolveOnlyAttention.msg, "PR team/app#42: approve 1 action");
 
 // Full approval pushes commit, posts c-10 reply, resolves thread, and resumes polling!
+// Verify synchronous busy state + step progress + attention suppression during async approval.
+const observedBusy = [];
+const prevOnStateChange = controller.host.onStateChange;
+controller.host.onStateChange = st => {
+  if (st?.busy) observedBusy.push({ ...st.busy, attention: describeWatchAttention(st) });
+  prevOnStateChange(st);
+};
 const full = await controller.approvePending("all");
+controller.host.onStateChange = prevOnStateChange;
+assert.equal(observedBusy.length, 2, "must emit immediate busy state (0/2) and step progress (1/2) without redundant final emit");
+assert.equal(observedBusy[0].action, "approve");
+assert.equal(observedBusy[0].completed, 0);
+assert.equal(observedBusy[0].total, 2, "1 push + 1 remaining verdict");
+assert.equal(observedBusy[0].attention, undefined, "clicking approve clears blocked attention immediately");
+assert.equal(observedBusy[1].completed, 1);
+assert.equal(observedBusy[1].total, 2);
+assert.equal(controller.getState().busy, undefined, "busy state clears when approval completes");
 assert.equal(full.pushedOid, checkoutHead);
 assert.equal(pushes.length, 1);
 assert.equal(replies.length, 2);
@@ -494,12 +510,83 @@ await controller.resume();
 assert.equal(controller.getState().pauseReason, undefined, "resume clears pauseReason");
 assert.equal(describeWatchAttention(controller.getState()), undefined);
 
-// Manual pause does not trigger an attention alert.
+// Manual pause does not trigger an attention alert; resume & user-initiated poll emit immediate busy state.
+currentSnapshot = makeSnapshot({ headRefOid: checkoutHead, threads: [] });
 controller.pause();
 assert.equal(controller.getState().phase, "paused");
 assert.equal(controller.getState().pauseReason, undefined);
 assert.equal(describeWatchAttention(controller.getState()), undefined);
-await controller.resume();
+{
+  const pollBusyStates = [];
+  const savedFetch = github.fetchSnapshot;
+  const savedCb = controller.host.onStateChange;
+  const gate = Promise.withResolvers();
+  github.fetchSnapshot = async (...args) => {
+    await gate.promise;
+    return savedFetch(...args);
+  };
+  controller.host.onStateChange = st => {
+    if (st?.busy) pollBusyStates.push({ ...st.busy });
+    savedCb(st);
+  };
+  const resumePromise = controller.resume();
+  assert.equal(controller.getState().busy?.action, "resume", "resume emits synchronous busy state before fetch resolves");
+  gate.resolve(undefined);
+  await resumePromise;
+  assert.equal(controller.getState().busy, undefined, "resume clears busy state after poll completes");
+  assert.equal(pollBusyStates[0]?.action, "resume");
+
+  const gate2 = Promise.withResolvers();
+  github.fetchSnapshot = async (...args) => {
+    await gate2.promise;
+    return savedFetch(...args);
+  };
+  const pollPromise = controller.pollNow(true);
+  assert.equal(controller.getState().busy?.action, "now", "user-initiated pollNow(true) emits synchronous busy state");
+  gate2.resolve(undefined);
+  await pollPromise;
+  assert.equal(controller.getState().busy, undefined, "pollNow clears busy state after fetch completes");
+  github.fetchSnapshot = savedFetch;
+  controller.host.onStateChange = savedCb;
+}
+
+// Concurrent approvePending rejects cleanly, and failed push clears busy state in finally!
+{
+  controller.setMode("ask");
+  currentSnapshot = makeSnapshot({
+    headRefOid: checkoutHead,
+    threads: [{
+      id: "t-4", isResolved: false, isOutdated: false, path: "src/d.ts", line: 7, originalLine: 7, diffSide: "RIGHT",
+      comments: [{ id: "c-40", author: "sam", authorAssociation: "COLLABORATOR", body: "Check d", createdAt: "2026-12-08T10:35:00Z", updatedAt: "2026-12-08T10:35:00Z" }],
+    }],
+  });
+  await clock.advance(30_000);
+  await controller.pollNow(true);
+  checkoutHead = "dddddddddddddddddddddddddddddddddddddddd";
+  await controller.recordWave({
+    summary: "Fix d",
+    push: true,
+    localCommit: checkoutHead,
+    verdicts: [{ itemId: "c-40", verdict: "valid-simple", summary: "Fix d", reply: "Fixed", resolve: true, fixedCommit: checkoutHead }],
+  });
+  const savedPush = github.pushBranch;
+  const gate = Promise.withResolvers();
+  github.pushBranch = async () => {
+    await gate.promise;
+    throw new Error("remote rejected push");
+  };
+  const pendingApprove = controller.approvePending("all");
+  assert.equal(controller.getState().busy?.action, "approve", "approvePending sets busy synchronously before push");
+  assert.equal(describeWatchAttention(controller.getState()), undefined, "attention suppressed while approve in flight");
+  await assert.rejects(() => controller.approvePending("all"), /already in progress/);
+  gate.resolve(undefined);
+  await assert.rejects(() => pendingApprove, /remote rejected push/);
+  assert.equal(controller.getState().busy, undefined, "busy state clears cleanly when push fails");
+  assert.equal(controller.getState().phase, "awaiting_approval");
+  assert.ok(describeWatchAttention(controller.getState()), "attention restores after failed approval");
+  github.pushBranch = savedPush;
+  controller.skipPending();
+}
 
 // PR merged -> watch stops cleanly and clears timers!
 currentSnapshot = makeSnapshot({ state: "MERGED", headRefOid: checkoutHead });

@@ -164,6 +164,51 @@ const approvalButtons = findNodes(approvalTree, n => n.type === "button");
 assert.ok(approvalButtons.some(b => b.props.text === "Approve & Push" && b.props.variant === "primary"));
 assert.match(formatWatchStatus(approvalState, 145_000), /2 awaiting \/watch approve/);
 
+// 2b. Busy approval state immediately flips tone to info, adds orbit spinner + indeterminate progress bar with shimmer label, sets button busy, and disables Skip.
+const busyStartTree = renderWatchWidget({
+  ...approvalState,
+  busy: { action: "approve", label: "Pushing feat/watch-card…", completed: 0, total: 3 },
+}, 145_000, undefined, mockRt);
+assert.equal(busyStartTree.props.tone, "info");
+assert.equal(findNodes(busyStartTree, n => n.type === "spinner").length, 1);
+const busyStartProgress = findNodes(busyStartTree, n => n.type === "progress");
+assert.equal(busyStartProgress.length, 1);
+assert.equal(busyStartProgress[0].props.value, null, "initial 0/N state passes explicit null for indeterminate progress in both Tern and plain terminal");
+assert.deepEqual(busyStartProgress[0].props.label, [{ t: "Pushing feat/watch-card…", s: "info", fx: "shimmer" }]);
+const busyStartButtons = findNodes(busyStartTree, n => n.type === "button");
+assert.ok(busyStartButtons.some(b => b.props.text === "Applying…" && b.props.busy === true));
+assert.ok(busyStartButtons.some(b => b.props.text === "Skip" && b.props.disabled === true));
+assert.ok(busyStartButtons.some(b => b.props.text === "Stop" && !b.props.disabled));
+assert.match(formatWatchStatus({ ...approvalState, busy: { action: "approve", label: "Pushing feat/watch-card…" } }, 145_000), /Pushing feat\/watch-card/);
+
+const busyMidTree = renderWatchWidget({
+  ...approvalState,
+  busy: { action: "approve", label: "Applying 2/4…", completed: 2, total: 4 },
+}, 145_000, undefined, mockRt);
+const busyMidProgress = findNodes(busyMidTree, n => n.type === "progress");
+assert.equal(busyMidProgress[0].props.value, 0.5, "mid-flight approval renders determinate progress ratio");
+assert.ok(findNodes(busyMidTree, n => n.type === "badge" && n.props.text === "Applying 2/4").length === 1);
+
+// Compact mode and dashboard overlay also reflect busy state immediately.
+const busyCompactTree = renderWatchWidget({
+  ...approvalState,
+  collapsed: true,
+  busy: { action: "approve", label: "Pushing feat/watch-card…", completed: 0, total: 3 },
+}, 145_000, undefined, mockRt);
+assert.equal(busyCompactTree.props.tone, "info");
+assert.equal(findNodes(busyCompactTree, n => n.type === "spinner").length, 1);
+assert.ok(findNodes(busyCompactTree, n => n.type === "button" && n.props.text === "Applying…" && n.props.busy === true).length === 1);
+
+const busyOverlayTree = renderWatchOverlay({
+  ...approvalState,
+  busy: { action: "approve", label: "Pushing feat/watch-card…", completed: 0, total: 3 },
+}, 145_000, () => {}, () => {}, mockRt);
+assert.equal(busyOverlayTree.props.tone(), "info");
+const busyOverlayBody = busyOverlayTree.props.children.props.children();
+assert.ok(findNodes({ props: { children: busyOverlayBody } }, n => n.type === "progress" && n.props.value === null).length === 1);
+assert.ok(findNodes({ props: { children: busyOverlayBody } }, n => n.type === "button" && n.props.text === "Applying…" && n.props.busy === true).length === 1);
+assert.ok(findNodes({ props: { children: busyOverlayBody } }, n => n.type === "button" && n.props.text === "Skip" && n.props.disabled === true).length === 1);
+
 // 3. Compact mode renders bare single-row card with Expand + Approve buttons, and auto-pause surfaces pauseReason.
 const compactTree = renderWatchWidget({ ...approvalState, collapsed: true }, 145_000, undefined, mockRt);
 assert.equal(compactTree.props.variant, "bare");
@@ -398,6 +443,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   let localHead = "2222222222222222222222222222222222222222";
   let snapThreads = [];
   let clock = 500_000;
+  let pushGate;
   const aGithub = {
     async resolveTarget() { return target; },
     async fetchSnapshot() {
@@ -420,7 +466,10 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     async replyToConversation() {},
     async resolveThread() {},
     async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/watch-card", head: localHead, dirty: false }; },
-    async pushBranch(_cwd, _b, h) { return h; },
+    async pushBranch(_cwd, _b, h) {
+      if (pushGate) await pushGate.promise;
+      return h;
+    },
   };
 
   registerPrWatch({
@@ -436,6 +485,8 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     appendEntry() {},
   }, { github: aGithub, now: () => clock, attention: attentionSpy });
 
+  const aStatuses = [];
+  let aWidgetFactory;
   const uiCtx = {
     cwd: "/tmp/repo",
     hasUI: true,
@@ -444,7 +495,11 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     setInterval: () => 1,
     setTimeout: () => 2,
     clearTimer: () => {},
-    ui: { notify() {}, setWidget() {}, setStatus() {} },
+    ui: {
+      notify() {},
+      setWidget: (_k, factory) => { aWidgetFactory = factory; },
+      setStatus: (_k, v) => aStatuses.push(v),
+    },
   };
 
   await aCommands.get("watch").handler("", uiCtx);
@@ -497,18 +552,18 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(aEvents.length, eventsBeforeChurn, "unchanged approval state must not churn holdBlocked");
   assert.equal(aNotifies.length, 1);
 
-  // Partial approval updates blocked message by pushing new hold BEFORE releasing old hold, without re-notifying.
+  // Partial approval releases blocked hold while applying replies, then re-acquires updated message without firing a duplicate alert.
   const beforePartial = aEvents.length;
   await aCommands.get("watch").handler("approve replies", uiCtx);
   assert.equal(activeHolds, 1);
   assert.equal(aNotifies.length, 1, "partial approval refreshes message without firing duplicate alert");
   const partialOps = aEvents.slice(beforePartial);
   assert.equal(partialOps.length, 2);
-  assert.equal(partialOps[0].op, "hold", "must push updated hold before releasing prior hold");
-  assert.equal(partialOps[0].activeHolds, 2);
-  assert.equal(partialOps[0].status.msg, "PR team/app#142: approve push + 1 reply");
-  assert.equal(partialOps[1].op, "release");
+  assert.equal(partialOps[0].op, "release", "releases blocked hold immediately while applying approved replies");
+  assert.equal(partialOps[0].activeHolds, 0);
+  assert.equal(partialOps[1].op, "hold", "re-acquires updated blocked hold for remaining push");
   assert.equal(partialOps[1].activeHolds, 1);
+  assert.equal(partialOps[1].status.msg, "PR team/app#142: approve push + 1 reply");
 
   // External head movement marks pending push stale -> pushes new hold before releasing old hold + notifies on new key.
   const beforeStale = aEvents.length;
@@ -562,7 +617,35 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   await aCommands.get("watch").handler("now", uiCtx);
   await aTools.get("pr_watch_record").execute("t2", {
     summary: "Reply c",
-    verdicts: [{ itemId: "cc-1", threadId: "t-c", verdict: "question", summary: "Q", reply: "Answer" }],
+    push: true,
+    localCommit: localHead,
+    verdicts: [{ itemId: "cc-1", threadId: "t-c", verdict: "valid-simple", summary: "Fix c", reply: "Fixed", fixedCommit: localHead }],
+  }, undefined, undefined, uiCtx);
+  assert.equal(activeHolds, 1);
+
+  // Starting approval with a slow push immediately updates widget & status to busy and drops the blocked hold before push resolves.
+  pushGate = Promise.withResolvers();
+  const widgetBeforeApprove = aWidgetFactory;
+  const approvePromise = aCommands.get("watch").handler("approve", uiCtx);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.notEqual(aWidgetFactory, widgetBeforeApprove, "setWidget re-renders immediately when approval begins");
+  assert.equal(activeHolds, 0, "approving immediately clears OSC 7501 blocked status while push runs");
+  assert.match(aStatuses.at(-1), /Pushing feat\/watch-card/, "status reflects busy push immediately while push runs");
+  pushGate.resolve(undefined);
+  await approvePromise;
+  pushGate = undefined;
+
+  // Re-enter awaiting_approval and verify session_shutdown releases active blocked hold.
+  snapThreads = [{
+    id: "t-d", isResolved: false, isOutdated: false, path: "src/d.ts", line: 4, originalLine: 4, diffSide: "RIGHT",
+    comments: [{ id: "cd-1", author: "alex", authorAssociation: "MEMBER", body: "Check d", createdAt: "2026-12-08T10:07:00Z", updatedAt: "2026-12-08T10:07:00Z" }],
+  }];
+  await aCommands.get("watch").handler("now", uiCtx);
+  await aCommands.get("watch").handler("now", uiCtx);
+  await aTools.get("pr_watch_record").execute("t2b", {
+    summary: "Reply d",
+    verdicts: [{ itemId: "cd-1", threadId: "t-d", verdict: "question", summary: "Q", reply: "Answer" }],
   }, undefined, undefined, uiCtx);
   assert.equal(activeHolds, 1);
   aHooks.get("session_shutdown")();

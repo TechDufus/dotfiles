@@ -30,7 +30,7 @@ export type WatchAction = "now" | "pause" | "resume" | "details" | "compact" | "
 interface Span {
 	t: string;
 	s?: string;
-	fx?: "pulse";
+	fx?: "pulse" | "shimmer";
 }
 
 export interface WatchRecordDetails {
@@ -122,6 +122,16 @@ function phaseTone(phase: WatchPhase): string {
 }
 
 function phaseBadgeText(state: WatchState, now: number): string {
+	if (state.busy) {
+		switch (state.busy.action) {
+			case "approve":
+				return state.busy.total && state.busy.completed !== undefined
+					? `Applying ${state.busy.completed}/${state.busy.total}`
+					: "Applying…";
+			case "now": return "Polling…";
+			case "resume": return "Resuming…";
+		}
+	}
 	switch (state.phase) {
 		case "polling": return "Watching";
 		case "coalescing": {
@@ -166,23 +176,43 @@ function aggregateCounts(state: WatchState): { fixed: number; escalated: number;
 	return { fixed, escalated, declined, pending };
 }
 
+interface ButtonOpts {
+	variant?: "default" | "primary" | "danger" | "quiet";
+	busy?: boolean;
+	disabled?: boolean | string;
+}
+
 function btn(
 	rt: JsxRuntime,
 	id: WatchAction,
 	text: string,
-	variant?: "primary" | "danger" | "quiet",
+	variantOrOpts?: "primary" | "danger" | "quiet" | ButtonOpts,
 ): unknown {
+	const opts: ButtonOpts = typeof variantOrOpts === "string" ? { variant: variantOrOpts } : (variantOrOpts ?? {});
 	return el(rt, "button", {
 		role: "omp.btn",
 		size: "sm",
 		text,
-		...(variant ? { variant } : {}),
+		...(opts.variant && opts.variant !== "default" ? { variant: opts.variant } : {}),
+		...(opts.busy ? { busy: true } : {}),
+		...(opts.disabled ? { disabled: opts.disabled } : {}),
 		actions: { click: id },
 	}, `btn-${id}`);
 }
 
+function busyProgressNode(rt: JsxRuntime, busy: NonNullable<WatchState["busy"]>): unknown {
+	const hasProgress = busy.total !== undefined && busy.total > 0 && busy.completed !== undefined && busy.completed > 0;
+	const labelText = sanitizeLine(busy.label, 80);
+	return el(rt, "progress", {
+		value: hasProgress ? Math.min(1, busy.completed! / busy.total!) : null,
+		tone: "info",
+		label: [{ t: labelText, s: "info", fx: "shimmer" }],
+	}, "busy-progress");
+}
+
 export function formatWatchStatus(state: WatchState, now: number): string {
 	const pr = `${state.target.name}#${state.target.number}`;
+	if (state.busy) return `PR ${pr} · ${sanitizeLine(state.busy.label, 80)}`;
 	switch (state.phase) {
 		case "coalescing": {
 			const left = state.quietDeadline !== undefined ? formatCountdown(state.quietDeadline - now) : "";
@@ -207,7 +237,8 @@ export function renderWatchWidget(
 	rt: JsxRuntime | undefined = hostRuntime,
 ): unknown {
 	if (!rt) return undefined;
-	const tone = phaseTone(state.phase);
+	const busy = state.busy;
+	const tone = busy ? "info" : phaseTone(state.phase);
 	const prLabel = `${sanitizeLine(state.target.name, 60)}#${state.target.number}`;
 	const headShort = shortOid(state.knownHeadOid);
 	const counts = aggregateCounts(state);
@@ -219,7 +250,7 @@ export function renderWatchWidget(
 		}
 		: undefined;
 
-	const isActive = state.phase === "polling" || state.phase === "coalescing" || state.phase === "evaluating";
+	const isActive = Boolean(busy) || state.phase === "polling" || state.phase === "coalescing" || state.phase === "evaluating";
 
 	if (state.collapsed) {
 		const compactChildren: unknown[] = [
@@ -240,7 +271,9 @@ export function renderWatchWidget(
 			el(rt, "buttons", {
 				variant: "toolbar",
 				children: [
-					...(state.phase === "awaiting_approval" ? [btn(rt, "approve", "Approve", "primary")] : []),
+					...(state.phase === "awaiting_approval"
+						? [btn(rt, "approve", busy?.action === "approve" ? "Applying…" : "Approve", { variant: "primary", busy: busy?.action === "approve", disabled: Boolean(busy && busy.action !== "approve") })]
+						: []),
 					btn(rt, "compact", "Expand", "quiet"),
 					btn(rt, "stop", "Stop", "danger"),
 				],
@@ -279,7 +312,9 @@ export function renderWatchWidget(
 		el(rt, "row", { gap: "sm", align: "center", children: statusRowChildren }),
 	];
 
-	if (state.phase === "coalescing" && state.quietDeadline !== undefined) {
+	if (busy) {
+		bodyChildren.push(busyProgressNode(rt, busy));
+	} else if (state.phase === "coalescing" && state.quietDeadline !== undefined) {
 		const total = Math.max(1, state.config.quietMs);
 		const remaining = Math.max(0, state.quietDeadline - now);
 		const elapsed = Math.max(0, total - remaining);
@@ -379,29 +414,36 @@ export function renderWatchWidget(
 
 	const buttons: unknown[] = [];
 	if (state.phase === "awaiting_approval") {
+		const approving = busy?.action === "approve";
+		const approveLabel = approving
+			? "Applying…"
+			: (state.pendingPlan?.pushRequested ? "Approve & Push" : "Approve");
 		buttons.push(
-			btn(rt, "approve", state.pendingPlan?.pushRequested ? "Approve & Push" : "Approve", "primary"),
-			btn(rt, "skip", "Skip"),
+			btn(rt, "approve", approveLabel, { variant: "primary", busy: approving, disabled: Boolean(busy && !approving) }),
+			btn(rt, "skip", "Skip", { disabled: Boolean(busy) }),
 			btn(rt, "details", "Details"),
 			btn(rt, "stop", "Stop", "danger"),
 		);
 	} else if (state.phase === "coalescing") {
+		const polling = busy?.action === "now";
 		buttons.push(
-			btn(rt, "now", "Eval now", "primary"),
-			btn(rt, "pause", "Pause"),
+			btn(rt, "now", polling ? "Evaluating…" : "Eval now", { variant: "primary", busy: polling, disabled: Boolean(busy && !polling) }),
+			btn(rt, "pause", "Pause", { disabled: Boolean(busy) }),
 			btn(rt, "details", "Details"),
 			btn(rt, "stop", "Stop", "danger"),
 		);
 	} else if (state.phase === "paused") {
+		const resuming = busy?.action === "resume";
 		buttons.push(
-			btn(rt, "resume", "Resume", "primary"),
+			btn(rt, "resume", resuming ? "Resuming…" : "Resume", { variant: "primary", busy: resuming, disabled: Boolean(busy && !resuming) }),
 			btn(rt, "details", "Details"),
 			btn(rt, "stop", "Stop", "danger"),
 		);
 	} else {
+		const polling = busy?.action === "now";
 		buttons.push(
-			btn(rt, "now", "Poll now"),
-			btn(rt, "pause", "Pause"),
+			btn(rt, "now", polling ? "Polling…" : "Poll now", { busy: polling, disabled: Boolean(busy && !polling) }),
+			btn(rt, "pause", "Pause", { disabled: Boolean(busy) }),
 			btn(rt, "details", "Details"),
 			btn(rt, "compact", "Compact", "quiet"),
 			btn(rt, "stop", "Stop", "danger"),
@@ -588,11 +630,15 @@ export function renderWatchOverlayLive(
 					children: el(rt, "md", { text: mdParts.join("\n\n") }),
 				}, `overlay-pending-${v.itemId}`));
 			}
+			const approving = state.busy?.action === "approve";
+			if (state.busy && approving) {
+				planNodes.push(busyProgressNode(rt, state.busy));
+			}
 			planNodes.push(el(rt, "buttons", {
 				variant: "toolbar",
 				children: [
-					btn(rt, "approve", plan.pushRequested ? "Approve & Push" : "Approve", "primary"),
-					btn(rt, "skip", "Skip"),
+					btn(rt, "approve", approving ? "Applying…" : (plan.pushRequested ? "Approve & Push" : "Approve"), { variant: "primary", busy: approving, disabled: Boolean(state.busy && !approving) }),
+					btn(rt, "skip", "Skip", { disabled: Boolean(state.busy) }),
 				],
 			}));
 			sections.push(el(rt, "section", {
@@ -631,8 +677,10 @@ export function renderWatchOverlayLive(
 				el(rt, "buttons", {
 					variant: "toolbar",
 					children: [
-						btn(rt, "now", "Poll now"),
-						state.phase === "paused" ? btn(rt, "resume", "Resume", "primary") : btn(rt, "pause", "Pause"),
+						btn(rt, "now", state.busy?.action === "now" ? "Polling…" : "Poll now", { busy: state.busy?.action === "now", disabled: Boolean(state.busy && state.busy.action !== "now") }),
+						state.phase === "paused"
+							? btn(rt, "resume", state.busy?.action === "resume" ? "Resuming…" : "Resume", { variant: "primary", busy: state.busy?.action === "resume", disabled: Boolean(state.busy && state.busy.action !== "resume") })
+							: btn(rt, "pause", "Pause", { disabled: Boolean(state.busy) }),
 						btn(rt, "stop", "Stop watch", "danger"),
 						el(rt, "button", { role: "omp.btn", size: "sm", variant: "quiet", text: "Close", keys: ["escape"], actions: { click: "close" } }, "btn-close"),
 					],
@@ -649,7 +697,7 @@ export function renderWatchOverlayLive(
 		role: "omp.app.pr_watch",
 		tone: () => {
 			const s = getState();
-			return s ? phaseTone(s.phase) : "muted";
+			return s ? (s.busy ? "info" : phaseTone(s.phase)) : "muted";
 		},
 		head: () => {
 			const s = getState();

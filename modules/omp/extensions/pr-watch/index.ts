@@ -3,6 +3,7 @@ import {
 	describeWatchAttention,
 	extractNewActivity,
 	parseWatchArgs,
+	resolveMergeMethod,
 	WATCH_HELP_TEXT,
 	WatchController,
 } from "../../skills/review-triage/engine";
@@ -179,6 +180,8 @@ function persistSnapshot(pi: ExtensionAPI, state: WatchState): void {
 			target: state.target,
 			phase: state.phase,
 			mode: state.config.mode,
+			mergePolicy: state.config.mergePolicy,
+			mergeMethod: state.config.mergeMethod,
 			quietMs: state.config.quietMs,
 			pollMs: state.config.pollMs,
 			maxWaitMs: state.config.maxWaitMs,
@@ -277,6 +280,9 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 
 	const syncUi = (state: WatchState | undefined) => {
 		syncAttention(state);
+		if (!state && controller && !controller.getState()) {
+			controller = undefined;
+		}
 		const ui = activeCtx?.ui;
 		if (!ui) return;
 		if (!state) {
@@ -515,6 +521,11 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					notify(`Approved: ${res.summary}`, res.failed > 0 ? "warning" : "info");
 					break;
 				}
+				case "merge": {
+					const res = await controller.mergeNow(false);
+					if (!res.ok) notify(res.note, "warning");
+					break;
+				}
 				case "config":
 					if (activeCtx) await openConfigOverlay(activeCtx);
 					break;
@@ -614,13 +625,15 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						}
 						await controller.resume();
 						return;
-					case "skip":
-						if (!controller?.getState()?.pendingPlan) {
-							ctx.ui?.notify?.("No pending approval plan to skip.", "info");
+					case "skip": {
+						const st = controller?.getState();
+						if (!st?.pendingPlan && st?.phase !== "ready_to_merge") {
+							ctx.ui?.notify?.("No pending approval plan or merge prompt to skip.", "info");
 							return;
 						}
-						controller.skipPending();
+						controller!.skipPending();
 						return;
+					}
 					case "compact":
 						if (!controller?.getState()) {
 							ctx.ui?.notify?.("No active PR watch.", "warning");
@@ -642,6 +655,23 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						controller.setMode(parsed.mode);
 						ctx.ui?.notify?.(`PR watch gate set to '${parsed.mode}'.`, "info");
 						return;
+					case "merge_policy":
+						if (!controller?.getState()) {
+							ctx.ui?.notify?.(`No active PR watch. Start one with /watch --merge=${parsed.policy} [pr].`, "warning");
+							return;
+						}
+						controller.updateConfig({ mergePolicy: parsed.policy });
+						ctx.ui?.notify?.(`PR watch merge-on-ready set to '${parsed.policy}'.`, "info");
+						return;
+					case "merge": {
+						if (!controller?.getState()) {
+							ctx.ui?.notify?.("No active PR watch.", "warning");
+							return;
+						}
+						const res = await controller.mergeNow(false, parsed.method);
+						if (!res.ok) ctx.ui?.notify?.(res.note, "warning");
+						return;
+					}
 					case "approve": {
 						if (!controller?.getState()?.pendingPlan) {
 							ctx.ui?.notify?.("No pending PR watch actions to approve.", "info");
@@ -690,8 +720,11 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 							onNotify: (msg, level) => activeCtx?.ui?.notify?.(msg, level),
 						});
 						const state = await controller.start(parsed.selector, parsed.config);
+						const mergeNote = state.config.mergePolicy !== "off"
+							? `, merge ${state.config.mergePolicy} (${resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods)})`
+							: "";
 						ctx.ui?.notify?.(
-							`Watching ${state.target.name}#${state.target.number} (${state.config.mode} gate, ${Math.round(state.config.quietMs / 1000)}s quiet).`,
+							`Watching ${state.target.name}#${state.target.number} (${state.config.mode} gate, ${Math.round(state.config.quietMs / 1000)}s quiet${mergeNote}).`,
 							"info",
 						);
 						return;

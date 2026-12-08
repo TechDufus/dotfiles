@@ -2,13 +2,18 @@ import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type {
+	ChecksState,
 	GitHubClient,
 	LocalCheckout,
+	MergeableState,
+	MergeMethod,
+	MergeStateStatus,
 	PrComment,
 	PrLifecycleState,
 	PrReview,
 	PrSnapshot,
 	PrTarget,
+	ReviewDecision,
 	ReviewThread,
 } from "./types";
 
@@ -363,6 +368,9 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
   viewer { login }
   repository(owner: $owner, name: $repo) {
     isPrivate
+    squashMergeAllowed
+    mergeCommitAllowed
+    rebaseMergeAllowed
     pullRequest(number: $number) {
       number
       title
@@ -372,6 +380,18 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
       headRefName
       headRefOid
       baseRefName
+      reviewDecision
+      mergeable
+      mergeStateStatus
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              state
+            }
+          }
+        }
+      }
       reviews(last: 50) {
         nodes {
           id
@@ -547,6 +567,58 @@ interface PrHeaderMeta {
 	headRefName: string;
 	headRefOid: string;
 	baseRefName: string;
+	reviewDecision?: ReviewDecision | null;
+	mergeable?: MergeableState;
+	mergeStateStatus?: MergeStateStatus;
+	checksState?: ChecksState | null;
+	allowedMergeMethods?: MergeMethod[];
+}
+
+function readReviewDecision(raw: unknown): ReviewDecision | null | undefined {
+	if (raw === null) return null;
+	if (raw === "APPROVED" || raw === "CHANGES_REQUESTED" || raw === "REVIEW_REQUIRED") return raw;
+	return undefined;
+}
+
+function readMergeable(raw: unknown): MergeableState | undefined {
+	if (raw === "MERGEABLE" || raw === "CONFLICTING" || raw === "UNKNOWN") return raw;
+	return undefined;
+}
+
+function readMergeStateStatus(raw: unknown): MergeStateStatus | undefined {
+	if (
+		raw === "CLEAN" || raw === "HAS_HOOKS" || raw === "UNSTABLE"
+		|| raw === "BLOCKED" || raw === "BEHIND" || raw === "DIRTY" || raw === "UNKNOWN"
+	) {
+		return raw;
+	}
+	return undefined;
+}
+
+function readChecksState(pr: object): ChecksState | null | undefined {
+	const commitNodes = readGraphqlNodes(pr, "commits");
+	if (commitNodes.length === 0) return undefined;
+	const first = commitNodes[0];
+	if (typeof first !== "object" || first === null || !("commit" in first)) return undefined;
+	const commit = first.commit;
+	if (typeof commit !== "object" || commit === null || !("statusCheckRollup" in commit)) return undefined;
+	const rollup = commit.statusCheckRollup;
+	if (rollup === null) return null;
+	if (typeof rollup !== "object" || !("state" in rollup)) return undefined;
+	const st = rollup.state;
+	if (st === "SUCCESS" || st === "PENDING" || st === "EXPECTED" || st === "FAILURE" || st === "ERROR") return st;
+	return undefined;
+}
+
+function readAllowedMergeMethods(repo: object | undefined): MergeMethod[] | undefined {
+	if (!repo) return undefined;
+	const hasAny = "squashMergeAllowed" in repo || "mergeCommitAllowed" in repo || "rebaseMergeAllowed" in repo;
+	if (!hasAny) return undefined;
+	const methods: MergeMethod[] = [];
+	if ("squashMergeAllowed" in repo && repo.squashMergeAllowed === true) methods.push("squash");
+	if ("mergeCommitAllowed" in repo && repo.mergeCommitAllowed === true) methods.push("merge");
+	if ("rebaseMergeAllowed" in repo && repo.rebaseMergeAllowed === true) methods.push("rebase");
+	return methods;
 }
 
 export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: AbortSignal): Promise<PrSnapshot> {
@@ -584,6 +656,11 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 				headRefName: "headRefName" in pr && typeof pr.headRefName === "string" ? pr.headRefName : "",
 				headRefOid: "headRefOid" in pr && typeof pr.headRefOid === "string" ? pr.headRefOid : "",
 				baseRefName: "baseRefName" in pr && typeof pr.baseRefName === "string" ? pr.baseRefName : "",
+				reviewDecision: "reviewDecision" in pr ? readReviewDecision(pr.reviewDecision) : undefined,
+				mergeable: "mergeable" in pr ? readMergeable(pr.mergeable) : undefined,
+				mergeStateStatus: "mergeStateStatus" in pr ? readMergeStateStatus(pr.mergeStateStatus) : undefined,
+				checksState: readChecksState(pr),
+				allowedMergeMethods: readAllowedMergeMethods(repo),
 			};
 			for (const node of readGraphqlNodes(pr, "reviews")) {
 				const r = normalizeReview(node);
@@ -630,6 +707,11 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 		headRefOid: prMeta.headRefOid,
 		baseRefName: prMeta.baseRefName,
 		viewerLogin,
+		...(prMeta.reviewDecision !== undefined ? { reviewDecision: prMeta.reviewDecision } : {}),
+		...(prMeta.mergeable !== undefined ? { mergeable: prMeta.mergeable } : {}),
+		...(prMeta.mergeStateStatus !== undefined ? { mergeStateStatus: prMeta.mergeStateStatus } : {}),
+		...(prMeta.checksState !== undefined ? { checksState: prMeta.checksState } : {}),
+		...(prMeta.allowedMergeMethods !== undefined ? { allowedMergeMethods: prMeta.allowedMergeMethods } : {}),
 		reviews,
 		conversationComments,
 		threads,
@@ -678,6 +760,53 @@ export async function resolveReviewThread(
 ): Promise<void> {
 	if (!threadId.trim()) throw new Error("Missing review thread ID.");
 	await ghGraphql(target, RESOLVE_THREAD_MUTATION, { threadId }, cwd, signal);
+}
+
+export async function mergePullRequest(
+	target: PrTarget,
+	expectedHeadOid: string,
+	method: MergeMethod,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<{ sha?: string }> {
+	if (!OID_RE.test(expectedHeadOid)) {
+		throw new Error(`Refusing to merge: invalid expected head commit OID '${expectedHeadOid}'.`);
+	}
+	const { exe: ghExe, paths } = findTrustedExecutable("gh", cwd);
+	const endpoint = `repos/${target.owner}/${target.repo}/pulls/${target.number}/merge`;
+	const res = await runCommand(
+		ghExe,
+		[
+			"api",
+			"--hostname", target.host,
+			"--method", "PUT",
+			endpoint,
+			"-f", `sha=${expectedHeadOid}`,
+			"-f", `merge_method=${method}`,
+		],
+		cwd,
+		ghBaseEnv(paths, target.host),
+		signal,
+		60_000,
+	);
+	if (res.code !== 0) {
+		let detail = res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`;
+		try {
+			const parsed: unknown = JSON.parse(res.stdout);
+			if (typeof parsed === "object" && parsed !== null && "message" in parsed && typeof parsed.message === "string" && parsed.message) {
+				detail = parsed.message;
+			}
+		} catch {}
+		throw new Error(`GitHub merge failed: ${detail}`);
+	}
+	let sha: string | undefined;
+	try {
+		const parsed: unknown = JSON.parse(res.stdout);
+		if (typeof parsed === "object" && parsed !== null && "sha" in parsed && typeof parsed.sha === "string") {
+			sha = parsed.sha;
+		}
+	} catch {}
+	return { sha };
 }
 
 export async function inspectLocalCheckout(cwd: string, signal?: AbortSignal): Promise<LocalCheckout> {
@@ -800,6 +929,7 @@ export function createGitHubClient(): GitHubClient {
 		replyToThread: replyToReviewThread,
 		replyToConversation: replyToPrConversation,
 		resolveThread: resolveReviewThread,
+		mergePullRequest,
 		inspectCheckout: inspectLocalCheckout,
 		pushBranch: pushPrBranch,
 	};

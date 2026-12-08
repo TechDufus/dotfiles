@@ -67,6 +67,8 @@ const baseState = {
   viewerLogin: "me",
   config: {
     mode: "ask",
+    mergePolicy: "off",
+    mergeMethod: "squash",
     quietMs: 60_000,
     maxWaitMs: 300_000,
     pollMs: 30_000,
@@ -732,18 +734,22 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(cfgNode.props.page, "watch");
   assert.equal(cfgNode.props.sections().length, 4);
 
-  // Flip gate mode -> auto, quietMs -> 30s, pollMs -> 60s, maxWaitMs -> 2m, maxAutoPushes -> 10.
+  // Flip gate mode -> auto, mergePolicy -> ask, mergeMethod -> rebase, quietMs -> 30s, pollMs -> 60s, maxWaitMs -> 2m, maxAutoPushes -> 10.
   cfgNode.props.onChange({ item: "mode", value: "auto" });
+  cfgNode.props.onChange({ item: "mergePolicy", value: "ask" });
+  cfgNode.props.onChange({ item: "mergeMethod", value: "rebase" });
   cfgNode.props.onChange({ item: "quietMs", value: 30 });
   cfgNode.props.onChange({ item: "pollMs", value: 60 });
   cfgNode.props.onChange({ item: "maxWaitMs", value: 120 });
   cfgNode.props.onChange({ item: "maxAutoPushes", value: 10 });
   assert.equal(cfgState.config.mode, "auto");
+  assert.equal(cfgState.config.mergePolicy, "ask");
+  assert.equal(cfgState.config.mergeMethod, "rebase");
   assert.equal(cfgState.config.quietMs, 30_000);
   assert.equal(cfgState.config.pollMs, 60_000);
   assert.equal(cfgState.config.maxWaitMs, 120_000);
   assert.equal(cfgState.config.maxAutoPushes, 10);
-  assert.equal(cfgNode.props.pages()[0].changed, 5);
+  assert.equal(cfgNode.props.pages()[0].changed, 7);
 
   // Single-row Reset (value: null) restores default for quietMs only.
   cfgNode.props.onChange({ item: "quietMs", value: null });
@@ -775,6 +781,8 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(cfgState.collapsed, true);
   cfgNode.props.onAction("reset_all");
   assert.equal(cfgState.config.mode, "ask");
+  assert.equal(cfgState.config.mergePolicy, "off");
+  assert.equal(cfgState.config.mergeMethod, "squash");
   assert.equal(cfgState.config.maxAutoPushes, 5);
   assert.deepEqual(cfgState.config.allowAuthors, []);
 
@@ -785,16 +793,61 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(cfgNode.props.onKey({ id: "right" }), true);
   assert.equal(cfgState.config.mode, "auto");
   assert.equal(cfgNode.props.onKey({ id: "down" }), true);
+  assert.equal(cfgNode.props.focus(), "mergePolicy");
+  assert.equal(cfgNode.props.onKey({ id: "right" }), true);
+  assert.equal(cfgState.config.mergePolicy, "ask");
+  assert.equal(cfgNode.props.onKey({ id: "right" }), true);
+  assert.equal(cfgState.config.mergePolicy, "auto");
+  assert.equal(cfgNode.props.onKey({ id: "down" }), true);
+  assert.equal(cfgNode.props.focus(), "mergeMethod");
+  assert.equal(cfgNode.props.onKey({ id: "right" }), true);
+  assert.equal(cfgState.config.mergeMethod, "merge");
+  assert.equal(cfgNode.props.onKey({ id: "down" }), true);
   assert.equal(cfgNode.props.focus(), "maxAutoPushes");
   assert.equal(cfgNode.props.onKey({ id: "right" }), true);
   assert.equal(cfgState.config.maxAutoPushes, 10);
   assert.equal(cfgNode.props.onKey({ id: "escape" }), true);
   assert.equal(cfgCloses, 1);
 
-  // Private repo disables trust rows cleanly.
-  const privCfg = renderWatchConfigOverlay({ ...baseState, isPrivate: true }, { onUpdateConfig() {}, onAction() {}, onClose() {} }, mockRt);
+  // Private repo disables trust rows; single-method repo disables mergeMethod cleanly.
+  const privCfg = renderWatchConfigOverlay({ ...baseState, isPrivate: true, allowedMergeMethods: ["squash"] }, { onUpdateConfig() {}, onAction() {}, onClose() {} }, mockRt);
   const trustRows = privCfg.props.sections().find(s => s.id === "trust").rows;
   assert.ok(trustRows.every(r => /Private repository/.test(r.disabled)));
+  const mergeMethodRow = privCfg.props.sections().find(s => s.id === "gate").rows.find(r => r.id === "mergeMethod");
+  assert.match(mergeMethodRow.disabled, /Only squash merge is allowed/);
+
+  // 7d. Ready-to-merge card, compact card, busy merging state, and dashboard overlay rendering.
+  const readyState = {
+    ...baseState,
+    phase: "ready_to_merge",
+    unresolvedCount: 0,
+    pendingItems: [],
+    reviewDecision: "APPROVED",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    checksState: "SUCCESS",
+    allowedMergeMethods: ["squash", "rebase"],
+    config: { ...baseState.config, mergePolicy: "ask", mergeMethod: "squash" },
+  };
+  const readyTree = renderWatchWidget(readyState, 145_000, a => actions.push(a), mockRt);
+  assert.equal(readyTree.props.tone, "success");
+  assert.ok(findNodes(readyTree, n => n.type === "badge" && n.props.text === "Ready to merge").length === 1);
+  assert.ok(findNodes(readyTree, n => n.type === "button" && n.props.text === "Merge (squash)" && n.props.variant === "primary" && n.props.actions?.click === "merge").length === 1);
+  assert.ok(findNodes(readyTree, n => n.type === "button" && n.props.text === "Keep watching" && n.props.actions?.click === "skip").length === 1);
+  assert.match(JSON.stringify(readyTree), /Approved & CI green/);
+  assert.match(formatWatchStatus(readyState, 145_000), /\/watch merge \(squash\)/);
+
+  const mergingTree = renderWatchWidget({ ...readyState, busy: { action: "merge", label: "Merging #142 (squash)…" } }, 145_000, () => {}, mockRt);
+  assert.equal(mergingTree.props.tone, "info");
+  assert.ok(findNodes(mergingTree, n => n.type === "badge" && n.props.text === "Merging…").length === 1);
+  assert.ok(findNodes(mergingTree, n => n.type === "button" && n.props.text === "Merging…" && n.props.busy === true).length === 1);
+
+  const readyCompact = renderWatchWidget({ ...readyState, collapsed: true }, 145_000, () => {}, mockRt);
+  assert.ok(findNodes(readyCompact, n => n.type === "button" && n.props.text === "Merge" && n.props.variant === "primary").length === 1);
+
+  const readyOverlay = renderWatchOverlay(readyState, 145_000, () => {}, () => {}, mockRt);
+  assert.match(JSON.stringify(readyOverlay.props.children.props.children()), /Ready to Merge/);
+  assert.match(JSON.stringify(readyOverlay.props.children.props.children()), /Approved · CI green · clean/);
 
   // 7c. End-to-end extension wiring: clicking the live watch card opens <prefs> config popup,
   // live edits mutate the running instance immediately, and switching Config <-> Details works seamlessly!
@@ -878,6 +931,112 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
 
   // Stopping the watch closes the open Config overlay cleanly.
   await cCommands.get("watch").handler("stop", cCtx);
+}
+
+// 8. End-to-end extension lifecycle: auto-unmount dock card on external PR merge + /watch --merge ask & click Merge!
+{
+  const mCommands = new Map();
+  const mWidgets = new Map();
+  const mStatuses = new Map();
+  const mNotices = [];
+  let mHolds = 0;
+  let prLifecycle = "OPEN";
+  let prReview = "APPROVED";
+  let prChecks = "SUCCESS";
+  let prMergeState = "CLEAN";
+  const mergedCalls = [];
+  const mGithub = {
+    async resolveTarget() { return target; },
+    async fetchSnapshot() {
+      return {
+        target,
+        title: "Merge lifecycle PR",
+        state: prLifecycle,
+        isDraft: false,
+        headRefName: "feat/merge-me",
+        headRefOid: "1ca60d9f71000000000000000000000000000000",
+        baseRefName: "main",
+        viewerLogin: "me",
+        reviewDecision: prReview,
+        mergeable: "MERGEABLE",
+        mergeStateStatus: prMergeState,
+        checksState: prChecks,
+        allowedMergeMethods: ["squash", "rebase"],
+        reviews: [],
+        conversationComments: [],
+        threads: [],
+        fetchedAt: 100_000,
+      };
+    },
+    async replyToThread() {},
+    async replyToConversation() {},
+    async resolveThread() {},
+    async mergePullRequest(t, oid, method) {
+      mergedCalls.push({ number: t.number, oid, method });
+      return { sha: "362e2cee1d000000000000000000000000000000" };
+    },
+    async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/merge-me", head: "1ca60d9f71000000000000000000000000000000", dirty: false }; },
+    async pushBranch(_c, _b, h) { return h; },
+  };
+  const mCtx = {
+    cwd: "/tmp/repo",
+    hasUI: true,
+    agent: { kind: "main" },
+    isIdle: () => true,
+    setInterval: () => 1,
+    setTimeout: () => 2,
+    clearTimer: () => {},
+    ui: {
+      notify: (msg, level) => mNotices.push({ msg, level }),
+      setWidget: (k, val) => mWidgets.set(k, val),
+      setStatus: (k, val) => mStatuses.set(k, val),
+    },
+  };
+  registerPrWatch({
+    zod: schema,
+    getSessionName: () => "merge-session",
+    on() {},
+    registerCommand: (name, def) => mCommands.set(name, def),
+    registerTool() {},
+    registerTranscriptPresenter() {},
+    registerMessageRenderer() {},
+    registerShortcut() {},
+    sendMessage() {},
+    appendEntry() {},
+  }, {
+    github: mGithub,
+    attention: {
+      holdBlocked() {
+        mHolds++;
+        let done = false;
+        return () => { if (!done) { done = true; mHolds--; } };
+      },
+      notify() {},
+    },
+  });
+
+  // Case A: External merge detected on poll -> auto-stops & unmounts widget/status/attention completely!
+  await mCommands.get("watch").handler("--merge", mCtx);
+  assert.ok(mWidgets.get("pr-watch") !== undefined, "watch widget mounted");
+  assert.equal(mHolds, 1, "ready_to_merge acquires OSC 7501 blocked attention hold");
+  prLifecycle = "MERGED";
+  await mCommands.get("watch").handler("now", mCtx);
+  assert.equal(mWidgets.get("pr-watch"), undefined, "external PR merge unmounts watch card");
+  assert.equal(mStatuses.get("pr-watch"), undefined, "external PR merge clears status text");
+  assert.equal(mHolds, 0, "external PR merge releases blocked attention hold");
+
+  // Case B: User clicks Merge button on ready_to_merge card -> merges via GitHub & unmounts watch card!
+  prLifecycle = "OPEN";
+  await mCommands.get("watch").handler("--merge", mCtx);
+  assert.equal(mHolds, 1);
+  const readyCard = mWidgets.get("pr-watch")();
+  readyCard.handlers.onAction("merge");
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(mergedCalls.length, 1);
+  assert.equal(mergedCalls[0].method, "squash");
+  assert.equal(mWidgets.get("pr-watch"), undefined, "clicking Merge auto-stops & unmounts watch card");
+  assert.equal(mStatuses.get("pr-watch"), undefined, "clicking Merge clears status text");
+  assert.equal(mHolds, 0, "clicking Merge releases blocked attention hold");
 }
 
 console.log("pr-watch ui and extension tests passed");

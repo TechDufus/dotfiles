@@ -45,15 +45,21 @@ case "$1" in
       printf '{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"reply-1"}}}}\\n'
     elif printf '%s' "$args" | grep -q 'resolveReviewThread'; then
       printf '{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_1","isResolved":true}}}}\\n'
+    elif printf '%s' "$args" | grep -q 'pulls/77/merge'; then
+      if printf '%s' "$args" | grep -q 'sha=ffffffffffffffffffffffffffffffffffffffff'; then
+        printf '{"message":"Head branch was modified. Review and try the merge again."}\\n'
+        exit 1
+      fi
+      printf '{"sha":"9999999999999999999999999999999999999999","merged":true}\\n'
     elif printf '%s' "$args" | grep -q 'issues/77/comments'; then
       printf '{"id":999}\\n'
     elif printf '%s' "$args" | grep -q 'cursor=PAGE2'; then
       cat <<'JSON'
-{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"pullRequest":{"number":77,"title":"Fix widget","url":"https://github.com/acme/widget/pull/77","state":"OPEN","isDraft":false,"headRefName":"feat/fix","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_2","isResolved":false,"isOutdated":true,"path":"b.ts","line":null,"originalLine":9,"diffSide":"RIGHT","comments":{"nodes":[{"id":"PRRC_2","databaseId":2,"body":"Second page note","createdAt":"2026-12-08T10:05:00Z","updatedAt":"2026-12-08T10:05:00Z","authorAssociation":"NONE","author":{"__typename":"Bot","login":"copilot-pull-request-reviewer"}}]}}]}}}}}
+{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":77,"title":"Fix widget","url":"https://github.com/acme/widget/pull/77","state":"OPEN","isDraft":false,"headRefName":"feat/fix","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","reviewDecision":"APPROVED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_2","isResolved":false,"isOutdated":true,"path":"b.ts","line":null,"originalLine":9,"diffSide":"RIGHT","comments":{"nodes":[{"id":"PRRC_2","databaseId":2,"body":"Second page note","createdAt":"2026-12-08T10:05:00Z","updatedAt":"2026-12-08T10:05:00Z","authorAssociation":"NONE","author":{"__typename":"Bot","login":"copilot-pull-request-reviewer"}}]}}]}}}}}
 JSON
     else
       cat <<'JSON'
-{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"pullRequest":{"number":77,"title":"Fix widget","url":"https://github.com/acme/widget/pull/77","state":"OPEN","isDraft":false,"headRefName":"feat/fix","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","reviews":{"nodes":[{"id":"PRR_1","state":"CHANGES_REQUESTED","body":"Needs guard","submittedAt":"2026-12-08T10:01:00Z","authorAssociation":"MEMBER","author":{"__typename":"User","login":"alex"},"commit":{"oid":"1111111111111111111111111111111111111111"}}]},"comments":{"nodes":[{"id":"IC_1","databaseId":10,"body":"Top-level question","createdAt":"2026-12-08T10:02:00Z","updatedAt":"2026-12-08T10:02:00Z","authorAssociation":"OWNER","author":{"__typename":"User","login":"boss"}}]},"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"PAGE2"},"nodes":[{"id":"PRRT_1","isResolved":false,"isOutdated":false,"path":"a.ts","line":4,"originalLine":4,"diffSide":"RIGHT","comments":{"nodes":[{"id":"PRRC_1","databaseId":1,"body":"Guard nil","createdAt":"2026-12-08T10:00:00Z","updatedAt":"2026-12-08T10:00:00Z","authorAssociation":"MEMBER","author":{"__typename":"User","login":"alex"}}]}}]}}}}}
+{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":77,"title":"Fix widget","url":"https://github.com/acme/widget/pull/77","state":"OPEN","isDraft":false,"headRefName":"feat/fix","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","reviewDecision":"APPROVED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[{"id":"PRR_1","state":"CHANGES_REQUESTED","body":"Needs guard","submittedAt":"2026-12-08T10:01:00Z","authorAssociation":"MEMBER","author":{"__typename":"User","login":"alex"},"commit":{"oid":"1111111111111111111111111111111111111111"}}]},"comments":{"nodes":[{"id":"IC_1","databaseId":10,"body":"Top-level question","createdAt":"2026-12-08T10:02:00Z","updatedAt":"2026-12-08T10:02:00Z","authorAssociation":"OWNER","author":{"__typename":"User","login":"boss"}}]},"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"PAGE2"},"nodes":[{"id":"PRRT_1","isResolved":false,"isOutdated":false,"path":"a.ts","line":4,"originalLine":4,"diffSide":"RIGHT","comments":{"nodes":[{"id":"PRRC_1","databaseId":1,"body":"Guard nil","createdAt":"2026-12-08T10:00:00Z","updatedAt":"2026-12-08T10:00:00Z","authorAssociation":"MEMBER","author":{"__typename":"User","login":"alex"}}]}}]}}}}}
 JSON
     fi
     ;;
@@ -93,6 +99,7 @@ const ghMod = await import(pathToFileURL(join(repoRoot, "modules/omp/skills/revi
 const {
   fetchPrSnapshot,
   inspectLocalCheckout,
+  mergePullRequest,
   parsePrSelector,
   pushPrBranch,
   replyToPrConversation,
@@ -112,10 +119,15 @@ assert.equal((await parsePrSelector("https://ghe.corp.example/acme/widget/pull/5
 await assert.rejects(() => parsePrSelector("https://evil.example/acme/widget/pull/5", work), /not a configured GitHub Enterprise host/);
 await assert.rejects(() => parsePrSelector("http://github.com/acme/widget/pull/5", work), /valid HTTPS/);
 
-// 2. GraphQL snapshot pagination merges page 1 + page 2 cleanly, capturing isPrivate and Bot author types.
+// 2. GraphQL snapshot pagination merges page 1 + page 2 cleanly, capturing isPrivate, merge readiness, and Bot author types.
 const snap = await fetchPrSnapshot(autoTarget, work);
 assert.equal(snap.viewerLogin, "dev");
 assert.equal(snap.isPrivate, true);
+assert.equal(snap.reviewDecision, "APPROVED");
+assert.equal(snap.mergeable, "MERGEABLE");
+assert.equal(snap.mergeStateStatus, "CLEAN");
+assert.equal(snap.checksState, "SUCCESS");
+assert.deepEqual(snap.allowedMergeMethods, ["squash", "rebase"]);
 assert.equal(snap.threads.length, 2);
 assert.deepEqual(snap.threads.map(t => t.id), ["PRRT_1", "PRRT_2"]);
 assert.equal(snap.threads[0].comments[0].authorIsBot, false);
@@ -124,14 +136,22 @@ assert.equal(snap.threads[1].comments[0].authorIsBot, true);
 assert.equal(snap.reviews.length, 1);
 assert.equal(snap.conversationComments.length, 1);
 
-// 3. Mutations call expected GraphQL/REST endpoints.
+// 3. Mutations call expected GraphQL/REST endpoints (including atomic head-OID PR merge).
 await replyToReviewThread(autoTarget, "PRRT_1", "Fixed in abc1234", work);
 await resolveReviewThread(autoTarget, "PRRT_1", work);
 await replyToPrConversation(autoTarget, "Answered!", work);
+const merged = await mergePullRequest(autoTarget, "1111111111111111111111111111111111111111", "squash", work);
+assert.equal(merged.sha, "9999999999999999999999999999999999999999");
+await assert.rejects(() => mergePullRequest(autoTarget, "not-a-sha", "squash", work), /invalid expected head commit OID/);
+await assert.rejects(
+  () => mergePullRequest(autoTarget, "ffffffffffffffffffffffffffffffffffffffff", "squash", work),
+  /Head branch was modified/,
+);
 const logged = await readFile(logFile, "utf8");
 assert.match(logged, /addPullRequestReviewThreadReply/);
 assert.match(logged, /resolveReviewThread/);
 assert.match(logged, /issues\/77\/comments/);
+assert.match(logged, /--method PUT repos\/acme\/widget\/pulls\/77\/merge -f sha=1111111111111111111111111111111111111111 -f merge_method=squash/);
 
 // 4. Push guardrails: dirty tree, wrong branch, same head, non-ancestor, and clean fast-forward.
 const checkout = await inspectLocalCheckout(work);

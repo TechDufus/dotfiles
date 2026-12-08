@@ -1,6 +1,7 @@
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { DEFAULT_WATCH_CONFIG, type WatchConfigPatch } from "./engine";
+import { DEFAULT_WATCH_CONFIG, evaluateMergeReadiness, resolveMergeMethod, type WatchConfigPatch } from "./engine";
 import type {
+	MergeMethod,
 	ThreadVerdict,
 	VerdictKind,
 	WatchPhase,
@@ -26,7 +27,7 @@ export interface KeybindingsLike {
 
 type SignalFactory = <T>(initial: T) => ReactiveSignal<T>;
 
-export type WatchAction = "now" | "pause" | "resume" | "details" | "config" | "compact" | "approve" | "skip" | "stop";
+export type WatchAction = "now" | "pause" | "resume" | "details" | "config" | "compact" | "approve" | "merge" | "skip" | "stop";
 
 function isWatchAction(act: string): act is WatchAction {
 	return act === "now"
@@ -36,6 +37,7 @@ function isWatchAction(act: string): act is WatchAction {
 		|| act === "config"
 		|| act === "compact"
 		|| act === "approve"
+		|| act === "merge"
 		|| act === "skip"
 		|| act === "stop";
 }
@@ -128,6 +130,7 @@ function phaseTone(phase: WatchPhase): string {
 		case "queued": return "info";
 		case "evaluating": return "info";
 		case "awaiting_approval": return "warning";
+		case "ready_to_merge": return "success";
 		case "paused": return "muted";
 		case "stopped": return "success";
 		case "error": return "error";
@@ -141,6 +144,7 @@ function phaseBadgeText(state: WatchState, now: number): string {
 				return state.busy.total && state.busy.completed !== undefined
 					? `Applying ${state.busy.completed}/${state.busy.total}`
 					: "Applying…";
+			case "merge": return "Merging…";
 			case "now": return "Polling…";
 			case "resume": return "Resuming…";
 		}
@@ -154,6 +158,7 @@ function phaseBadgeText(state: WatchState, now: number): string {
 		case "queued": return "Queued";
 		case "evaluating": return `Wave #${state.activeBatch?.waveNumber ?? state.waveSeq} evaluating`;
 		case "awaiting_approval": return "Needs approval";
+		case "ready_to_merge": return "Ready to merge";
 		case "paused": return "Paused";
 		case "stopped": return state.prState === "MERGED" ? "Merged" : "Stopped";
 		case "error": return "Poll error";
@@ -216,7 +221,9 @@ function btn(
 }
 
 function watchCardMenu(state: WatchState): unknown[] {
+	const method = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
 	return [
+		...(state.phase === "ready_to_merge" ? [{ id: "merge", label: `Merge PR (${method})` }, "-"] : []),
 		{ id: "config", label: "Configure watch…", icon: "sliders" },
 		{ id: "details", label: "Open dashboard", icon: "list" },
 		"-",
@@ -251,6 +258,10 @@ export function formatWatchStatus(state: WatchState, now: number): string {
 		case "awaiting_approval": {
 			const n = (state.pendingPlan?.verdicts.length ?? 0) + (state.pendingPlan?.pushRequested ? 1 : 0);
 			return `PR ${pr} · ${n} awaiting /watch approve`;
+		}
+		case "ready_to_merge": {
+			const method = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
+			return `PR ${pr} · approved & CI green — /watch merge (${method})`;
 		}
 		case "evaluating": return `PR ${pr} · evaluating wave #${state.activeBatch?.waveNumber ?? state.waveSeq}`;
 		case "queued": return `PR ${pr} · wave queued`;
@@ -301,7 +312,9 @@ export function renderWatchWidget(
 				children: [
 					...(state.phase === "awaiting_approval"
 						? [btn(rt, "approve", busy?.action === "approve" ? "Applying…" : "Approve", { variant: "primary", busy: busy?.action === "approve", disabled: Boolean(busy && busy.action !== "approve") })]
-						: []),
+						: state.phase === "ready_to_merge"
+							? [btn(rt, "merge", busy?.action === "merge" ? "Merging…" : "Merge", { variant: "primary", busy: busy?.action === "merge", disabled: Boolean(busy && busy.action !== "merge") })]
+							: []),
 					btn(rt, "config", "Config", { variant: "quiet", icon: "sliders" }),
 					btn(rt, "compact", "Expand", "quiet"),
 					btn(rt, "stop", "Stop", "danger"),
@@ -375,23 +388,68 @@ export function renderWatchWidget(
 		}));
 	}
 
+	if (state.mergeError) {
+		bodyChildren.push(el(rt, "text", {
+			spans: [
+				{ t: "× Merge failed: ", s: "error strong" },
+				{ t: sanitizeLine(state.mergeError, 140), s: "error" },
+			],
+			truncate: "end",
+		}));
+	}
+
+	const mergeMethod = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
+	const approved = state.reviewDecision === "APPROVED"
+		|| (state.reviewDecision === null && state.approvedByReview === true);
+
 	const kvItems: Array<{ k: string; v: Span[] }> = [
 		{ k: "unresolved", v: [{ t: String(state.unresolvedCount), s: state.unresolvedCount > 0 ? "strong" : "muted" }] },
 		{ k: "fixed", v: [{ t: String(counts.fixed), s: counts.fixed > 0 ? "success strong" : "muted" }] },
 		{ k: "escalated", v: [{ t: String(counts.escalated), s: counts.escalated > 0 ? "warning strong" : "muted" }] },
 		{ k: "declined", v: [{ t: String(counts.declined), s: "muted" }] },
 	];
+	if (approved) {
+		kvItems.push({ k: "review", v: [{ t: "approved", s: "success strong" }] });
+	} else if (state.reviewDecision === "CHANGES_REQUESTED") {
+		kvItems.push({ k: "review", v: [{ t: "changes requested", s: "warning strong" }] });
+	}
+	if (state.checksState === "SUCCESS") {
+		kvItems.push({ k: "ci", v: [{ t: "green", s: "success strong" }] });
+	} else if (state.checksState === "FAILURE" || state.checksState === "ERROR") {
+		kvItems.push({ k: "ci", v: [{ t: "failing", s: "error strong" }] });
+	} else if (state.checksState === "PENDING" || state.checksState === "EXPECTED") {
+		kvItems.push({ k: "ci", v: [{ t: "running", s: "info" }] });
+	}
+	if (state.config.mergePolicy !== "off") {
+		kvItems.push({
+			k: "merge",
+			v: [{ t: `${state.config.mergePolicy} (${mergeMethod})`, s: state.config.mergePolicy === "auto" ? "info strong" : "accent" }],
+		});
+	}
 	if (state.config.mode === "auto") {
 		kvItems.push({ k: "auto-push", v: [{ t: `${state.autoPushCount}/${state.config.maxAutoPushes}`, s: "info" }] });
 	} else if (state.totalPushes > 0) {
 		kvItems.push({ k: "pushed", v: [{ t: String(state.totalPushes), s: "success" }] });
 	}
-	if (state.phase === "polling" && state.nextPollAt !== undefined) {
+	if ((state.phase === "polling" || state.phase === "ready_to_merge") && state.nextPollAt !== undefined) {
 		kvItems.push({ k: "next", v: [{ t: formatCountdown(state.nextPollAt - now), s: "dim" }] });
 	} else if (state.phase === "awaiting_approval") {
 		kvItems.push({ k: "queued", v: [{ t: `${counts.pending} pending`, s: "warning strong" }] });
 	}
 	bodyChildren.push(el(rt, "kv", { layout: "inline", items: kvItems }));
+
+	if (state.phase === "ready_to_merge" && !busy) {
+		bodyChildren.push(el(rt, "text", {
+			spans: [
+				{ t: "✓ ", s: "success strong" },
+				{
+					t: `Approved & CI green — ready to ${mergeMethod}-merge${headShort ? ` ${headShort}` : ""}${state.baseBranch ? ` → ${sanitizeLine(state.baseBranch, 36)}` : ""}`,
+					s: "success",
+				},
+			],
+			truncate: "end",
+		}));
+	}
 
 	// Preview urgent items when awaiting approval or coalescing.
 	if (state.phase === "awaiting_approval" && state.pendingPlan) {
@@ -464,6 +522,15 @@ export function renderWatchWidget(
 		buttons.push(
 			btn(rt, "approve", approveLabel, { variant: "primary", busy: approving, disabled: Boolean(busy && !approving) }),
 			btn(rt, "skip", "Skip", { disabled: Boolean(busy) }),
+			btn(rt, "config", "Config", { icon: "sliders" }),
+			btn(rt, "details", "Details"),
+			btn(rt, "stop", "Stop", "danger"),
+		);
+	} else if (state.phase === "ready_to_merge") {
+		const merging = busy?.action === "merge";
+		buttons.push(
+			btn(rt, "merge", merging ? "Merging…" : `Merge (${mergeMethod})`, { variant: "primary", busy: merging, disabled: Boolean(busy && !merging) }),
+			btn(rt, "skip", "Keep watching", { disabled: Boolean(busy) }),
 			btn(rt, "config", "Config", { icon: "sliders" }),
 			btn(rt, "details", "Details"),
 			btn(rt, "stop", "Stop", "danger"),
@@ -641,15 +708,69 @@ export function renderWatchOverlayLive(
 				? "All reviewers (--allow=*)"
 				: `Collaborators, GitHub bots${state.config.allowAuthors.length ? `, ${state.config.allowAuthors.join(", ")}` : ""}`;
 
+		const readiness = evaluateMergeReadiness(state);
+		const reviewSummary = readiness.approved
+			? "Approved"
+			: state.reviewDecision === "CHANGES_REQUESTED"
+				? "Changes requested"
+				: "Pending review";
+		const ciSummary = state.checksState === "SUCCESS"
+			? "CI green"
+			: state.checksState === "FAILURE" || state.checksState === "ERROR"
+				? "CI failing"
+				: state.checksState === "PENDING" || state.checksState === "EXPECTED"
+					? "CI running"
+					: "CI unknown";
+		const mergeStateSummary = state.mergeStateStatus ? state.mergeStateStatus.toLowerCase() : "unknown";
+
 		sections.push(el(rt, "kv", {
 			items: [
 				{ k: "Pull Request", v: `${prLabel} — ${sanitizeLine(state.title, 90)}` },
 				{ k: "Branch", v: `${sanitizeLine(state.branch, 50)} → ${sanitizeLine(state.baseBranch, 30)} @ ${shortOid(state.knownHeadOid)}` },
 				{ k: "Status", v: `${phaseBadgeText(state, now)} (gate: ${state.config.mode}, quiet: ${Math.round(state.config.quietMs / 1000)}s)` },
+				{ k: "Review / CI", v: `${reviewSummary} · ${ciSummary} · ${mergeStateSummary}` },
+				{ k: "Merge on ready", v: `${state.config.mergePolicy} (${readiness.method})` },
 				{ k: "Auto-push cap", v: `${state.autoPushCount}/${state.config.maxAutoPushes} (total pushed: ${state.totalPushes})` },
 				{ k: "Auto-trusted", v: trustSummary },
 			],
 		}));
+
+		if (state.phase === "ready_to_merge") {
+			const merging = state.busy?.action === "merge";
+			const mergeNodes: unknown[] = [
+				el(rt, "text", {
+					spans: [
+						{ t: "✓ ", s: "success strong" },
+						{
+							t: `Approved with green CI and 0 open threads. Ready to ${readiness.method}-merge ${shortOid(state.knownHeadOid)} into ${sanitizeLine(state.baseBranch, 40)}.`,
+							s: "success",
+						},
+					],
+				}),
+			];
+			if (state.mergeError) {
+				mergeNodes.push(el(rt, "text", {
+					spans: [
+						{ t: "× Last merge attempt failed: ", s: "error strong" },
+						{ t: sanitizeLine(state.mergeError, 160), s: "error" },
+					],
+				}));
+			}
+			if (state.busy && merging) {
+				mergeNodes.push(busyProgressNode(rt, state.busy));
+			}
+			mergeNodes.push(el(rt, "buttons", {
+				variant: "toolbar",
+				children: [
+					btn(rt, "merge", merging ? "Merging…" : `Merge (${readiness.method})`, { variant: "primary", busy: merging, disabled: Boolean(state.busy && !merging) }),
+					btn(rt, "skip", "Keep watching", { disabled: Boolean(state.busy) }),
+				],
+			}));
+			sections.push(el(rt, "section", {
+				head: [{ t: "Ready to Merge", s: "success strong" }],
+				children: el(rt, "col", { gap: "xs", children: mergeNodes }),
+			}));
+		}
 
 		if (state.pendingPlan) {
 			const plan = state.pendingPlan;
@@ -896,6 +1017,8 @@ export function renderWatchConfigOverlayLive(
 	const countConfigChanges = (state: WatchState): number => {
 		let count = 0;
 		if (state.config.mode !== DEFAULT_WATCH_CONFIG.mode) count++;
+		if (state.config.mergePolicy !== DEFAULT_WATCH_CONFIG.mergePolicy) count++;
+		if (state.config.mergeMethod !== DEFAULT_WATCH_CONFIG.mergeMethod) count++;
 		if (state.config.maxAutoPushes !== DEFAULT_WATCH_CONFIG.maxAutoPushes) count++;
 		if (state.config.quietMs !== DEFAULT_WATCH_CONFIG.quietMs) count++;
 		if (state.config.pollMs !== DEFAULT_WATCH_CONFIG.pollMs) count++;
@@ -913,6 +1036,20 @@ export function renderWatchConfigOverlayLive(
 		const customAuthors = customAllowedAuthors(state.config.allowAuthors);
 		const configChanges = countConfigChanges(state);
 		const privateReason = state.isPrivate ? "Private repository — all reviewers are already auto-trusted" : undefined;
+		const effectiveMergeMethod = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
+		const allMethodOptions: Array<{ value: MergeMethod; label: string; detail: string }> = [
+			{ value: "squash", label: "Squash", detail: "Squash commits into one commit on base branch" },
+			{ value: "merge", label: "Merge", detail: "Create a merge commit" },
+			{ value: "rebase", label: "Rebase", detail: "Rebase and fast-forward commits onto base branch" },
+		];
+		const allowedMethods = state.allowedMergeMethods && state.allowedMergeMethods.length > 0
+			? allMethodOptions.filter(o => state.allowedMergeMethods!.includes(o.value))
+			: allMethodOptions;
+		const mergeMethodDisabled = state.allowedMergeMethods?.length === 0
+			? "Repository disallows merging"
+			: state.allowedMergeMethods?.length === 1
+				? `Only ${state.allowedMergeMethods[0]} merge is allowed on this repository`
+				: undefined;
 
 		return [
 			{
@@ -934,6 +1071,39 @@ export function renderWatchConfigOverlayLive(
 								{ value: "ask", label: "Ask", detail: "Approve before pushing or commenting" },
 								{ value: "auto", label: "Auto", detail: "Auto-reply, resolve fixed, push simple fixes" },
 							],
+						},
+					},
+					{
+						id: "mergePolicy",
+						label: "Merge when ready",
+						hint: state.config.mergePolicy === "auto"
+							? `Auto-merges (${effectiveMergeMethod}) and stops watching once approved with green CI & 0 open threads.`
+							: state.config.mergePolicy === "ask"
+								? "Prompts with a Merge button & alert once approved with green CI & 0 open threads."
+								: "Keep watching without prompting or merging after approval.",
+						changed: state.config.mergePolicy !== DEFAULT_WATCH_CONFIG.mergePolicy,
+						defaultLabel: "Off",
+						control: {
+							k: "choice",
+							value: state.config.mergePolicy,
+							options: [
+								{ value: "off", label: "Off", detail: "Keep watching without merging" },
+								{ value: "ask", label: "Ask", detail: "Prompt & notify when approved with green CI" },
+								{ value: "auto", label: "Auto", detail: "Merge & stop automatically when approved with green CI" },
+							],
+						},
+					},
+					{
+						id: "mergeMethod",
+						label: "Merge method",
+						hint: mergeMethodDisabled ? undefined : "Strategy used by Merge when ready and /watch merge.",
+						disabled: mergeMethodDisabled,
+						changed: state.config.mergeMethod !== DEFAULT_WATCH_CONFIG.mergeMethod,
+						defaultLabel: "Squash",
+						control: {
+							k: "choice",
+							value: effectiveMergeMethod,
+							options: allowedMethods,
 						},
 					},
 					{
@@ -1088,6 +1258,20 @@ export function renderWatchConfigOverlayLive(
 					callbacks.onUpdateConfig({ mode: value });
 				}
 				break;
+			case "mergePolicy":
+				if (value === null) {
+					callbacks.onUpdateConfig({ mergePolicy: DEFAULT_WATCH_CONFIG.mergePolicy });
+				} else if (value === "off" || value === "ask" || value === "auto") {
+					callbacks.onUpdateConfig({ mergePolicy: value });
+				}
+				break;
+			case "mergeMethod":
+				if (value === null) {
+					callbacks.onUpdateConfig({ mergeMethod: DEFAULT_WATCH_CONFIG.mergeMethod });
+				} else if (value === "squash" || value === "merge" || value === "rebase") {
+					callbacks.onUpdateConfig({ mergeMethod: value });
+				}
+				break;
 			case "maxAutoPushes":
 				if (value === null) {
 					callbacks.onUpdateConfig({ maxAutoPushes: DEFAULT_WATCH_CONFIG.maxAutoPushes });
@@ -1167,6 +1351,8 @@ export function renderWatchConfigOverlayLive(
 			editing = undefined;
 			callbacks.onUpdateConfig({
 				mode: DEFAULT_WATCH_CONFIG.mode,
+				mergePolicy: DEFAULT_WATCH_CONFIG.mergePolicy,
+				mergeMethod: DEFAULT_WATCH_CONFIG.mergeMethod,
 				quietMs: DEFAULT_WATCH_CONFIG.quietMs,
 				pollMs: DEFAULT_WATCH_CONFIG.pollMs,
 				maxWaitMs: DEFAULT_WATCH_CONFIG.maxWaitMs,
@@ -1225,6 +1411,21 @@ export function renderWatchConfigOverlayLive(
 			case "mode":
 				applyChange("mode", delta > 0 ? "auto" : "ask");
 				return true;
+			case "mergePolicy": {
+				const policies = ["off", "ask", "auto"] as const;
+				const idx = Math.max(0, policies.indexOf(state.config.mergePolicy));
+				const next = policies[Math.max(0, Math.min(policies.length - 1, idx + delta))];
+				if (next) applyChange("mergePolicy", next);
+				return true;
+			}
+			case "mergeMethod": {
+				const opts = (row.control.options ?? []).map(o => o.value);
+				if (opts.length === 0) return false;
+				const idx = Math.max(0, opts.indexOf(String(row.control.value ?? "")));
+				const next = opts[Math.max(0, Math.min(opts.length - 1, idx + delta))];
+				if (next) applyChange("mergeMethod", next);
+				return true;
+			}
 			case "maxAutoPushes":
 				applyChange("maxAutoPushes", stepPresetValue(MAX_PUSHES_PRESETS, state.config.maxAutoPushes, delta));
 				return true;
@@ -1529,7 +1730,8 @@ export function renderWatchHelpOverlay(
 									{ k: "/watch now", v: "Poll immediately or flush the quiet window now" },
 									{ k: "/watch pause | resume", v: "Pause or resume polling" },
 									{ k: "/watch approve [all|push|replies]", v: "Execute staged gated actions for the latest wave" },
-									{ k: "/watch skip", v: "Discard staged actions and keep watching" },
+									{ k: "/watch merge [method|off|ask|auto]", v: "Merge the watched PR now or change merge-on-ready policy" },
+									{ k: "/watch skip", v: "Discard staged actions or dismiss merge prompt" },
 									{ k: "/watch mode <ask|auto>", v: "Switch gate on active watch (or combine with PR/options to start)" },
 									{ k: "/watch config", v: "Configure the active watch live (or click the watch card)" },
 									{ k: "/watch details", v: "Open the full dashboard overlay (Ctrl+Alt+W)" },
@@ -1545,6 +1747,9 @@ export function renderWatchHelpOverlay(
 									{ k: "--ask | mode ask", v: "Ask for /watch approve before pushing or commenting (default)" },
 									{ k: "--auto | mode auto", v: "Auto-post replies, resolve fixed threads, and push verified simple fixes" },
 									{ k: "--mode=<ask|auto>", v: "Same as --ask / --auto" },
+									{ k: "--merge[=<off|ask|auto>]", v: "Prompt to merge (or auto-merge) once approved with green CI & 0 open threads" },
+									{ k: "--auto-merge", v: "Shortcut for --merge=auto" },
+									{ k: "--merge-method=<squash|merge|rebase>", v: "Merge strategy when merging (default: squash)" },
 									{ k: "--quiet=<dur>", v: "Quiet window before waking agent (default: 60s, e.g. 45s, 2m)" },
 									{ k: "--poll=<dur>", v: "Idle polling interval (default: 30s)" },
 									{ k: "--max-wait=<dur>", v: "Maximum coalescing wait cap (default: 5m)" },

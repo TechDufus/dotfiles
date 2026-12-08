@@ -1,11 +1,24 @@
 export type WatchMode = "ask" | "auto";
 
+export type WatchMergePolicy = "off" | "ask" | "auto";
+
+export type MergeMethod = "squash" | "merge" | "rebase";
+
+export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED";
+
+export type ChecksState = "SUCCESS" | "PENDING" | "EXPECTED" | "FAILURE" | "ERROR";
+
+export type MergeableState = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+
+export type MergeStateStatus = "CLEAN" | "HAS_HOOKS" | "UNSTABLE" | "BLOCKED" | "BEHIND" | "DIRTY" | "UNKNOWN";
+
 export type WatchPhase =
 	| "polling"
 	| "coalescing"
 	| "queued"
 	| "evaluating"
 	| "awaiting_approval"
+	| "ready_to_merge"
 	| "paused"
 	| "stopped"
 	| "error";
@@ -77,6 +90,11 @@ export interface PrSnapshot {
 	headRefOid: string;
 	baseRefName: string;
 	viewerLogin: string;
+	reviewDecision?: ReviewDecision | null;
+	mergeable?: MergeableState;
+	mergeStateStatus?: MergeStateStatus;
+	checksState?: ChecksState | null;
+	allowedMergeMethods?: MergeMethod[];
 	reviews: PrReview[];
 	conversationComments: PrComment[];
 	threads: ReviewThread[];
@@ -173,6 +191,8 @@ export interface WatchEvent {
 
 export interface WatchConfig {
 	mode: WatchMode;
+	mergePolicy: WatchMergePolicy;
+	mergeMethod: MergeMethod;
 	quietMs: number;
 	maxWaitMs: number;
 	pollMs: number;
@@ -183,7 +203,7 @@ export interface WatchConfig {
 }
 
 export interface WatchBusyState {
-	action: "approve" | "now" | "resume";
+	action: "approve" | "merge" | "now" | "resume";
 	label: string;
 	completed?: number;
 	total?: number;
@@ -195,7 +215,15 @@ export interface WatchState {
 	branch: string;
 	baseBranch: string;
 	prState: PrLifecycleState;
+	isDraft?: boolean;
 	isPrivate?: boolean;
+	reviewDecision?: ReviewDecision | null;
+	approvedByReview?: boolean;
+	mergeable?: MergeableState;
+	mergeStateStatus?: MergeStateStatus;
+	checksState?: ChecksState | null;
+	allowedMergeMethods?: MergeMethod[];
+	mergeError?: string;
 	knownHeadOid: string;
 	viewerLogin: string;
 	config: WatchConfig;
@@ -242,6 +270,13 @@ export interface GitHubClient {
 	replyToThread(target: PrTarget, threadId: string, body: string, cwd: string, signal?: AbortSignal): Promise<void>;
 	replyToConversation(target: PrTarget, body: string, cwd: string, signal?: AbortSignal): Promise<void>;
 	resolveThread(target: PrTarget, threadId: string, cwd: string, signal?: AbortSignal): Promise<void>;
+	mergePullRequest?(
+		target: PrTarget,
+		expectedHeadOid: string,
+		method: MergeMethod,
+		cwd: string,
+		signal?: AbortSignal,
+	): Promise<{ sha?: string }>;
 	inspectCheckout(cwd: string, signal?: AbortSignal): Promise<LocalCheckout>;
 	pushBranch(
 		cwd: string,

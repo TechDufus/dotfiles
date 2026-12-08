@@ -17,9 +17,11 @@ const {
   buildTriagePrompt,
   describeWatchAttention,
   evaluateActionPolicy,
+  evaluateMergeReadiness,
   extractNewActivity,
   isTrustedAuthor,
   parseWatchArgs,
+  resolveMergeMethod,
 } = engineMod;
 
 // --- 1. Argument parsing ---
@@ -99,6 +101,76 @@ const bareAuto = parseWatchArgs("auto");
 assert.equal(bareAuto.kind, "start");
 assert.equal(bareAuto.selector, undefined);
 assert.equal(bareAuto.config.mode, "auto");
+
+// Merge CLI flags & /watch merge subcommands.
+assert.deepEqual(parseWatchArgs("merge"), { kind: "merge" });
+assert.deepEqual(parseWatchArgs("merge rebase"), { kind: "merge", method: "rebase" });
+assert.deepEqual(parseWatchArgs("merge auto"), { kind: "merge_policy", policy: "auto" });
+assert.deepEqual(parseWatchArgs("merge ask"), { kind: "merge_policy", policy: "ask" });
+assert.deepEqual(parseWatchArgs("merge off"), { kind: "merge_policy", policy: "off" });
+assert.throws(() => parseWatchArgs("merge bogus"), /Usage/);
+assert.equal(parseWatchArgs("#469 --merge").config.mergePolicy, "ask");
+assert.equal(parseWatchArgs("--merge #469").config.mergePolicy, "ask");
+assert.equal(parseWatchArgs("--merge #469").selector, "#469");
+assert.equal(parseWatchArgs("--merge ask #469").config.mergePolicy, "ask");
+assert.equal(parseWatchArgs("--merge auto #469").config.mergePolicy, "auto");
+assert.equal(parseWatchArgs("#469 --auto-merge --merge-method=rebase").config.mergePolicy, "auto");
+assert.equal(parseWatchArgs("#469 --auto-merge --merge-method=rebase").config.mergeMethod, "rebase");
+assert.equal(parseWatchArgs("#469 --merge=auto --merge-method merge").config.mergeMethod, "merge");
+assert.equal(parseWatchArgs("#469 --merge=off --rebase").config.mergePolicy, "off");
+assert.equal(parseWatchArgs("#469 --merge=off --rebase").config.mergeMethod, "rebase");
+assert.equal(parseWatchArgs("#469 --auto-merge --no-merge").config.mergePolicy, "off");
+assert.throws(() => parseWatchArgs("--merge=bogus"), /Usage/);
+assert.throws(() => parseWatchArgs("--merge-method=fast"), /Usage/);
+
+// resolveMergeMethod & evaluateMergeReadiness edge cases.
+assert.equal(resolveMergeMethod("squash", undefined), "squash");
+assert.equal(resolveMergeMethod("squash", ["merge", "rebase"]), "merge");
+assert.equal(resolveMergeMethod("rebase", ["squash", "rebase"]), "rebase");
+{
+  const readyBase = {
+    target: { host: "github.com", owner: "team", repo: "app", name: "team/app", number: 469, url: "https://github.com/team/app/pull/469" },
+    title: "PR",
+    branch: "feat/x",
+    baseBranch: "main",
+    prState: "OPEN",
+    isDraft: false,
+    reviewDecision: "APPROVED",
+    approvedByReview: true,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    checksState: "SUCCESS",
+    allowedMergeMethods: ["squash", "merge"],
+    knownHeadOid: "1ca60d9f71000000000000000000000000000000",
+    viewerLogin: "dev",
+    config: { ...DEFAULT_WATCH_CONFIG, mergePolicy: "ask", mergeMethod: "squash" },
+    phase: "polling",
+    startedAt: 0,
+    pendingItems: [],
+    handledIds: [],
+    waves: [],
+    unresolvedCount: 0,
+    autoPushCount: 0,
+    totalPushes: 0,
+    waveSeq: 0,
+    collapsed: false,
+    events: [],
+  };
+  assert.equal(evaluateMergeReadiness(readyBase).ready, true);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, mergeStateStatus: "HAS_HOOKS" }).ready, true);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, reviewDecision: null, approvedByReview: true }).ready, true, "unprotected repo with approving review counts as approved");
+  assert.equal(evaluateMergeReadiness({ ...readyBase, reviewDecision: null, approvedByReview: false }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, isDraft: true }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, unresolvedCount: 1 }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, reviewDecision: "CHANGES_REQUESTED" }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, checksState: "PENDING" }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, checksState: "FAILURE" }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, checksState: null }).ready, false, "null rollup waits for green CI");
+  assert.equal(evaluateMergeReadiness({ ...readyBase, mergeable: "CONFLICTING" }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, mergeable: "UNKNOWN" }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, mergeStateStatus: "BLOCKED" }).ready, false);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, allowedMergeMethods: [] }).ready, false);
+}
 
 // --- 2. Fake clock & deterministic controller tests ---
 function createFakeTimers() {
@@ -682,13 +754,141 @@ assert.equal(describeWatchAttention(controller.getState()), undefined);
   assert.equal(controller.getState().phase, "polling");
 }
 
-// PR merged -> watch stops cleanly and clears timers!
-currentSnapshot = makeSnapshot({ state: "MERGED", headRefOid: checkoutHead });
-await controller.pollNow();
-assert.equal(controller.getState().phase, "stopped");
-assert.equal(describeWatchAttention(controller.getState()), undefined);
-assert.equal(clock.pendingCount(), 0);
-assert.ok(notifications.some(n => /merged/i.test(n.msg)));
+// PR merged externally -> watch auto-stops, clears state, unmounts card via onStateChange(undefined), and clears timers!
+{
+  const emittedStates = [];
+  const savedCb = controller.host.onStateChange;
+  controller.host.onStateChange = st => {
+    emittedStates.push(st);
+    savedCb(st);
+  };
+  currentSnapshot = makeSnapshot({ state: "MERGED", headRefOid: checkoutHead });
+  await controller.pollNow();
+  assert.equal(controller.getState(), undefined, "auto-stop on external merge clears active state");
+  assert.equal(emittedStates.at(-1), undefined, "auto-stop emits undefined so dock widget unmounts");
+  assert.equal(clock.pendingCount(), 0);
+  assert.ok(notifications.some(n => /merged/i.test(n.msg)));
+  controller.host.onStateChange = savedCb;
+}
+
+// --- 3. Merge-on-approval + green CI (ask, auto, live config toggle, failure latch, & auto-stop) ---
+{
+  const mClock = createFakeTimers();
+  const mNotices = [];
+  const mStates = [];
+  const mMerges = [];
+  let mergeShouldFail = false;
+  let mSnap = makeSnapshot({
+    headRefOid: "1ca60d9f71000000000000000000000000000000",
+    reviewDecision: "REVIEW_REQUIRED",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "BLOCKED",
+    checksState: "PENDING",
+    allowedMergeMethods: ["squash", "rebase"],
+    threads: [],
+  });
+  const mGithub = {
+    async resolveTarget() { return target; },
+    async fetchSnapshot() { return mSnap; },
+    async replyToThread() {},
+    async replyToConversation() {},
+    async resolveThread() {},
+    async mergePullRequest(t, oid, method) {
+      mMerges.push({ number: t.number, oid, method });
+      if (mergeShouldFail) throw new Error("Required status check missing");
+      return { sha: "362e2cee1d000000000000000000000000000000" };
+    },
+    async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/fix", head: mSnap.headRefOid, dirty: false }; },
+    async pushBranch(_c, _b, h) { return h; },
+  };
+  const mc = new WatchController({
+    cwd: "/tmp/repo",
+    github: mGithub,
+    timers: mClock.timers,
+    now: mClock.now,
+    isIdle: () => true,
+    wakeAgent() {},
+    onStateChange: st => mStates.push(st ? { phase: st.phase, busy: st.busy?.action, mergeError: st.mergeError } : undefined),
+    onWaveComplete() {},
+    onNotify: (msg, level) => mNotices.push({ msg, level }),
+  });
+
+  // Start with mergePolicy="ask": while pending review/CI, stays in polling.
+  await mc.start(undefined, { ...DEFAULT_WATCH_CONFIG, mergePolicy: "ask", mergeMethod: "squash" });
+  assert.equal(mc.getState().phase, "polling");
+  assert.equal(describeWatchAttention(mc.getState()), undefined);
+
+  // Approved + green CI + clean mergeable -> transitions to ready_to_merge + emits permission attention alert!
+  mSnap = makeSnapshot({
+    headRefOid: "1ca60d9f71000000000000000000000000000000",
+    reviewDecision: "APPROVED",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    checksState: "SUCCESS",
+    allowedMergeMethods: ["squash", "rebase"],
+    threads: [],
+  });
+  await mc.pollNow();
+  assert.equal(mc.getState().phase, "ready_to_merge");
+  assert.deepEqual(describeWatchAttention(mc.getState()), {
+    key: "merge:team/app#42:1ca60d9",
+    kind: "permission",
+    msg: "PR team/app#42: approved & CI green — merge (squash)",
+  });
+
+  // Skip dismisses merge prompt for the current head SHA without stopping the watch.
+  mc.skipPending();
+  assert.equal(mc.getState().phase, "polling");
+  assert.equal(describeWatchAttention(mc.getState()), undefined);
+  await mc.pollNow();
+  assert.equal(mc.getState().phase, "polling", "does not re-prompt for same dismissed head SHA");
+
+  // New commit SHA re-arms merge readiness once green + approved again.
+  mSnap = makeSnapshot({
+    headRefOid: "2db71eaf82000000000000000000000000000000",
+    reviewDecision: "APPROVED",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    checksState: "SUCCESS",
+    allowedMergeMethods: ["squash", "rebase"],
+    threads: [],
+  });
+  await mc.pollNow();
+  assert.equal(mc.getState().phase, "ready_to_merge", "new head SHA re-arms ready_to_merge");
+
+  // Explicit mergeNow merges with expected head OID and auto-stops & unmounts card!
+  const manualRes = await mc.mergeNow(false);
+  assert.equal(manualRes.ok, true);
+  assert.deepEqual(mMerges[0], { number: 42, oid: "2db71eaf82000000000000000000000000000000", method: "squash" });
+  assert.equal(mc.getState(), undefined, "successful merge auto-stops watch");
+  assert.equal(mStates.at(-1), undefined, "successful merge emits undefined to unmount card");
+  assert.equal(mClock.pendingCount(), 0);
+
+  // Live config switch to mergePolicy="auto" on an already-approved green PR immediately auto-merges & stops!
+  mMerges.length = 0;
+  await mc.start(undefined, { ...DEFAULT_WATCH_CONFIG, mergePolicy: "off", mergeMethod: "merge" });
+  assert.equal(mc.getState().phase, "polling");
+  mc.updateConfig({ mergePolicy: "auto" });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(mMerges.length, 1, "flipping mergePolicy to auto on already-ready PR merges immediately");
+  assert.equal(mMerges[0].method, "squash", "falls back from disallowed 'merge' to repo's allowed 'squash'");
+  assert.equal(mc.getState(), undefined, "auto-merge auto-stops watch cleanly");
+
+  // Auto-merge failure records error, alerts user, and does NOT retry-spam on subsequent polls for the same SHA!
+  mMerges.length = 0;
+  mergeShouldFail = true;
+  await mc.start(undefined, { ...DEFAULT_WATCH_CONFIG, mergePolicy: "auto", mergeMethod: "rebase" });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(mMerges.length, 1);
+  assert.equal(mc.getState().phase, "ready_to_merge");
+  assert.match(mc.getState().mergeError, /Required status check missing/);
+  assert.equal(describeWatchAttention(mc.getState())?.kind, "question");
+  await mc.pollNow();
+  assert.equal(mMerges.length, 1, "does not retry failed auto-merge on the same head SHA");
+  mc.stop();
+}
 
 console.log("pr-watch engine tests passed");
 TS

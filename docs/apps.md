@@ -61,7 +61,7 @@ Council pins the comparison before dispatch. Working reviews include tracked sta
 
 PR reviews fetch the PR head and its merge base into a temporary repository. You can stay on a branch with staged, unstaged, or untracked work; council does not switch it or write its index. The review includes the PR title, description, conversation, submitted reviews, and inline comments. Source access can page long discussions. A base branch advancing does not invalidate a review; if the PR head changes during capture, council reports both revisions and stops rather than reviewing a different change. `gh` is required for PRs; only source access needs `ovnfs` and Bun.
 
-The collapsed council review shows one line per reviewer in roster order. A themed status icon distinguishes reasoning, writing, and finished reviews; the status label stays visible beside the name, followed by the model once known. Expand it (`Ctrl+O` in the terminal) for activity, usage, and reports.
+The compact council card shows one line per reviewer in roster order: status icon, phase, and model once known. With Tern’s **Fold work** on, only the last step in a running batch shows its preview. The skill asks OMP to place council last; if another tool appears after it, click the council line to see the roster. Expand the card (`Ctrl+O` in the terminal) for activity, usage, and reports.
 
 ## Rex
 

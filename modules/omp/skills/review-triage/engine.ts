@@ -1,7 +1,6 @@
 import type {
 	ActivityItem,
 	GitHubClient,
-	PendingActionPlan,
 	ProposedVerdict,
 	PrSnapshot,
 	PrTarget,
@@ -26,7 +25,11 @@ export const DEFAULT_WATCH_CONFIG: WatchConfig = {
 };
 
 const MAX_EVENTS = 30;
-const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const TRUSTED_ASSOCIATIONS: Record<string, true> = {
+	OWNER: true,
+	MEMBER: true,
+	COLLABORATOR: true,
+};
 
 export const WATCH_HELP_TEXT = `Usage:
   /watch [pr://N | pr://owner/repo/N | <PR URL> | #N] [options]
@@ -189,7 +192,7 @@ export function parseWatchArgs(raw: string): ParsedWatchCommand {
 }
 
 export function isTrustedAuthor(author: string, association: string, allowAuthors: string[]): boolean {
-	if (TRUSTED_ASSOCIATIONS.has(association.toUpperCase())) return true;
+	if (Object.hasOwn(TRUSTED_ASSOCIATIONS, association.toUpperCase())) return true;
 	const lower = author.toLowerCase();
 	return allowAuthors.some(allowed => allowed.toLowerCase() === lower);
 }

@@ -1,6 +1,5 @@
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import type {
-	ActivityItem,
 	ThreadVerdict,
 	VerdictKind,
 	WatchPhase,
@@ -18,6 +17,10 @@ export interface JsxRuntime {
 export interface ReactiveSignal<T> {
 	(): T;
 	set(next: T): void;
+}
+
+export interface KeybindingsLike {
+	matches?: (ev: unknown, id: string) => boolean;
 }
 
 type SignalFactory = <T>(initial: T) => ReactiveSignal<T>;
@@ -53,13 +56,21 @@ export function preloadTui(): Promise<void> {
 	if (!tuiLoad) {
 		tuiLoad = import("@oh-my-pi/pi-tui").then(
 			mod => {
-				if (typeof mod.jsx === "function") {
-					const jsx = mod.jsx as JsxFactory;
-					const jsxs = (typeof mod.jsxs === "function" ? mod.jsxs : jsx) as JsxFactory;
+				const loaded: unknown = mod;
+				if (typeof loaded !== "object" || loaded === null) return;
+				const jsxCandidate = "jsx" in loaded ? loaded.jsx : undefined;
+				if (typeof jsxCandidate === "function") {
+					const jsxsCandidate = "jsxs" in loaded ? loaded.jsxs : undefined;
+					// Host-injected @oh-my-pi/pi-tui has no standalone type declarations in this repo.
+					const jsx = jsxCandidate as JsxFactory;
+					const jsxs = typeof jsxsCandidate === "function" ? (jsxsCandidate as JsxFactory) : jsx;
 					hostRuntime = { jsx, jsxs };
 				}
-				if (typeof (mod as { signal?: unknown }).signal === "function") {
-					hostSignal = (mod as unknown as { signal: SignalFactory }).signal;
+				const signalCandidate = "signal" in loaded ? loaded.signal : undefined;
+				if (typeof signalCandidate === "function") {
+					// Host-injected @oh-my-pi/pi-tui signal helper has no standalone type declarations.
+					const signalFactory = signalCandidate as SignalFactory;
+					hostSignal = signalFactory;
 				}
 			},
 			() => {},
@@ -153,11 +164,6 @@ function aggregateCounts(state: WatchState): { fixed: number; escalated: number;
 	}
 	const pending = (state.pendingPlan?.verdicts.length ?? 0) + (state.pendingPlan?.pushRequested ? 1 : 0);
 	return { fixed, escalated, declined, pending };
-}
-
-function distinctThreadCount(items: ActivityItem[]): number {
-	const keys = new Set(items.map(item => item.threadId ?? item.id));
-	return keys.size;
 }
 
 function btn(
@@ -266,7 +272,7 @@ export function renderWatchWidget(
 		const remaining = Math.max(0, state.quietDeadline - now);
 		const elapsed = Math.max(0, total - remaining);
 		const ratio = Math.min(1, Math.max(0, elapsed / total));
-		const threadCount = distinctThreadCount(state.pendingItems);
+		const threadCount = new Set(state.pendingItems.map(item => item.threadId ?? item.id)).size;
 		const label = `${state.pendingItems.length} new (${threadCount} ${threadCount === 1 ? "thread" : "threads"}) · ${Math.round(elapsed / 1000)}s / ${Math.round(total / 1000)}s quiet`;
 		bodyChildren.push(el(rt, "progress", { value: ratio, tone: "warning", label }));
 	}
@@ -503,7 +509,7 @@ export function renderWatchOverlay(
 	onAction: (action: WatchAction) => void,
 	onClose: () => void,
 	rt: JsxRuntime | undefined = hostRuntime,
-	keybindings?: { matches?: (ev: unknown, id: string) => boolean },
+	keybindings?: KeybindingsLike,
 ): unknown {
 	if (!rt) return undefined;
 	return renderWatchOverlayLive(() => state, () => now, onAction, onClose, rt, keybindings);
@@ -515,7 +521,7 @@ export function renderWatchOverlayLive(
 	onAction: (action: WatchAction) => void,
 	onClose: () => void,
 	rt: JsxRuntime | undefined = hostRuntime,
-	keybindings?: { matches?: (ev: unknown, id: string) => boolean },
+	keybindings?: KeybindingsLike,
 ): unknown {
 	if (!rt) return undefined;
 
@@ -656,9 +662,12 @@ export function renderWatchOverlayLive(
 }
 
 function isWatchRecordDetails(value: unknown): value is WatchRecordDetails {
-	return !!value && typeof value === "object" && !Array.isArray(value)
-		&& "wave" in value && typeof (value as WatchRecordDetails).wave === "object" && (value as WatchRecordDetails).wave !== null
-		&& Array.isArray((value as WatchRecordDetails).wave.verdicts);
+	if (typeof value !== "object" || value === null || Array.isArray(value) || !("wave" in value)) {
+		return false;
+	}
+	const wave = value.wave;
+	return typeof wave === "object" && wave !== null && !Array.isArray(wave)
+		&& "verdicts" in wave && Array.isArray(wave.verdicts);
 }
 
 export function renderWatchRecordCall(args: { summary?: string; verdicts?: unknown[] } | undefined, rt: JsxRuntime | undefined = hostRuntime): unknown {

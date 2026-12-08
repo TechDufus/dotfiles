@@ -16,6 +16,7 @@ import {
 	renderWatchRecordResult,
 	renderWatchWidget,
 	renderWaveCard,
+	type KeybindingsLike,
 	type WatchAction,
 	type WatchRecordDetails,
 } from "../../skills/review-triage/render";
@@ -84,8 +85,10 @@ function makeTimerApi(ctx: ExtensionContextLike): TimerApi {
 			return h;
 		},
 		clearTimer: handle => {
-			clearTimeout(handle as ReturnType<typeof setTimeout>);
-			clearInterval(handle as ReturnType<typeof setInterval>);
+			// Fallback branch only hands out handles from Node/Bun setTimeout/setInterval.
+			const timer = handle as NodeJS.Timeout | number;
+			clearTimeout(timer);
+			clearInterval(timer);
 		},
 	};
 }
@@ -174,6 +177,13 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						rev?.set(count);
 						tui.requestRender?.();
 					};
+					let keybindings: KeybindingsLike | undefined;
+					if (typeof kb === "object" && kb !== null && "matches" in kb) {
+						const matchesFn = kb.matches;
+						if (typeof matchesFn === "function") {
+							keybindings = { matches: (ev, id) => Boolean(matchesFn.call(kb, ev, id)) };
+						}
+					}
 					return renderWatchOverlayLive(
 						() => {
 							rev?.();
@@ -186,7 +196,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						action => void handleUiAction(action),
 						() => done(undefined),
 						undefined,
-						kb as { matches?: (ev: unknown, id: string) => boolean } | undefined,
+						keybindings,
 					);
 				},
 				{ overlay: true },
@@ -238,32 +248,6 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			notify(err instanceof Error ? err.message : String(err), "error");
 		}
 	};
-
-	const createController = (ctx: ExtensionContextLike): WatchController => new WatchController({
-		cwd: ctx.cwd,
-		github,
-		timers: makeTimerApi(ctx),
-		now: nowFn,
-		isIdle: () => (ctx.isIdle ? ctx.isIdle() : true),
-		wakeAgent: (prompt, meta) => {
-			pi.sendMessage(
-				{
-					customType: BATCH_MESSAGE_TYPE,
-					content: prompt,
-					display: false,
-					details: meta,
-					attribution: "user",
-				},
-				{ triggerTurn: true, deliverAs: "nextTurn" },
-			);
-		},
-		onStateChange: state => syncUi(state),
-		onWaveComplete: () => {
-			// The pr_watch_record tool call renders the initial wave card in the transcript.
-		},
-		onPersist: state => persistSnapshot(pi, state),
-		onNotify: (msg, level) => activeCtx?.ui?.notify?.(msg, level),
-	});
 
 	// Let the native review-triage skill own autocomplete; normalize literal /review-triage submissions.
 	pi.on("input", event => {
@@ -399,7 +383,31 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						return;
 					case "start": {
 						controller?.stop("Replaced by new /watch command.");
-						controller = createController(ctx);
+						controller = new WatchController({
+							cwd: ctx.cwd,
+							github,
+							timers: makeTimerApi(ctx),
+							now: nowFn,
+							isIdle: () => (ctx.isIdle ? ctx.isIdle() : true),
+							wakeAgent: (prompt, meta) => {
+								pi.sendMessage(
+									{
+										customType: BATCH_MESSAGE_TYPE,
+										content: prompt,
+										display: false,
+										details: meta,
+										attribution: "user",
+									},
+									{ triggerTurn: true, deliverAs: "nextTurn" },
+								);
+							},
+							onStateChange: syncUi,
+							onWaveComplete: () => {
+								// The pr_watch_record tool call renders the initial wave card in the transcript.
+							},
+							onPersist: state => persistSnapshot(pi, state),
+							onNotify: (msg, level) => activeCtx?.ui?.notify?.(msg, level),
+						});
 						const state = await controller.start(parsed.selector, parsed.config);
 						ctx.ui?.notify?.(
 							`Watching ${state.target.name}#${state.target.number} (${state.config.mode} gate, ${Math.round(state.config.quietMs / 1000)}s quiet).`,

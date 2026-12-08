@@ -179,6 +179,10 @@ function isValidRepoName(name: string): boolean {
 	return GITHUB_REPO_RE.test(name) && !/\/\.{1,2}$/.test(name);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function parseRemoteIdentity(urlValue: string): { host: string; name: string } | undefined {
 	const scp = /^git@([^:]+):(.+)$/i.exec(urlValue.trim());
 	let host = "";
@@ -274,13 +278,13 @@ export async function parsePrSelector(raw: string | undefined, cwd: string, sign
 			const detail = res.stderr.trim() || res.stdout.trim() || "no open pull request found for current branch";
 			throw new Error(`Cannot auto-detect a PR for the current branch (${detail}). Pass pr://N or a GitHub PR URL.`);
 		}
-		let parsed: { number?: unknown; url?: unknown };
+		let parsed: unknown;
 		try {
 			parsed = JSON.parse(res.stdout);
 		} catch {
 			throw new Error("gh pr view returned malformed JSON.");
 		}
-		if (typeof parsed.url !== "string" || !parsed.url) {
+		if (!isRecord(parsed) || typeof parsed.url !== "string" || !parsed.url) {
 			throw new Error("gh pr view did not return a pull request URL.");
 		}
 		return parsePrSelector(parsed.url, cwd, signal);
@@ -441,39 +445,48 @@ async function ghGraphql(
 	if (res.code !== 0) {
 		throw new Error(`gh api graphql failed: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`}`);
 	}
-	let parsed: { data?: Record<string, unknown>; errors?: Array<{ message?: string }> };
+	let parsed: unknown;
 	try {
 		parsed = JSON.parse(res.stdout);
 	} catch {
 		throw new Error("GitHub GraphQL returned malformed JSON.");
 	}
+	if (!isRecord(parsed)) {
+		throw new Error("GitHub GraphQL response was not an object.");
+	}
 	if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
-		const msg = parsed.errors.map(e => e.message ?? "GraphQL error").join("; ");
+		const msg = parsed.errors
+			.map(e => (isRecord(e) && typeof e.message === "string" ? e.message : "GraphQL error"))
+			.join("; ");
 		throw new Error(`GitHub GraphQL error: ${msg}`);
 	}
-	if (!parsed.data || typeof parsed.data !== "object") {
+	if (!isRecord(parsed.data)) {
 		throw new Error("GitHub GraphQL response missing data.");
 	}
 	return parsed.data;
 }
 
-function normalizeComment(raw: any): PrComment | undefined {
-	if (!raw || typeof raw !== "object" || typeof raw.id !== "string") return undefined;
+function normalizeComment(raw: unknown): PrComment | undefined {
+	if (!isRecord(raw) || typeof raw.id !== "string") return undefined;
+	const author = isRecord(raw.author) && typeof raw.author.login === "string" && raw.author.login
+		? raw.author.login
+		: "ghost";
+	const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : "";
 	return {
 		id: raw.id,
 		databaseId: typeof raw.databaseId === "number" ? raw.databaseId : undefined,
-		author: typeof raw.author?.login === "string" && raw.author.login ? raw.author.login : "ghost",
+		author,
 		authorAssociation: typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
 		body: typeof raw.body === "string" ? raw.body : "",
-		createdAt: typeof raw.createdAt === "string" ? raw.createdAt : "",
-		updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : (typeof raw.createdAt === "string" ? raw.createdAt : ""),
+		createdAt,
+		updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : createdAt,
 		url: typeof raw.url === "string" ? raw.url : undefined,
 	};
 }
 
-function normalizeThread(raw: any): ReviewThread | undefined {
-	if (!raw || typeof raw !== "object" || typeof raw.id !== "string") return undefined;
-	const nodes = Array.isArray(raw.comments?.nodes) ? raw.comments.nodes : [];
+function normalizeThread(raw: unknown): ReviewThread | undefined {
+	if (!isRecord(raw) || typeof raw.id !== "string") return undefined;
+	const nodes = isRecord(raw.comments) && Array.isArray(raw.comments.nodes) ? raw.comments.nodes : [];
 	const comments: PrComment[] = [];
 	for (const node of nodes) {
 		const c = normalizeComment(node);
@@ -491,23 +504,27 @@ function normalizeThread(raw: any): ReviewThread | undefined {
 	};
 }
 
-function normalizeReview(raw: any): PrReview | undefined {
-	if (!raw || typeof raw !== "object" || typeof raw.id !== "string") return undefined;
+function normalizeReview(raw: unknown): PrReview | undefined {
+	if (!isRecord(raw) || typeof raw.id !== "string") return undefined;
+	const author = isRecord(raw.author) && typeof raw.author.login === "string" && raw.author.login
+		? raw.author.login
+		: "ghost";
+	const commitOid = isRecord(raw.commit) && typeof raw.commit.oid === "string" ? raw.commit.oid : null;
 	return {
 		id: raw.id,
-		author: typeof raw.author?.login === "string" && raw.author.login ? raw.author.login : "ghost",
+		author,
 		authorAssociation: typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
 		state: typeof raw.state === "string" ? raw.state : "COMMENTED",
 		body: typeof raw.body === "string" ? raw.body : "",
 		submittedAt: typeof raw.submittedAt === "string" ? raw.submittedAt : "",
-		commitOid: typeof raw.commit?.oid === "string" ? raw.commit.oid : null,
+		commitOid,
 	};
 }
 
 export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: AbortSignal): Promise<PrSnapshot> {
 	let cursor: string | undefined;
 	let viewerLogin = "";
-	let prMeta: any;
+	let prMeta: Record<string, unknown> | undefined;
 	const threads: ReviewThread[] = [];
 	const reviews: PrReview[] = [];
 	const conversationComments: PrComment[] = [];
@@ -520,32 +537,41 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 			cwd,
 			signal,
 		);
-		const pr = (data.repository as any)?.pullRequest;
-		if (!pr || typeof pr !== "object") {
+		const repoData = isRecord(data.repository) ? data.repository : undefined;
+		const pr = repoData && isRecord(repoData.pullRequest) ? repoData.pullRequest : undefined;
+		if (!pr) {
 			throw new Error(`Pull request ${target.name}#${target.number} was not found.`);
 		}
 		if (page === 0) {
-			viewerLogin = typeof (data.viewer as any)?.login === "string" ? (data.viewer as any).login : "";
+			viewerLogin = isRecord(data.viewer) && typeof data.viewer.login === "string" ? data.viewer.login : "";
 			prMeta = pr;
-			for (const node of Array.isArray(pr.reviews?.nodes) ? pr.reviews.nodes : []) {
+			const reviewNodes = isRecord(pr.reviews) && Array.isArray(pr.reviews.nodes) ? pr.reviews.nodes : [];
+			for (const node of reviewNodes) {
 				const r = normalizeReview(node);
 				if (r) reviews.push(r);
 			}
-			for (const node of Array.isArray(pr.comments?.nodes) ? pr.comments.nodes : []) {
+			const commentNodes = isRecord(pr.comments) && Array.isArray(pr.comments.nodes) ? pr.comments.nodes : [];
+			for (const node of commentNodes) {
 				const c = normalizeComment(node);
 				if (c) conversationComments.push(c);
 			}
 		}
-		for (const node of Array.isArray(pr.reviewThreads?.nodes) ? pr.reviewThreads.nodes : []) {
+		const reviewThreads = isRecord(pr.reviewThreads) ? pr.reviewThreads : undefined;
+		const threadNodes = reviewThreads && Array.isArray(reviewThreads.nodes) ? reviewThreads.nodes : [];
+		for (const node of threadNodes) {
 			const t = normalizeThread(node);
 			if (t) threads.push(t);
 		}
-		const pageInfo = pr.reviewThreads?.pageInfo;
-		if (pageInfo?.hasNextPage && typeof pageInfo.endCursor === "string" && pageInfo.endCursor) {
+		const pageInfo = reviewThreads && isRecord(reviewThreads.pageInfo) ? reviewThreads.pageInfo : undefined;
+		if (pageInfo?.hasNextPage === true && typeof pageInfo.endCursor === "string" && pageInfo.endCursor) {
 			cursor = pageInfo.endCursor;
 		} else {
 			break;
 		}
+	}
+
+	if (!prMeta) {
+		throw new Error(`Pull request ${target.name}#${target.number} was not found.`);
 	}
 
 	const rawState = typeof prMeta.state === "string" ? prMeta.state.toUpperCase() : "OPEN";

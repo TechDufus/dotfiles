@@ -252,8 +252,14 @@ export function renderCouncilResult(
 		else active++;
 	}
 	const total = details.members.length;
-	const badge = (text: string, tone: string) => el(rt, "badge", { text, tone });
-	const headerChildren: unknown[] = [el(rt, "text", { spans: headerSpans })];
+	const badge = (text: string, tone: string) => el(rt, "badge", { text, tone, shrink: 0 });
+	const headerChildren: unknown[] = [el(rt, "text", {
+		spans: headerSpans,
+		grow: 1,
+		shrink: 1,
+		basis: 0,
+		truncate: "end",
+	})];
 	if (active > 0) {
 		headerChildren.push(badge(`${done}/${total} done`, "info"));
 		if (failed > 0) headerChildren.push(badge(`${failed} failed`, "error"));

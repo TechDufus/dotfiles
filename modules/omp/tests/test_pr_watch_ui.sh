@@ -24,8 +24,8 @@ const {
   formatWatchStatus,
   renderWatchConfigOverlay,
   renderWatchConfigOverlayLive,
-  renderWatchHelpOverlay,
-  renderWatchOverlay,
+  renderWatchDashboard,
+  renderWatchDashboardLive,
   renderWatchRecordCall,
   renderWatchRecordResult,
   renderWatchWidget,
@@ -205,20 +205,28 @@ assert.equal(busyCompactTree.props.tone, "info");
 assert.equal(findNodes(busyCompactTree, n => n.type === "spinner").length, 1);
 assert.ok(findNodes(busyCompactTree, n => n.type === "button" && n.props.text === "Applying…" && n.props.busy === true).length === 1);
 
-const busyOverlayTree = renderWatchOverlay({
+const busyOverlayTree = renderWatchDashboard({
   ...approvalState,
   busy: { action: "approve", label: "Pushing feat/watch-card…", completed: 0, total: 3 },
-}, 145_000, () => {}, () => {}, mockRt);
+}, 145_000, () => {}, () => {}, undefined, mockRt);
 assert.equal(busyOverlayTree.props.tone(), "info");
 const busyOverlayBody = busyOverlayTree.props.children.props.children();
 assert.ok(findNodes({ props: { children: busyOverlayBody } }, n => n.type === "progress" && n.props.value === null).length === 1);
 assert.ok(findNodes({ props: { children: busyOverlayBody } }, n => n.type === "button" && n.props.text === "Applying…" && n.props.busy === true).length === 1);
 assert.ok(findNodes({ props: { children: busyOverlayBody } }, n => n.type === "button" && n.props.text === "Skip" && n.props.disabled === true).length === 1);
 
-// 3. Compact mode renders bare single-row card with Expand + Approve buttons, and auto-pause surfaces pauseReason.
+// 3. Compact mode renders bare single-row card with Expand + Approve buttons (no redundant Config button),
+// full polling card keeps <= 5 buttons and omits zero-value wave counters, and auto-pause surfaces pauseReason.
 const compactTree = renderWatchWidget({ ...approvalState, collapsed: true }, 145_000, undefined, mockRt);
 assert.equal(compactTree.props.variant, "bare");
 assert.ok(findNodes(compactTree, n => n.type === "button" && n.props.text === "Expand").length === 1);
+assert.equal(findNodes(compactTree, n => n.type === "button" && n.props.text === "Config").length, 0, "compact strip relies on click-to-configure instead of a redundant Config button");
+
+const pollingTree = renderWatchWidget({ ...baseState, phase: "polling", pendingItems: [] }, 145_000, undefined, mockRt);
+const pollingButtons = findNodes(pollingTree, n => n.type === "button");
+assert.ok(pollingButtons.length <= 5, `polling toolbar stays <= 5 buttons so Stop never clips at 70 cols (got ${pollingButtons.length})`);
+const pollingKv = findNodes(pollingTree, n => n.type === "kv")[0];
+assert.equal(pollingKv.props.items.some(i => i.k === "fixed" || i.k === "escalated" || i.k === "declined"), false, "omits zero-value wave counters from inline kv");
 
 const autoPausedTree = renderWatchWidget(
   { ...baseState, phase: "paused", pendingItems: [], pauseReason: "Paused after 2 consecutive waves ended without calling pr_watch_record." },
@@ -271,18 +279,45 @@ assert.match(compact.compact.label, /Wave #2.*team\/app#142/);
 assert.equal(compact.compact.rows.length, 2);
 
 let closed = false;
-const overlayTree = renderWatchOverlay({ ...approvalState, waves: [wave] }, 145_000, a => actions.push(a), () => { closed = true; }, mockRt);
+const overlayTree = renderWatchDashboard({ ...approvalState, waves: [wave] }, 145_000, a => actions.push(a), () => { closed = true; }, undefined, mockRt);
 assert.equal(overlayTree.type, "card");
+const overviewChildren = overlayTree.props.children.props.children();
+const tabsNode = findNodes({ props: { children: overviewChildren } }, n => n.type === "tabs")[0];
+assert.ok(tabsNode, "active dashboard renders native <tabs> bar");
+assert.equal(tabsNode.props.active, "overview");
+assert.deepEqual(tabsNode.props.items.map(i => i.id), ["overview", "waves", "activity", "help"]);
+
+// Tab switching via keyboard (Tab / number jump) & pointer (tabs.onSelect); Waves tab uses flat sections (zero nested cards!).
+assert.equal(overlayTree.props.onKey({ id: "tab" }), true);
+const wavesChildren = overlayTree.props.children.props.children();
+assert.equal(findNodes({ props: { children: wavesChildren } }, n => n.type === "tabs")[0].props.active, "waves");
+assert.equal(findNodes({ props: { children: wavesChildren } }, n => n.type === "card").length, 0, "waves tab uses flat sections, never nested cards");
+assert.match(JSON.stringify(wavesChildren), /Wave #2/);
+
+assert.equal(overlayTree.props.onKey({ text: "3" }), true);
+const activityChildren = overlayTree.props.children.props.children();
+assert.equal(findNodes({ props: { children: activityChildren } }, n => n.type === "tabs")[0].props.active, "activity");
+assert.match(JSON.stringify(activityChildren), /1 new item detected/);
+
+tabsNode.props.onSelect("help");
+const helpTabChildren = overlayTree.props.children.props.children();
+assert.equal(findNodes({ props: { children: helpTabChildren } }, n => n.type === "tabs")[0].props.active, "help");
+assert.match(JSON.stringify(helpTabChildren), /--auto/);
+assert.match(JSON.stringify(helpTabChildren), /--quiet=/);
+
 assert.equal(overlayTree.props.onKey({ id: "escape" }), true);
 assert.equal(closed, true);
 
+// Help-only mode when no watch is active (no tabs strip; Enter/Esc/q/close all dismiss).
 let helpCloses = 0;
-const helpTree = renderWatchHelpOverlay(() => { helpCloses++; }, mockRt);
+const helpTree = renderWatchDashboard(undefined, 145_000, () => {}, () => { helpCloses++; }, { initialTab: "help" }, mockRt);
 assert.equal(helpTree.type, "card");
-assert.equal(helpTree.props.role, "omp.app.pr_watch_help");
-assert.equal(findNodes(helpTree, n => n.type === "section").length, 3);
-assert.match(JSON.stringify(helpTree), /--auto/);
-assert.match(JSON.stringify(helpTree), /--quiet=/);
+assert.equal(helpTree.props.role, "omp.app.pr_watch");
+const helpBody = helpTree.props.children.props.children();
+assert.equal(findNodes({ props: { children: helpBody } }, n => n.type === "tabs").length, 0, "no tabs bar when no watch is active");
+assert.equal(findNodes({ props: { children: helpBody } }, n => n.type === "section").length, 3);
+assert.match(JSON.stringify(helpBody), /--auto/);
+assert.match(JSON.stringify(helpBody), /--quiet=/);
 assert.equal(helpTree.props.onKey({ id: "escape" }), true);
 assert.equal(helpTree.props.onKey({ raw: "q" }), true);
 assert.equal(helpTree.props.onKey({ id: "enter" }), true);
@@ -698,16 +733,16 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
 
   const compactClickTree = renderWatchWidget({ ...autoHeldState, collapsed: true }, 145_000, a => actions.push(a), mockRt);
   assert.equal(compactClickTree.props.actions.click, "config", "clicking compact watch card opens live config");
-  assert.ok(findNodes(compactClickTree, n => n.type === "button" && n.props.text === "Config").length === 1);
+  assert.ok(compactClickTree.props.actions.menu.some(item => item && item.id === "config"), "compact menu includes config");
 
   // Dashboard overlay displays _Held: gateReason_, Auto-trusted summary, and Config button.
-  const heldOverlay = renderWatchOverlay(autoHeldState, 145_000, () => {}, () => {}, mockRt);
+  const heldOverlay = renderWatchDashboard(autoHeldState, 145_000, () => {}, () => {}, undefined, mockRt);
   const heldOverlayJson = JSON.stringify(heldOverlay.props.children.props.children());
   assert.match(heldOverlayJson, /_Held: External reviewer on public PR/);
   assert.match(heldOverlayJson, /Collaborators, GitHub bots, alice/);
   assert.match(heldOverlayJson, /"text":"Config"/);
 
-  const privateOverlay = renderWatchOverlay({ ...autoHeldState, isPrivate: true }, 145_000, () => {}, () => {}, mockRt);
+  const privateOverlay = renderWatchDashboard({ ...autoHeldState, isPrivate: true }, 145_000, () => {}, () => {}, undefined, mockRt);
   assert.match(JSON.stringify(privateOverlay.props.children.props.children()), /All reviewers \(private repo\)/);
 
   // 7b. Live <prefs> config popup controls, reset, inline text editing, and keyboard nav.
@@ -788,28 +823,47 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(cfgState.config.maxAutoPushes, 5);
   assert.deepEqual(cfgState.config.allowAuthors, []);
 
-  // Keyboard navigation: onSelect updates focus; left/right steps focused row; up/down moves focus; escape closes.
+  // Delegated prefs widget contract: up/down/pageUp/pageDown/enter/space/escape return false from onKey
+  // so pi-tui's built-in `prefs` widget handles them natively, while left/right steps controls, r resets, and q closes.
+  assert.match(cfgNode.props.term?.hint ?? "", /PgUp\/PgDn/, "terminal footer reflects real single-page keys");
+  assert.equal(cfgNode.props.onKey({ id: "down" }), false, "delegates row movement to built-in prefs widget");
+  assert.equal(cfgNode.props.onKey({ id: "pageDown" }), false, "delegates section jump to built-in prefs widget");
+  assert.equal(cfgNode.props.onKey({ id: "enter" }), false, "delegates activation to built-in prefs widget");
+  assert.equal(cfgNode.props.onKey({ id: "escape" }), false, "delegates Esc close to built-in prefs widget");
+
   assert.equal(cfgNode.props.focus(), "allowAuthors");
   cfgNode.props.onSelect("mode");
   assert.equal(cfgNode.props.focus(), "mode");
   assert.equal(cfgNode.props.onKey({ id: "right" }), true);
   assert.equal(cfgState.config.mode, "auto");
-  assert.equal(cfgNode.props.onKey({ id: "down" }), true);
-  assert.equal(cfgNode.props.focus(), "mergePolicy");
+  assert.equal(cfgNode.props.onKey({ raw: "r" }), true);
+  assert.equal(cfgState.config.mode, "ask", "r resets focused row to default");
+  cfgNode.props.onSelect("mergePolicy");
   assert.equal(cfgNode.props.onKey({ id: "right" }), true);
   assert.equal(cfgState.config.mergePolicy, "ask");
   assert.equal(cfgNode.props.onKey({ id: "right" }), true);
   assert.equal(cfgState.config.mergePolicy, "auto");
-  assert.equal(cfgNode.props.onKey({ id: "down" }), true);
-  assert.equal(cfgNode.props.focus(), "mergeMethod");
+  cfgNode.props.onSelect("mergeMethod");
   assert.equal(cfgNode.props.onKey({ id: "right" }), true);
   assert.equal(cfgState.config.mergeMethod, "merge");
-  assert.equal(cfgNode.props.onKey({ id: "down" }), true);
-  assert.equal(cfgNode.props.focus(), "maxAutoPushes");
+  cfgNode.props.onSelect("maxAutoPushes");
   assert.equal(cfgNode.props.onKey({ id: "right" }), true);
   assert.equal(cfgState.config.maxAutoPushes, 10);
-  assert.equal(cfgNode.props.onKey({ id: "escape" }), true);
+
+  // Number preset menu delegates up/down/enter/escape to built-in prefs widget and handles emitted events cleanly.
+  cfgNode.props.onActivate("quietMs");
+  assert.deepEqual(cfgNode.props.editing(), { row: "quietMs", option: "60" });
+  assert.equal(cfgNode.props.onKey({ id: "down" }), false, "number menu delegates option nav to prefs widget");
+  cfgNode.props.onSelect("quietMs=120");
+  assert.deepEqual(cfgNode.props.editing(), { row: "quietMs", option: "120" });
+  cfgNode.props.onAction("close", { value: "quietMs" });
+  assert.equal(cfgNode.props.editing(), null, "close action with row value exits menu without closing overlay");
+  assert.equal(cfgCloses, 0);
+
+  assert.equal(cfgNode.props.onKey({ raw: "q" }), true);
   assert.equal(cfgCloses, 1);
+  cfgNode.props.onAction("close");
+  assert.equal(cfgCloses, 2);
 
   // Private repo disables trust rows; single-method repo disables mergeMethod cleanly; own PR omits allowMergeOthers row.
   const privCfg = renderWatchConfigOverlay({ ...baseState, isPrivate: true, allowedMergeMethods: ["squash"] }, { onUpdateConfig() {}, onAction() {}, onClose() {} }, mockRt);
@@ -829,7 +883,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   };
   const otherCard = renderWatchWidget(otherCfgState, 145_000, () => {}, mockRt);
   assert.match(JSON.stringify(otherCard), /auto \(own PRs only\)/);
-  const otherDash = renderWatchOverlay(otherCfgState, 145_000, () => {}, () => {}, mockRt);
+  const otherDash = renderWatchDashboard(otherCfgState, 145_000, () => {}, () => {}, undefined, mockRt);
   const otherDashJson = JSON.stringify(otherDash.props.children.props.children());
   assert.match(otherDashJson, /\(by @alice\)/);
   assert.match(otherDashJson, /held: Authored by @alice \(own PRs only\)/);
@@ -871,7 +925,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(readyTree.props.tone, "success");
   assert.ok(findNodes(readyTree, n => n.type === "badge" && n.props.text === "Ready to merge").length === 1);
   assert.ok(findNodes(readyTree, n => n.type === "button" && n.props.text === "Merge (squash)" && n.props.variant === "primary" && n.props.actions?.click === "merge").length === 1);
-  assert.ok(findNodes(readyTree, n => n.type === "button" && n.props.text === "Keep watching" && n.props.actions?.click === "skip").length === 1);
+  assert.ok(findNodes(readyTree, n => n.type === "button" && n.props.text === "Later" && n.props.actions?.click === "skip").length === 1);
   assert.match(JSON.stringify(readyTree), /Approved & CI green/);
   assert.match(formatWatchStatus(readyState, 145_000), /\/watch merge \(squash\)/);
 
@@ -883,7 +937,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   const readyCompact = renderWatchWidget({ ...readyState, collapsed: true }, 145_000, () => {}, mockRt);
   assert.ok(findNodes(readyCompact, n => n.type === "button" && n.props.text === "Merge" && n.props.variant === "primary").length === 1);
 
-  const readyOverlay = renderWatchOverlay(readyState, 145_000, () => {}, () => {}, mockRt);
+  const readyOverlay = renderWatchDashboard(readyState, 145_000, () => {}, () => {}, undefined, mockRt);
   assert.match(JSON.stringify(readyOverlay.props.children.props.children()), /Ready to Merge/);
   assert.match(JSON.stringify(readyOverlay.props.children.props.children()), /Approved · CI green · clean/);
 

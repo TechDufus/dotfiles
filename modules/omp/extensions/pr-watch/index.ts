@@ -15,14 +15,14 @@ import {
 	formatWatchStatus,
 	preloadTui,
 	renderWatchConfigOverlayLive,
-	renderWatchHelpOverlay,
-	renderWatchOverlayLive,
+	renderWatchDashboardLive,
 	renderWatchRecordCall,
 	renderWatchRecordResult,
 	renderWatchWidget,
 	renderWaveCard,
 	type KeybindingsLike,
 	type WatchAction,
+	type WatchDashboardTab,
 	type WatchRecordDetails,
 } from "../../skills/review-triage/render";
 import type { GitHubClient, TimerApi, WatchState, WaveRecord } from "../../skills/review-triage/types";
@@ -211,9 +211,17 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 
 	let controller: WatchController | undefined;
 	let activeCtx: ExtensionContextLike | undefined;
-	type OverlayKind = "details" | "config" | "help";
-	let activeOverlay: { kind: OverlayKind; close: () => void } | undefined;
-	let pendingOverlaySwitch: OverlayKind | undefined;
+	type OverlayTarget =
+		| { kind: "dashboard"; tab?: WatchDashboardTab; allowWithoutWatch?: boolean }
+		| { kind: "config" };
+	interface ActiveOverlay {
+		kind: OverlayTarget["kind"];
+		keepWithoutWatch: boolean;
+		close: () => void;
+		selectTab?: (tab: WatchDashboardTab) => void;
+	}
+	let activeOverlay: ActiveOverlay | undefined;
+	let pendingOverlaySwitch: OverlayTarget | undefined;
 	let overlayRerender: (() => void) | undefined;
 	let activeAttention: {
 		key: string;
@@ -291,7 +299,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		if (!state) {
 			try { ui.setWidget?.(WIDGET_KEY, undefined); } catch {}
 			try { ui.setStatus?.(STATUS_KEY, undefined); } catch {}
-			if (activeOverlay && activeOverlay.kind !== "help") {
+			if (activeOverlay && !activeOverlay.keepWithoutWatch) {
 				activeOverlay.close();
 			}
 			overlayRerender?.();
@@ -325,148 +333,85 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		}
 	};
 
-	const openOverlay = async (ctx: ExtensionContextLike) => {
-		const state = controller?.getState();
-		if (!state) {
-			ctx.ui?.notify?.("No active PR watch. Start one with /watch.", "info");
-			return;
-		}
-		if (!ctx.ui?.custom) return;
-		if (activeOverlay) {
-			if (activeOverlay.kind !== "details") {
-				pendingOverlaySwitch = "details";
-				activeOverlay.close();
-			}
-			return;
-		}
-		await preloadTui();
-		let closeFn: (() => void) | undefined;
-		activeOverlay = { kind: "details", close: () => closeFn?.() };
-		try {
-			await ctx.ui.custom(
-				(tui, _theme, kb, done) => {
-					closeFn = () => done(undefined);
-					const rev = createHostSignal(0);
-					let count = 0;
-					overlayRerender = () => {
-						count++;
-						rev?.set(count);
-						tui.requestRender?.();
-					};
-					return renderWatchOverlayLive(
-						() => {
-							rev?.();
-							return controller?.getState();
-						},
-						() => {
-							rev?.();
-							return nowFn();
-						},
-						action => void handleUiAction(action),
-						() => done(undefined),
-						undefined,
-						extractKeybindings(kb),
-					);
-				},
-				{ overlay: true },
-			);
-		} finally {
-			activeOverlay = undefined;
-			overlayRerender = undefined;
-			const next = pendingOverlaySwitch;
-			pendingOverlaySwitch = undefined;
-			if (next === "config" && controller?.getState()) {
-				void openConfigOverlay(ctx);
-			} else if (next === "help") {
-				void openHelpOverlay(ctx);
-			}
-		}
-	};
-
-	const openConfigOverlay = async (ctx: ExtensionContextLike) => {
-		const state = controller?.getState();
-		if (!state) {
+	const mountOverlay = async (ctx: ExtensionContextLike, target: OverlayTarget) => {
+		const isHelp = target.kind === "dashboard" && target.tab === "help";
+		const allowWithoutWatch = target.kind === "dashboard" && target.allowWithoutWatch === true;
+		if (!allowWithoutWatch && !controller?.getState()) {
 			ctx.ui?.notify?.("No active PR watch. Start one with /watch.", "info");
 			return;
 		}
 		if (!ctx.ui?.custom) {
-			ctx.ui?.notify?.("Interactive config popup requires UI mode. Use /watch mode <ask|auto>.", "info");
+			if (isHelp) {
+				ctx.ui?.notify?.(WATCH_HELP_TEXT, "info");
+			} else if (target.kind === "config") {
+				ctx.ui?.notify?.("Interactive config popup requires UI mode. Use /watch mode <ask|auto>.", "info");
+			}
 			return;
 		}
 		if (activeOverlay) {
-			if (activeOverlay.kind !== "config") {
-				pendingOverlaySwitch = "config";
+			if (activeOverlay.kind !== target.kind) {
+				pendingOverlaySwitch = target;
 				activeOverlay.close();
+			} else if (target.kind === "dashboard" && target.tab) {
+				activeOverlay.selectTab?.(target.tab);
 			}
 			return;
 		}
 		await preloadTui();
 		let closeFn: (() => void) | undefined;
-		activeOverlay = { kind: "config", close: () => closeFn?.() };
-		try {
-			await ctx.ui.custom(
-				(tui, _theme, kb, done) => {
-					closeFn = () => done(undefined);
-					const rev = createHostSignal(0);
-					let count = 0;
-					overlayRerender = () => {
-						count++;
-						rev?.set(count);
-						tui.requestRender?.();
-					};
-					return renderWatchConfigOverlayLive(
-						() => {
-							rev?.();
-							return controller?.getState();
-						},
-						{
-							onUpdateConfig: patch => {
-								controller?.updateConfig(patch);
-							},
-							onAction: action => void handleUiAction(action),
-							onClose: () => done(undefined),
-							requestRender: () => tui.requestRender?.(),
-						},
-						undefined,
-						extractKeybindings(kb),
-					);
-				},
-				{ overlay: true },
-			);
-		} finally {
-			activeOverlay = undefined;
-			overlayRerender = undefined;
-			const next = pendingOverlaySwitch;
-			pendingOverlaySwitch = undefined;
-			if (next === "details" && controller?.getState()) {
-				void openOverlay(ctx);
-			} else if (next === "help") {
-				void openHelpOverlay(ctx);
-			}
-		}
-	};
-
-	const openHelpOverlay = async (ctx: ExtensionContextLike) => {
-		if (!ctx.ui?.custom) {
-			ctx.ui?.notify?.(WATCH_HELP_TEXT, "info");
-			return;
-		}
-		if (activeOverlay) {
-			if (activeOverlay.kind !== "help") {
-				pendingOverlaySwitch = "help";
-				activeOverlay.close();
-			}
-			return;
-		}
-		await preloadTui();
-		let closeFn: (() => void) | undefined;
-		activeOverlay = { kind: "help", close: () => closeFn?.() };
 		let fellBack = false;
+		const entry: ActiveOverlay = {
+			kind: target.kind,
+			keepWithoutWatch: allowWithoutWatch,
+			close: () => closeFn?.(),
+		};
+		activeOverlay = entry;
 		try {
 			await ctx.ui.custom(
-				(_tui, _theme, kb, done) => {
+				(tui, _theme, kb, done) => {
 					closeFn = () => done(undefined);
-					const node = renderWatchHelpOverlay(() => done(undefined), undefined, extractKeybindings(kb));
+					const rev = createHostSignal(0);
+					let count = 0;
+					overlayRerender = () => {
+						count++;
+						rev?.set(count);
+						tui.requestRender?.();
+					};
+					const getLiveState = () => {
+						rev?.();
+						return controller?.getState();
+					};
+					const keybindings = extractKeybindings(kb);
+					const node = target.kind === "config"
+						? renderWatchConfigOverlayLive(
+							getLiveState,
+							{
+								onUpdateConfig: patch => controller?.updateConfig(patch),
+								onAction: action => void handleUiAction(action),
+								onClose: () => done(undefined),
+								requestRender: () => tui.requestRender?.(),
+							},
+							undefined,
+							keybindings,
+						)
+						: renderWatchDashboardLive(
+							getLiveState,
+							() => {
+								rev?.();
+								return nowFn();
+							},
+							action => void handleUiAction(action),
+							() => done(undefined),
+							{
+								initialTab: target.tab,
+								requestRender: () => tui.requestRender?.(),
+								onController: ctrl => {
+									entry.selectTab = ctrl.selectTab;
+								},
+							},
+							undefined,
+							keybindings,
+						);
 					if (!node) {
 						fellBack = true;
 						done(undefined);
@@ -478,15 +423,14 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			);
 		} finally {
 			activeOverlay = undefined;
+			overlayRerender = undefined;
 			const next = pendingOverlaySwitch;
 			pendingOverlaySwitch = undefined;
-			if (next === "config" && controller?.getState()) {
-				void openConfigOverlay(ctx);
-			} else if (next === "details" && controller?.getState()) {
-				void openOverlay(ctx);
+			if (next && ((next.kind === "dashboard" && next.allowWithoutWatch) || controller?.getState())) {
+				void mountOverlay(ctx, next);
 			}
 		}
-		if (fellBack) {
+		if (fellBack && isHelp) {
 			ctx.ui?.notify?.(WATCH_HELP_TEXT, "info");
 		}
 	};
@@ -530,10 +474,10 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					break;
 				}
 				case "config":
-					if (activeCtx) await openConfigOverlay(activeCtx);
+					if (activeCtx) await mountOverlay(activeCtx, { kind: "config" });
 					break;
 				case "details":
-					if (activeCtx) await openOverlay(activeCtx);
+					if (activeCtx) await mountOverlay(activeCtx, { kind: "dashboard", tab: "overview" });
 					break;
 			}
 		} catch (err) {
@@ -580,7 +524,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		description: "Open PR Watch dashboard",
 		handler: async (ctx: ExtensionContextLike) => {
 			activeCtx = ctx;
-			await openOverlay(ctx);
+			await mountOverlay(ctx, { kind: "dashboard", tab: "overview" });
 		},
 	});
 
@@ -600,7 +544,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			try {
 				switch (parsed.kind) {
 					case "help":
-						await openHelpOverlay(ctx);
+						await mountOverlay(ctx, { kind: "dashboard", tab: "help", allowWithoutWatch: true });
 						return;
 					case "status": {
 						const state = controller?.getState();
@@ -645,10 +589,10 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						controller.toggleCompact();
 						return;
 					case "config":
-						await openConfigOverlay(ctx);
+						await mountOverlay(ctx, { kind: "config" });
 						return;
 					case "details":
-						await openOverlay(ctx);
+						await mountOverlay(ctx, { kind: "dashboard", tab: "overview" });
 						return;
 					case "mode":
 						if (!controller?.getState()) {

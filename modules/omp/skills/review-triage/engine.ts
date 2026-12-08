@@ -55,37 +55,79 @@ export interface WatchConfigPatch {
 	allowAuthors?: string[];
 }
 
-export const WATCH_HELP_TEXT = `Usage:
-  /watch [pr://N | pr://owner/repo/N | <PR URL> | #N] [options]
-  /watch status                  Show active watch status
-  /watch now                     Poll immediately or flush the quiet window now
-  /watch pause | resume          Pause or resume polling
-  /watch approve [all|push|replies]
-                                 Execute pending gated actions for the latest wave
-  /watch merge [squash|merge|rebase | off|ask|auto]
-                                 Merge the watched PR now or change merge-on-ready policy
-  /watch skip                    Discard pending gated actions (or dismiss merge prompt)
-  /watch mode <ask|auto>         Switch gate on active watch (or combine with PR/options to start)
-  /watch config                  Open live config popup for the active watch (or click the watch card)
-  /watch details                 Open the full PR watch dashboard overlay
-  /watch compact                 Toggle compact / expanded dock card
-  /watch stop                    Stop watching and clear the dock card
+export interface WatchHelpEntry {
+	readonly key: string;
+	readonly description: string;
+}
 
-Options (on start; before or after PR, --flag=val or --flag val):
-  --ask | ask | mode ask         Ask for /watch approve before pushing or commenting (default)
-  --auto | auto | mode auto      Auto-post replies, resolve fixed threads, and push verified simple fixes
-  --mode=<ask|auto>              Same as --ask / --auto
-  --merge[=<off|ask|auto>]       Prompt to merge (or auto-merge) your own PR once approved with green CI & 0 open threads
-  --auto-merge                   Shortcut for --merge=auto (own PRs only unless --merge-others)
-  --merge-others                 Explicitly allow --merge / --auto-merge on PRs authored by someone else
-  --merge-method=<squash|merge|rebase>
-                                 Merge strategy when merging (default: squash)
-  --quiet=<dur>                  Quiet window before waking agent (default: 60s, e.g. 45s, 2m)
-  --poll=<dur>                   Idle polling interval (default: 30s)
-  --max-wait=<dur>               Maximum coalescing wait cap (default: 5m)
-  --max-pushes=<N>               Cap on automatic pushes per watch (default: 5)
-  --allow=<u1,u2>                Extra logins trusted in auto mode on public PRs (or * for all)
-  --from-now                     Ignore comments already posted before /watch starts`;
+export interface WatchHelpSection {
+	readonly title: string;
+	readonly entries: readonly WatchHelpEntry[];
+}
+
+export const WATCH_HELP_SECTIONS: readonly WatchHelpSection[] = [
+	{
+		title: "Commands",
+		entries: [
+			{ key: "/watch [pr] [options]", description: "Auto-detect current branch PR (or pr://N, pr://owner/repo/N, #N, URL)" },
+			{ key: "/watch status", description: "Show active watch status" },
+			{ key: "/watch now", description: "Poll immediately or flush the quiet window now" },
+			{ key: "/watch pause | resume", description: "Pause or resume polling" },
+			{ key: "/watch approve [all|push|replies]", description: "Execute pending gated actions for the latest wave" },
+			{ key: "/watch merge [method|policy]", description: "Merge PR now (squash|merge|rebase) or set policy (off|ask|auto)" },
+			{ key: "/watch skip", description: "Discard pending gated actions or dismiss merge prompt" },
+			{ key: "/watch mode <ask|auto>", description: "Switch gate on active watch (or combine with PR/options to start)" },
+			{ key: "/watch config", description: "Configure the active watch live (or click the watch card)" },
+			{ key: "/watch details", description: "Open the PR watch dashboard overlay (Ctrl+Alt+W)" },
+			{ key: "/watch compact", description: "Toggle compact / expanded dock card" },
+			{ key: "/watch stop", description: "Stop watching and clear the dock card" },
+		],
+	},
+	{
+		title: "Options (on start; any order, = or space)",
+		entries: [
+			{ key: "--ask | ask | mode ask", description: "Ask for /watch approve before pushing or commenting (default)" },
+			{ key: "--auto | auto | mode auto", description: "Auto-post replies, resolve fixed threads, and push verified simple fixes" },
+			{ key: "--mode=<ask|auto>", description: "Same as --ask / --auto" },
+			{ key: "--merge[=<off|ask|auto>]", description: "Prompt to merge (or auto-merge) your own PR once approved with green CI & 0 open threads" },
+			{ key: "--auto-merge", description: "Shortcut for --merge=auto (own PRs only unless --merge-others)" },
+			{ key: "--merge-others", description: "Explicitly allow --merge / --auto-merge on PRs authored by someone else" },
+			{ key: "--merge-method=<method>", description: "Merge strategy: squash (default), merge, or rebase" },
+			{ key: "--quiet=<dur>", description: "Quiet window before waking agent (default: 60s, e.g. 45s, 2m)" },
+			{ key: "--poll=<dur>", description: "Idle polling interval (default: 30s)" },
+			{ key: "--max-wait=<dur>", description: "Maximum coalescing wait cap (default: 5m)" },
+			{ key: "--max-pushes=<N>", description: "Cap on automatic pushes per watch (default: 5)" },
+			{ key: "--allow=<u1,u2>", description: "Extra logins trusted in auto mode on public PRs (or * for all)" },
+			{ key: "--from-now", description: "Ignore comments already posted before /watch starts" },
+		],
+	},
+	{
+		title: "Standalone",
+		entries: [
+			{ key: "/review-triage [pr]", description: "Run one-shot PR feedback triage without starting a watcher" },
+		],
+	},
+];
+
+function formatWatchHelpText(sections: readonly WatchHelpSection[]): string {
+	const KEY_COL = 32;
+	const blocks: string[] = [];
+	sections.forEach((section, idx) => {
+		const lines: string[] = [idx === 0 ? "Usage:" : `${section.title}:`];
+		for (const entry of section.entries) {
+			if (entry.key.length + 2 <= KEY_COL) {
+				lines.push(`  ${entry.key.padEnd(KEY_COL - 1)} ${entry.description}`);
+			} else {
+				lines.push(`  ${entry.key}`);
+				lines.push(`${" ".repeat(KEY_COL + 2)}${entry.description}`);
+			}
+		}
+		blocks.push(lines.join("\n"));
+	});
+	return blocks.join("\n\n");
+}
+
+export const WATCH_HELP_TEXT = formatWatchHelpText(WATCH_HELP_SECTIONS);
 
 export type ParsedWatchCommand =
 	| { kind: "help" }

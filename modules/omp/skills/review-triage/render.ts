@@ -1,5 +1,13 @@
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { DEFAULT_WATCH_CONFIG, evaluateMergeReadiness, isPrAuthoredByViewer, resolveMergeMethod, type WatchConfigPatch } from "./engine";
+import {
+	DEFAULT_WATCH_CONFIG,
+	evaluateMergeReadiness,
+	isPrAuthoredByViewer,
+	resolveMergeMethod,
+	WATCH_HELP_SECTIONS,
+	type MergeReadiness,
+	type WatchConfigPatch,
+} from "./engine";
 import type {
 	MergeMethod,
 	ThreadVerdict,
@@ -28,6 +36,9 @@ export interface KeybindingsLike {
 type SignalFactory = <T>(initial: T) => ReactiveSignal<T>;
 
 export type WatchAction = "now" | "pause" | "resume" | "details" | "config" | "compact" | "approve" | "merge" | "skip" | "stop";
+export type WatchDashboardTab = "overview" | "waves" | "activity" | "help";
+
+const DASHBOARD_TABS: readonly WatchDashboardTab[] = ["overview", "waves", "activity", "help"];
 
 function isWatchAction(act: string): act is WatchAction {
 	return act === "now"
@@ -40,6 +51,10 @@ function isWatchAction(act: string): act is WatchAction {
 		|| act === "merge"
 		|| act === "skip"
 		|| act === "stop";
+}
+
+function isDashboardTab(value: string): value is WatchDashboardTab {
+	return value === "overview" || value === "waves" || value === "activity" || value === "help";
 }
 
 interface Span {
@@ -194,6 +209,60 @@ function aggregateCounts(state: WatchState): { fixed: number; escalated: number;
 	return { fixed, escalated, declined, pending };
 }
 
+interface WatchViewSummary {
+	readonly readiness: MergeReadiness;
+	readonly counts: { fixed: number; escalated: number; declined: number; pending: number };
+	readonly review: { short: string; full: string; tone: string } | undefined;
+	readonly ci: { short: string; full: string; tone: string } | undefined;
+	readonly mergePolicy: { short: string; full: string; tone: string; held: boolean } | undefined;
+	readonly trustSummary: string;
+	readonly mergeStateLabel: string;
+}
+
+function summarizeWatchView(state: WatchState): WatchViewSummary {
+	const readiness = evaluateMergeReadiness(state);
+	const counts = aggregateCounts(state);
+
+	const review = readiness.approved
+		? { short: "approved", full: "Approved", tone: "success strong" }
+		: state.reviewDecision === "CHANGES_REQUESTED"
+			? { short: "changes requested", full: "Changes requested", tone: "warning strong" }
+			: undefined;
+
+	const ci = state.checksState === "SUCCESS"
+		? { short: "green", full: "CI green", tone: "success strong" }
+		: state.checksState === "FAILURE" || state.checksState === "ERROR"
+			? { short: "failing", full: "CI failing", tone: "error strong" }
+			: state.checksState === "PENDING" || state.checksState === "EXPECTED"
+				? { short: "running", full: "CI running", tone: "info" }
+				: undefined;
+
+	let mergePolicy: WatchViewSummary["mergePolicy"];
+	if (state.config.mergePolicy !== "off") {
+		const held = !readiness.ownPr && !state.config.allowMergeOthers;
+		const short = held
+			? `${state.config.mergePolicy} (own PRs only)`
+			: `${state.config.mergePolicy} (${readiness.method})`;
+		const full = held
+			? `${state.config.mergePolicy} (${readiness.method}) — held: ${readiness.reason}`
+			: !readiness.ownPr && state.config.allowMergeOthers
+				? `${state.config.mergePolicy} (${readiness.method}) — including ${state.prAuthor ? `@${sanitizeLine(state.prAuthor, 30)}'s PR` : "others' PR"}`
+				: `${state.config.mergePolicy} (${readiness.method})`;
+		const tone = held ? "dim" : state.config.mergePolicy === "auto" ? "info strong" : "accent";
+		mergePolicy = { short, full, tone, held };
+	}
+
+	const trustSummary = state.isPrivate
+		? "All reviewers (private repo)"
+		: state.config.allowAuthors.includes("*")
+			? "All reviewers (--allow=*)"
+			: `Collaborators, GitHub bots${state.config.allowAuthors.length ? `, ${state.config.allowAuthors.join(", ")}` : ""}`;
+
+	const mergeStateLabel = state.mergeStateStatus ? state.mergeStateStatus.toLowerCase() : "unknown";
+
+	return { readiness, counts, review, ci, mergePolicy, trustSummary, mergeStateLabel };
+}
+
 interface ButtonOpts {
 	variant?: "default" | "primary" | "danger" | "quiet";
 	icon?: string;
@@ -282,7 +351,8 @@ export function renderWatchWidget(
 	const tone = busy ? "info" : phaseTone(state.phase);
 	const prLabel = `${sanitizeLine(state.target.name, 60)}#${state.target.number}`;
 	const headShort = shortOid(state.knownHeadOid);
-	const counts = aggregateCounts(state);
+	const view = summarizeWatchView(state);
+	const { counts, readiness } = view;
 	const handleAction = onAction
 		? (act: string) => {
 			if (isWatchAction(act)) onAction(act);
@@ -292,30 +362,33 @@ export function renderWatchWidget(
 	const isActive = Boolean(busy) || state.phase === "polling" || state.phase === "coalescing" || state.phase === "evaluating";
 
 	if (state.collapsed) {
+		const compactStats = counts.fixed > 0
+			? ` · ${state.unresolvedCount} open · ${counts.fixed} fixed`
+			: ` · ${state.unresolvedCount} open`;
 		const compactChildren: unknown[] = [
 			isActive
-				? el(rt, "spinner", { style: "orbit", tone, aria: phaseBadgeText(state, now) })
-				: el(rt, "text", { spans: [{ t: "●", s: `${tone} strong` }] }),
+				? el(rt, "spinner", { style: "orbit", tone, aria: phaseBadgeText(state, now), shrink: 0 })
+				: el(rt, "text", { spans: [{ t: "●", s: `${tone} strong` }], shrink: 0 }),
 			el(rt, "text", {
 				spans: [
 					{ t: prLabel, s: "strong" },
-					{ t: ` · ${state.unresolvedCount} open · ${counts.fixed} fixed`, s: "muted" },
+					{ t: compactStats, s: "muted" },
 				],
 				grow: 1,
 				shrink: 1,
 				basis: 0,
 				truncate: "end",
 			}),
-			el(rt, "badge", { text: phaseBadgeText(state, now), tone }),
+			el(rt, "badge", { text: phaseBadgeText(state, now), tone, shrink: 0 }),
 			el(rt, "buttons", {
 				variant: "toolbar",
+				shrink: 0,
 				children: [
 					...(state.phase === "awaiting_approval"
 						? [btn(rt, "approve", busy?.action === "approve" ? "Applying…" : "Approve", { variant: "primary", busy: busy?.action === "approve", disabled: Boolean(busy && busy.action !== "approve") })]
 						: state.phase === "ready_to_merge"
 							? [btn(rt, "merge", busy?.action === "merge" ? "Merging…" : "Merge", { variant: "primary", busy: busy?.action === "merge", disabled: Boolean(busy && busy.action !== "merge") })]
 							: []),
-					btn(rt, "config", "Config", { variant: "quiet", icon: "sliders" }),
 					btn(rt, "compact", "Expand", "quiet"),
 					btn(rt, "stop", "Stop", "danger"),
 				],
@@ -339,7 +412,7 @@ export function renderWatchWidget(
 	];
 
 	const statusRowChildren: unknown[] = [
-		...(isActive ? [el(rt, "spinner", { style: "orbit", tone, aria: phaseBadgeText(state, now) })] : []),
+		...(isActive ? [el(rt, "spinner", { style: "orbit", tone, aria: phaseBadgeText(state, now), shrink: 0 })] : []),
 		el(rt, "text", {
 			spans: [{ t: sanitizeLine(state.title, 120), s: "muted" }],
 			grow: 1,
@@ -347,9 +420,9 @@ export function renderWatchWidget(
 			basis: 0,
 			truncate: "end",
 		}),
-		el(rt, "badge", { text: state.config.mode === "auto" ? "gate: auto" : "gate: ask", tone: state.config.mode === "auto" ? "info" : "muted" }),
-		el(rt, "badge", { text: phaseBadgeText(state, now), tone }),
-		el(rt, "elapsed", { age: Math.max(0, now - state.startedAt), format: "short" }),
+		el(rt, "badge", { text: state.config.mode === "auto" ? "gate: auto" : "gate: ask", tone: state.config.mode === "auto" ? "info" : "muted", shrink: 0 }),
+		el(rt, "badge", { text: phaseBadgeText(state, now), tone, shrink: 0 }),
+		el(rt, "elapsed", { age: Math.max(0, now - state.startedAt), format: "short", shrink: 0 }),
 	];
 
 	const bodyChildren: unknown[] = [
@@ -398,43 +471,15 @@ export function renderWatchWidget(
 		}));
 	}
 
-	const mergeMethod = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
-	const ownPr = isPrAuthoredByViewer(state);
-	const approved = state.reviewDecision === "APPROVED"
-		|| (state.reviewDecision === null && state.approvedByReview === true);
-
 	const kvItems: Array<{ k: string; v: Span[] }> = [
 		{ k: "unresolved", v: [{ t: String(state.unresolvedCount), s: state.unresolvedCount > 0 ? "strong" : "muted" }] },
-		{ k: "fixed", v: [{ t: String(counts.fixed), s: counts.fixed > 0 ? "success strong" : "muted" }] },
-		{ k: "escalated", v: [{ t: String(counts.escalated), s: counts.escalated > 0 ? "warning strong" : "muted" }] },
-		{ k: "declined", v: [{ t: String(counts.declined), s: "muted" }] },
 	];
-	if (approved) {
-		kvItems.push({ k: "review", v: [{ t: "approved", s: "success strong" }] });
-	} else if (state.reviewDecision === "CHANGES_REQUESTED") {
-		kvItems.push({ k: "review", v: [{ t: "changes requested", s: "warning strong" }] });
-	}
-	if (state.checksState === "SUCCESS") {
-		kvItems.push({ k: "ci", v: [{ t: "green", s: "success strong" }] });
-	} else if (state.checksState === "FAILURE" || state.checksState === "ERROR") {
-		kvItems.push({ k: "ci", v: [{ t: "failing", s: "error strong" }] });
-	} else if (state.checksState === "PENDING" || state.checksState === "EXPECTED") {
-		kvItems.push({ k: "ci", v: [{ t: "running", s: "info" }] });
-	}
-	if (state.config.mergePolicy !== "off") {
-		const nonAuthorHeld = !ownPr && !state.config.allowMergeOthers;
-		kvItems.push({
-			k: "merge",
-			v: [{
-				t: nonAuthorHeld
-					? `${state.config.mergePolicy} (own PRs only)`
-					: `${state.config.mergePolicy} (${mergeMethod})`,
-				s: nonAuthorHeld
-					? "dim"
-					: (state.config.mergePolicy === "auto" ? "info strong" : "accent"),
-			}],
-		});
-	}
+	if (counts.fixed > 0) kvItems.push({ k: "fixed", v: [{ t: String(counts.fixed), s: "success strong" }] });
+	if (counts.escalated > 0) kvItems.push({ k: "escalated", v: [{ t: String(counts.escalated), s: "warning strong" }] });
+	if (counts.declined > 0) kvItems.push({ k: "declined", v: [{ t: String(counts.declined), s: "muted" }] });
+	if (view.review) kvItems.push({ k: "review", v: [{ t: view.review.short, s: view.review.tone }] });
+	if (view.ci) kvItems.push({ k: "ci", v: [{ t: view.ci.short, s: view.ci.tone }] });
+	if (view.mergePolicy) kvItems.push({ k: "merge", v: [{ t: view.mergePolicy.short, s: view.mergePolicy.tone }] });
 	if (state.config.mode === "auto") {
 		kvItems.push({ k: "auto-push", v: [{ t: `${state.autoPushCount}/${state.config.maxAutoPushes}`, s: "info" }] });
 	} else if (state.totalPushes > 0) {
@@ -452,7 +497,7 @@ export function renderWatchWidget(
 			spans: [
 				{ t: "✓ ", s: "success strong" },
 				{
-					t: `Approved & CI green — ready to ${mergeMethod}-merge${headShort ? ` ${headShort}` : ""}${state.baseBranch ? ` → ${sanitizeLine(state.baseBranch, 36)}` : ""}`,
+					t: `Approved & CI green — ready to ${readiness.method}-merge${headShort ? ` ${headShort}` : ""}${state.baseBranch ? ` → ${sanitizeLine(state.baseBranch, 36)}` : ""}`,
 					s: "success",
 				},
 			],
@@ -460,11 +505,12 @@ export function renderWatchWidget(
 		}));
 	}
 
-	// Preview urgent items when awaiting approval or coalescing.
+	// Group preview lines tightly without blank rows between entries.
 	if (state.phase === "awaiting_approval" && state.pendingPlan) {
 		const plan = state.pendingPlan;
+		const previewRows: unknown[] = [];
 		if (plan.pushRequested) {
-			bodyChildren.push(el(rt, "text", {
+			previewRows.push(el(rt, "text", {
 				spans: [
 					{ t: "↑ ", s: plan.pushStale ? "error strong" : "warning strong" },
 					{
@@ -480,7 +526,7 @@ export function renderWatchWidget(
 		if (state.config.mode === "auto") {
 			const reasons = [...new Set(plan.verdicts.map(v => v.gateReason).filter((r): r is string => Boolean(r)))];
 			if (reasons.length > 0) {
-				bodyChildren.push(el(rt, "text", {
+				previewRows.push(el(rt, "text", {
 					spans: [
 						{ t: "Held in auto mode: ", s: "dim strong" },
 						{ t: sanitizeLine(reasons.slice(0, 2).join(" · "), 120), s: "dim" },
@@ -492,7 +538,7 @@ export function renderWatchWidget(
 		for (const v of plan.verdicts.slice(0, 3)) {
 			const style = verdictStyle(v.verdict, v.status);
 			const loc = v.path ? `${sanitizeLine(v.path, 40)}${v.line ? `:${v.line}` : ""}` : "conversation";
-			bodyChildren.push(el(rt, "text", {
+			previewRows.push(el(rt, "text", {
 				spans: [
 					{ t: `${style.glyph} `, s: `${style.tone} strong` },
 					{ t: `${loc} `, s: "strong" },
@@ -503,14 +549,17 @@ export function renderWatchWidget(
 			}, `pending-${v.itemId}`));
 		}
 		if (plan.verdicts.length > 3) {
-			bodyChildren.push(el(rt, "text", {
+			previewRows.push(el(rt, "text", {
 				spans: [{ t: `… +${plan.verdicts.length - 3} more in /watch details`, s: "dim" }],
 			}));
 		}
+		if (previewRows.length > 0) {
+			bodyChildren.push(el(rt, "col", { gap: "none", children: previewRows }));
+		}
 	} else if (state.phase === "coalescing" && state.pendingItems.length > 0) {
-		for (const item of state.pendingItems.slice(0, 2)) {
+		const previewRows = state.pendingItems.slice(0, 2).map(item => {
 			const loc = item.path ? `${sanitizeLine(item.path, 38)}${item.line ? `:${item.line}` : ""}` : item.kind;
-			bodyChildren.push(el(rt, "text", {
+			return el(rt, "text", {
 				spans: [
 					{ t: "• ", s: item.trusted ? "warning" : "muted" },
 					{ t: `${loc} `, s: "strong" },
@@ -518,8 +567,9 @@ export function renderWatchWidget(
 					{ t: sanitizeLine(item.body, 78), s: "muted" },
 				],
 				truncate: "end",
-			}, `new-${item.id}`));
-		}
+			}, `new-${item.id}`);
+		});
+		bodyChildren.push(el(rt, "col", { gap: "none", children: previewRows }));
 	}
 
 	const buttons: unknown[] = [];
@@ -538,8 +588,8 @@ export function renderWatchWidget(
 	} else if (state.phase === "ready_to_merge") {
 		const merging = busy?.action === "merge";
 		buttons.push(
-			btn(rt, "merge", merging ? "Merging…" : `Merge (${mergeMethod})`, { variant: "primary", busy: merging, disabled: Boolean(busy && !merging) }),
-			btn(rt, "skip", "Keep watching", { disabled: Boolean(busy) }),
+			btn(rt, "merge", merging ? "Merging…" : `Merge (${readiness.method})`, { variant: "primary", busy: merging, disabled: Boolean(busy && !merging) }),
+			btn(rt, "skip", "Later", { disabled: Boolean(busy) }),
 			btn(rt, "config", "Config", { icon: "sliders" }),
 			btn(rt, "details", "Details"),
 			btn(rt, "stop", "Stop", "danger"),
@@ -568,7 +618,6 @@ export function renderWatchWidget(
 			btn(rt, "pause", "Pause", { disabled: Boolean(busy) }),
 			btn(rt, "config", "Config", { icon: "sliders" }),
 			btn(rt, "details", "Details"),
-			btn(rt, "compact", "Compact", "quiet"),
 			btn(rt, "stop", "Stop", "danger"),
 		);
 	}
@@ -586,19 +635,12 @@ export function renderWatchWidget(
 	}, "pr-watch-full");
 }
 
-export function renderWaveCard(
-	wave: WaveRecord,
-	options: RenderOptions | undefined,
-	rt: JsxRuntime | undefined = hostRuntime,
-): unknown {
-	if (!rt) return undefined;
-	const expanded = options?.expanded === true;
+function summarizeWave(wave: WaveRecord) {
 	let fixed = 0;
 	let needsYou = 0;
 	let declined = 0;
 	let questions = 0;
 	let failed = 0;
-
 	for (const v of wave.verdicts) {
 		if (v.status === "failed") failed++;
 		else if (v.status === "pending_approval" || v.verdict === "valid-complex") needsYou++;
@@ -606,35 +648,15 @@ export function renderWaveCard(
 		else if (v.verdict === "declined") declined++;
 		else if (v.verdict === "question") questions++;
 	}
+	const tone = failed > 0 ? "error" : needsYou > 0 ? "warning" : fixed > 0 ? "success" : "muted";
+	return { fixed, needsYou, declined, questions, failed, tone };
+}
 
-	const headerChildren: unknown[] = [
-		el(rt, "text", {
-			spans: [
-				{ t: `Wave #${wave.waveNumber}`, s: "toolTitle strong" },
-				{ t: ` · ${sanitizeLine(wave.target.name, 60)}#${wave.target.number}`, s: "muted" },
-			],
-			truncate: "end",
-		}),
-	];
-	if (fixed > 0) headerChildren.push(el(rt, "badge", { text: `${fixed} fixed`, tone: "success" }));
-	if (needsYou > 0) headerChildren.push(el(rt, "badge", { text: `${needsYou} needs you`, tone: "warning" }));
-	if (declined > 0) headerChildren.push(el(rt, "badge", { text: `${declined} declined`, tone: "muted" }));
-	if (questions > 0) headerChildren.push(el(rt, "badge", { text: `${questions} answered`, tone: "info" }));
-	if (failed > 0) headerChildren.push(el(rt, "badge", { text: `${failed} failed`, tone: "error" }));
-	if (wave.pushedOid) {
-		headerChildren.push(
-			el(rt, "text", { spans: [{ t: `pushed ${shortOid(wave.pushedOid)}`, s: "success dim" }] }),
-		);
-	}
-
-	const rows: unknown[] = [
-		el(rt, "row", { gap: "sm", align: "center", wrap: true, children: headerChildren }),
-	];
-
+function renderWaveVerdictRows(wave: WaveRecord, expanded: boolean, rt: JsxRuntime): unknown[] {
+	const rows: unknown[] = [];
 	if (wave.summary) {
 		rows.push(el(rt, "text", { spans: [{ t: sanitizeLine(wave.summary, 180), s: "muted" }] }));
 	}
-
 	for (const v of wave.verdicts) {
 		const style = verdictStyle(v.verdict, v.status);
 		const loc = v.path ? `${sanitizeLine(v.path, 48)}${v.line ? `:${v.line}` : ""}` : "conversation";
@@ -669,11 +691,46 @@ export function renderWaveCard(
 			rows.push(el(rt, "text", { spans: rowSpans, truncate: "end" }, `wave-${wave.waveNumber}-${v.itemId}`));
 		}
 	}
+	return rows;
+}
 
-	const tone = failed > 0 ? "error" : needsYou > 0 ? "warning" : fixed > 0 ? "success" : "muted";
+export function renderWaveCard(
+	wave: WaveRecord,
+	options: RenderOptions | undefined,
+	rt: JsxRuntime | undefined = hostRuntime,
+): unknown {
+	if (!rt) return undefined;
+	const expanded = options?.expanded === true;
+	const stats = summarizeWave(wave);
+
+	const headerChildren: unknown[] = [
+		el(rt, "text", {
+			spans: [
+				{ t: `Wave #${wave.waveNumber}`, s: "toolTitle strong" },
+				{ t: ` · ${sanitizeLine(wave.target.name, 60)}#${wave.target.number}`, s: "muted" },
+			],
+			truncate: "end",
+		}),
+	];
+	if (stats.fixed > 0) headerChildren.push(el(rt, "badge", { text: `${stats.fixed} fixed`, tone: "success", shrink: 0 }));
+	if (stats.needsYou > 0) headerChildren.push(el(rt, "badge", { text: `${stats.needsYou} needs you`, tone: "warning", shrink: 0 }));
+	if (stats.declined > 0) headerChildren.push(el(rt, "badge", { text: `${stats.declined} declined`, tone: "muted", shrink: 0 }));
+	if (stats.questions > 0) headerChildren.push(el(rt, "badge", { text: `${stats.questions} answered`, tone: "info", shrink: 0 }));
+	if (stats.failed > 0) headerChildren.push(el(rt, "badge", { text: `${stats.failed} failed`, tone: "error", shrink: 0 }));
+	if (wave.pushedOid) {
+		headerChildren.push(
+			el(rt, "text", { spans: [{ t: `pushed ${shortOid(wave.pushedOid)}`, s: "success dim" }], shrink: 0 }),
+		);
+	}
+
+	const rows: unknown[] = [
+		el(rt, "row", { gap: "sm", align: "center", wrap: true, children: headerChildren }),
+		...renderWaveVerdictRows(wave, expanded, rt),
+	];
+
 	return el(rt, "card", {
 		role: "omp.pr_watch.wave",
-		tone,
+		tone: stats.tone,
 		collapsible: true,
 		collapsed: !expanded,
 		preview: { lines: Math.min(6, rows.length) },
@@ -682,74 +739,110 @@ export function renderWaveCard(
 	}, `wave-card-${wave.waveNumber}`);
 }
 
-export function renderWatchOverlay(
-	state: WatchState,
+function renderHelpSections(rt: JsxRuntime): unknown[] {
+	return WATCH_HELP_SECTIONS.map(section =>
+		el(rt, "section", {
+			head: [{ t: section.title, s: "strong" }],
+			children: el(rt, "kv", {
+				items: section.entries.map(entry => ({ k: entry.key, v: entry.description })),
+			}),
+		}, `help-${section.title}`),
+	);
+}
+
+interface KeyEventLike {
+	id?: string;
+	key?: string;
+	raw?: string;
+	text?: string;
+	kind?: string;
+	ctrl?: boolean;
+	alt?: boolean;
+	meta?: boolean;
+}
+
+export interface WatchDashboardController {
+	selectTab: (tab: WatchDashboardTab) => void;
+}
+
+export interface WatchDashboardOptions {
+	initialTab?: WatchDashboardTab;
+	requestRender?: () => void;
+	onController?: (ctrl: WatchDashboardController) => void;
+}
+
+export function renderWatchDashboard(
+	state: WatchState | undefined,
 	now: number,
 	onAction: (action: WatchAction) => void,
 	onClose: () => void,
+	options?: WatchDashboardOptions,
 	rt: JsxRuntime | undefined = hostRuntime,
 	keybindings?: KeybindingsLike,
 ): unknown {
 	if (!rt) return undefined;
-	return renderWatchOverlayLive(() => state, () => now, onAction, onClose, rt, keybindings);
+	return renderWatchDashboardLive(() => state, () => now, onAction, onClose, options, rt, keybindings);
 }
 
-export function renderWatchOverlayLive(
+export function renderWatchDashboardLive(
 	getState: () => WatchState | undefined,
 	getNow: () => number,
 	onAction: (action: WatchAction) => void,
 	onClose: () => void,
+	options?: WatchDashboardOptions,
 	rt: JsxRuntime | undefined = hostRuntime,
 	keybindings?: KeybindingsLike,
 ): unknown {
 	if (!rt) return undefined;
 
-	const buildChildren = () => {
-		const state = getState();
-		if (!state) return [];
-		const now = getNow();
+	const tabRev = createHostSignal(0);
+	let tabRevCount = 0;
+	let activeTab: WatchDashboardTab = options?.initialTab ?? "overview";
+
+	const setTab = (next: WatchDashboardTab) => {
+		if (next === activeTab) return;
+		activeTab = next;
+		tabRevCount++;
+		tabRev?.set(tabRevCount);
+		options?.requestRender?.();
+	};
+	options?.onController?.({ selectTab: setTab });
+
+	const buildOverview = (state: WatchState, now: number): unknown[] => {
 		const prLabel = `${sanitizeLine(state.target.name, 70)}#${state.target.number}`;
-		const sections: unknown[] = [];
-
-		const trustSummary = state.isPrivate
-			? "All reviewers (private repo)"
-			: state.config.allowAuthors.includes("*")
-				? "All reviewers (--allow=*)"
-				: `Collaborators, GitHub bots${state.config.allowAuthors.length ? `, ${state.config.allowAuthors.join(", ")}` : ""}`;
-
-		const readiness = evaluateMergeReadiness(state);
-		const reviewSummary = readiness.approved
-			? "Approved"
-			: state.reviewDecision === "CHANGES_REQUESTED"
-				? "Changes requested"
-				: "Pending review";
-		const ciSummary = state.checksState === "SUCCESS"
-			? "CI green"
-			: state.checksState === "FAILURE" || state.checksState === "ERROR"
-				? "CI failing"
-				: state.checksState === "PENDING" || state.checksState === "EXPECTED"
-					? "CI running"
-					: "CI unknown";
-		const mergeStateSummary = state.mergeStateStatus ? state.mergeStateStatus.toLowerCase() : "unknown";
-
+		const view = summarizeWatchView(state);
+		const { readiness } = view;
 		const authorSuffix = state.prAuthor ? ` (by @${sanitizeLine(state.prAuthor, 30)})` : "";
-		const mergePolicySummary = state.config.mergePolicy !== "off" && !readiness.ownPr && !state.config.allowMergeOthers
-			? `${state.config.mergePolicy} (${readiness.method}) — held: ${readiness.reason}`
-			: state.config.mergePolicy !== "off" && !readiness.ownPr && state.config.allowMergeOthers
-				? `${state.config.mergePolicy} (${readiness.method}) — including ${state.prAuthor ? `@${sanitizeLine(state.prAuthor, 30)}'s PR` : "others' PR"}`
-				: `${state.config.mergePolicy} (${readiness.method})`;
+		const sections: unknown[] = [
+			el(rt, "kv", {
+				items: [
+					{ k: "Pull Request", v: `${prLabel}${authorSuffix} — ${sanitizeLine(state.title, 90)}` },
+					{ k: "Branch", v: `${sanitizeLine(state.branch, 50)} → ${sanitizeLine(state.baseBranch, 30)} @ ${shortOid(state.knownHeadOid)}` },
+					{ k: "Status", v: `${phaseBadgeText(state, now)} (gate: ${state.config.mode}, quiet: ${Math.round(state.config.quietMs / 1000)}s)` },
+					{ k: "Review / CI", v: `${view.review?.full ?? "Pending review"} · ${view.ci?.full ?? "CI unknown"} · ${view.mergeStateLabel}` },
+					{ k: "Merge on ready", v: view.mergePolicy?.full ?? `off (${readiness.method})` },
+					{ k: "Auto-push cap", v: `${state.autoPushCount}/${state.config.maxAutoPushes} (total pushed: ${state.totalPushes})` },
+					{ k: "Auto-trusted", v: view.trustSummary },
+				],
+			}),
+		];
 
-		sections.push(el(rt, "kv", {
-			items: [
-				{ k: "Pull Request", v: `${prLabel}${authorSuffix} — ${sanitizeLine(state.title, 90)}` },
-				{ k: "Branch", v: `${sanitizeLine(state.branch, 50)} → ${sanitizeLine(state.baseBranch, 30)} @ ${shortOid(state.knownHeadOid)}` },
-				{ k: "Status", v: `${phaseBadgeText(state, now)} (gate: ${state.config.mode}, quiet: ${Math.round(state.config.quietMs / 1000)}s)` },
-				{ k: "Review / CI", v: `${reviewSummary} · ${ciSummary} · ${mergeStateSummary}` },
-				{ k: "Merge on ready", v: mergePolicySummary },
-				{ k: "Auto-push cap", v: `${state.autoPushCount}/${state.config.maxAutoPushes} (total pushed: ${state.totalPushes})` },
-				{ k: "Auto-trusted", v: trustSummary },
-			],
-		}));
+		if (state.phase === "paused" && state.pauseReason) {
+			sections.push(el(rt, "text", {
+				spans: [
+					{ t: "! ", s: "warning strong" },
+					{ t: sanitizeLine(state.pauseReason, 180), s: "warning" },
+				],
+			}));
+		}
+		if (state.lastError) {
+			sections.push(el(rt, "text", {
+				spans: [
+					{ t: "× ", s: "error strong" },
+					{ t: sanitizeLine(state.lastError, 180), s: "error" },
+				],
+			}));
+		}
 
 		if (state.phase === "ready_to_merge") {
 			const merging = state.busy?.action === "merge";
@@ -779,7 +872,7 @@ export function renderWatchOverlayLive(
 				variant: "toolbar",
 				children: [
 					btn(rt, "merge", merging ? "Merging…" : `Merge (${readiness.method})`, { variant: "primary", busy: merging, disabled: Boolean(state.busy && !merging) }),
-					btn(rt, "skip", "Keep watching", { disabled: Boolean(state.busy) }),
+					btn(rt, "skip", "Later", { disabled: Boolean(state.busy) }),
 				],
 			}));
 			sections.push(el(rt, "section", {
@@ -829,75 +922,178 @@ export function renderWatchOverlayLive(
 			}));
 		}
 
-		if (state.waves.length > 0) {
-			const waveNodes = state.waves.slice(-5).reverse().map(wave => renderWaveCard(wave, { expanded: true }, rt));
-			sections.push(el(rt, "section", {
-				head: [{ t: `Recent Waves (${state.waves.length})`, s: "strong" }],
-				children: el(rt, "col", { gap: "xs", children: waveNodes }),
-			}));
-		}
-
-		if (state.events.length > 0) {
-			const eventRows = state.events.slice(-10).reverse().map((ev, idx) =>
-				el(rt, "text", {
-					spans: [
-						{ t: `${formatCountdown(Math.max(0, now - ev.at))} ago  `, s: "dim" },
-						{ t: sanitizeLine(ev.text, 120), s: ev.tone },
-					],
-				}, `ev-${idx}`),
-			);
-			sections.push(el(rt, "section", {
-				head: [{ t: "Activity Log", s: "muted strong" }],
-				children: el(rt, "col", { gap: "none", children: eventRows }),
-			}));
-		}
-
-		sections.push(el(rt, "row", {
-			gap: "sm",
-			align: "center",
-			children: [
-				el(rt, "buttons", {
-					variant: "toolbar",
-					children: [
-						btn(rt, "now", state.busy?.action === "now" ? "Polling…" : "Poll now", { busy: state.busy?.action === "now", disabled: Boolean(state.busy && state.busy.action !== "now") }),
-						state.phase === "paused"
-							? btn(rt, "resume", state.busy?.action === "resume" ? "Resuming…" : "Resume", { variant: "primary", busy: state.busy?.action === "resume", disabled: Boolean(state.busy && state.busy.action !== "resume") })
-							: btn(rt, "pause", "Pause", { disabled: Boolean(state.busy) }),
-						btn(rt, "config", "Config", { icon: "sliders" }),
-						btn(rt, "stop", "Stop watch", "danger"),
-						el(rt, "button", { role: "omp.btn", size: "sm", variant: "quiet", text: "Close", keys: ["escape"], actions: { click: "close" } }, "btn-close"),
-					],
-				}),
-			],
-		}));
-
 		return sections;
 	};
 
-	const initial = getState();
-	const initialLabel = initial ? `${sanitizeLine(initial.target.name, 70)}#${initial.target.number}` : "PR Watch";
+	const buildWaves = (state: WatchState): unknown[] => {
+		if (state.waves.length === 0) {
+			return [el(rt, "text", { spans: [{ t: "No triage waves recorded yet.", s: "muted" }] })];
+		}
+		return state.waves.slice(-5).reverse().map(wave => {
+			const stats = summarizeWave(wave);
+			const summaryParts: string[] = [];
+			if (stats.fixed > 0) summaryParts.push(`${stats.fixed} fixed`);
+			if (stats.needsYou > 0) summaryParts.push(`${stats.needsYou} needs you`);
+			if (stats.declined > 0) summaryParts.push(`${stats.declined} declined`);
+			if (stats.questions > 0) summaryParts.push(`${stats.questions} answered`);
+			if (stats.failed > 0) summaryParts.push(`${stats.failed} failed`);
+			if (wave.pushedOid) summaryParts.push(`pushed ${shortOid(wave.pushedOid)}`);
+			const headSpans: Span[] = [
+				{ t: `Wave #${wave.waveNumber}`, s: `${stats.tone} strong` },
+				...(summaryParts.length > 0 ? [{ t: ` · ${summaryParts.join(" · ")}`, s: "muted" }] : []),
+			];
+			return el(rt, "section", {
+				head: headSpans,
+				children: el(rt, "col", { gap: "xs", children: renderWaveVerdictRows(wave, true, rt) }),
+			}, `dash-wave-${wave.waveNumber}`);
+		});
+	};
+
+	const buildActivity = (state: WatchState, now: number): unknown[] => {
+		if (state.events.length === 0) {
+			return [el(rt, "text", { spans: [{ t: "No activity recorded yet.", s: "muted" }] })];
+		}
+		const eventRows = state.events.slice(-20).reverse().map((ev, idx) =>
+			el(rt, "text", {
+				spans: [
+					{ t: `${formatCountdown(Math.max(0, now - ev.at))} ago  `, s: "dim" },
+					{ t: sanitizeLine(ev.text, 120), s: ev.tone },
+				],
+			}, `ev-${idx}`),
+		);
+		return [el(rt, "col", { gap: "none", children: eventRows })];
+	};
+
+	const buildChildren = (): unknown[] => {
+		tabRev?.();
+		const state = getState();
+		const now = getNow();
+		if (!state) {
+			return [
+				el(rt, "col", { role: "omp.report.body", gap: "sm", children: renderHelpSections(rt) }),
+				el(rt, "row", {
+					role: "omp.actions",
+					gap: "sm",
+					align: "center",
+					justify: "between",
+					wrap: true,
+					children: [
+						el(rt, "text", { spans: [{ t: "Esc, q, or Enter to close", s: "dim" }] }),
+						el(rt, "buttons", {
+							variant: "toolbar",
+							children: [
+								el(rt, "button", {
+									role: "omp.btn",
+									size: "sm",
+									variant: "primary",
+									text: "Close",
+									keys: ["escape", "enter"],
+									actions: { click: "close" },
+								}, "btn-help-close"),
+							],
+						}),
+					],
+				}),
+			];
+		}
+
+		const tabItems = [
+			{ id: "overview", label: "Overview" },
+			{ id: "waves", label: state.waves.length > 0 ? `Waves (${state.waves.length})` : "Waves" },
+			{ id: "activity", label: state.events.length > 0 ? `Activity (${state.events.length})` : "Activity" },
+			{ id: "help", label: "Help" },
+		];
+
+		let body: unknown[];
+		switch (activeTab) {
+			case "waves": body = buildWaves(state); break;
+			case "activity": body = buildActivity(state, now); break;
+			case "help": body = renderHelpSections(rt); break;
+			default: body = buildOverview(state, now); break;
+		}
+
+		return [
+			el(rt, "tabs", {
+				variant: "underline",
+				active: activeTab,
+				items: tabItems,
+				onSelect: (id: string) => {
+					if (isDashboardTab(id)) setTab(id);
+				},
+			}, "watch-dashboard-tabs"),
+			el(rt, "col", { gap: "sm", children: body }),
+			el(rt, "col", {
+				gap: "none",
+				children: [
+					el(rt, "buttons", {
+						variant: "toolbar",
+						children: [
+							btn(rt, "now", state.busy?.action === "now" ? "Polling…" : "Poll now", { busy: state.busy?.action === "now", disabled: Boolean(state.busy && state.busy.action !== "now") }),
+							state.phase === "paused"
+								? btn(rt, "resume", state.busy?.action === "resume" ? "Resuming…" : "Resume", { variant: "primary", busy: state.busy?.action === "resume", disabled: Boolean(state.busy && state.busy.action !== "resume") })
+								: btn(rt, "pause", "Pause", { disabled: Boolean(state.busy) }),
+							btn(rt, "config", "Config", { icon: "sliders" }),
+							btn(rt, "stop", "Stop", "danger"),
+							el(rt, "button", { role: "omp.btn", size: "sm", variant: "quiet", text: "Close", keys: ["escape"], actions: { click: "close" } }, "btn-close"),
+						],
+					}),
+					el(rt, "text", { spans: [{ t: "Tab / ← / → switch tabs · 1–4 jump · Esc / q close", s: "dim" }] }),
+				],
+			}),
+		];
+	};
+
+	const stepTab = (delta: -1 | 1) => {
+		const idx = Math.max(0, DASHBOARD_TABS.indexOf(activeTab));
+		setTab(DASHBOARD_TABS[(idx + delta + DASHBOARD_TABS.length) % DASHBOARD_TABS.length]);
+	};
+
 	return el(rt, "card", {
 		role: "omp.app.pr_watch",
 		tone: () => {
+			tabRev?.();
 			const s = getState();
-			return s ? (s.busy ? "info" : phaseTone(s.phase)) : "muted";
+			return s ? (s.busy ? "info" : phaseTone(s.phase)) : "accent";
 		},
 		head: () => {
+			tabRev?.();
 			const s = getState();
-			const label = s ? `${sanitizeLine(s.target.name, 70)}#${s.target.number}` : initialLabel;
-			return [{ t: `PR Watch Dashboard · ${label}`, s: "toolTitle strong" }];
+			if (!s) return [{ t: "PR Watch · /watch Help", s: "toolTitle strong" }];
+			const label = `${sanitizeLine(s.target.name, 70)}#${s.target.number}`;
+			return [{ t: `PR Watch · ${label}`, s: "toolTitle strong" }];
 		},
-		onKey: (ev: { id?: string; key?: string; raw?: string; kind?: string }) => {
-			if (ev?.kind === "release") return false;
-			if (
-				keybindings?.matches?.(ev, "tui.select.cancel")
-				|| ev?.id === "escape"
-				|| ev?.key === "escape"
-				|| ev?.raw === "\x1b"
-				|| ev?.raw === "q"
-			) {
+		onKey: (ev: KeyEventLike) => {
+			if (!ev || ev.kind === "release") return false;
+			const isCancel = Boolean(keybindings?.matches?.(ev, "tui.select.cancel"))
+				|| ev.id === "escape"
+				|| ev.key === "escape"
+				|| ev.raw === "\x1b";
+			if (isCancel || ev.raw === "q") {
 				onClose();
 				return true;
+			}
+			const state = getState();
+			if (!state) {
+				if (ev.id === "enter" || ev.key === "enter" || ev.raw === "\r" || ev.raw === "\n") {
+					onClose();
+					return true;
+				}
+				return false;
+			}
+			if (ev.id === "tab" || ev.key === "tab" || ev.id === "right" || ev.key === "right") {
+				stepTab(1);
+				return true;
+			}
+			if (ev.id === "shift+tab" || ev.key === "shift+tab" || ev.id === "left" || ev.key === "left") {
+				stepTab(-1);
+				return true;
+			}
+			if (!ev.ctrl && !ev.alt && !ev.meta) {
+				const ch = ev.text ?? ev.raw;
+				if (ch === "1" || ch === "2" || ch === "3" || ch === "4") {
+					setTab(DASHBOARD_TABS[Number(ch) - 1]);
+					return true;
+				}
 			}
 			return false;
 		},
@@ -920,6 +1116,14 @@ const POLL_PRESETS_SEC = [15, 30, 60, 120, 300];
 const MAX_WAIT_PRESETS_SEC = [60, 120, 300, 600, 900, 1800];
 const MAX_PUSHES_PRESETS = [0, 1, 3, 5, 10, 20, 50];
 
+const ALL_MERGE_METHOD_OPTIONS: ReadonlyArray<{ value: MergeMethod; label: string; detail: string }> = [
+	{ value: "squash", label: "Squash", detail: "Squash commits into one commit on base branch" },
+	{ value: "merge", label: "Merge", detail: "Create a merge commit" },
+	{ value: "rebase", label: "Rebase", detail: "Rebase and fast-forward commits onto base branch" },
+];
+
+const PREFS_TERM_HINT = "↑/↓ move · PgUp/PgDn section · ←/→ step · Enter/Space edit · r reset · Esc/q close";
+
 function formatPresetDuration(seconds: number): string {
 	const rounded = Math.max(1, Math.round(seconds));
 	if (rounded < 60) return `${rounded}s`;
@@ -934,13 +1138,6 @@ function buildPresetLabels(presets: readonly number[], current: number, fmt: (n:
 	return labels;
 }
 
-function stepPresetValue(presets: readonly number[], current: number, delta: -1 | 1): number {
-	const values = [...new Set([...presets, current])].sort((a, b) => a - b);
-	const idx = Math.max(0, values.indexOf(current));
-	const nextIdx = Math.max(0, Math.min(values.length - 1, idx + delta));
-	return values[nextIdx] ?? current;
-}
-
 function customAllowedAuthors(allowAuthors: readonly string[]): string[] {
 	return allowAuthors.filter(a => a !== "*");
 }
@@ -949,7 +1146,7 @@ interface PrefsControl {
 	k: "choice" | "number" | "switch" | "text" | "action";
 	value?: unknown;
 	on?: boolean;
-	options?: Array<{ value: string; label: string; detail?: string }>;
+	options?: ReadonlyArray<{ value: string; label: string; detail?: string }>;
 	min?: number;
 	max?: number;
 	step?: number;
@@ -983,15 +1180,374 @@ interface PrefsEditingState {
 	cursor?: number;
 }
 
-interface KeyEventLike {
-	id?: string;
-	key?: string;
-	raw?: string;
-	text?: string;
-	kind?: string;
-	ctrl?: boolean;
-	alt?: boolean;
-	meta?: boolean;
+interface ConfigRenderCtx {
+	readonly ownPr: boolean;
+	readonly prAuthorLabel: string;
+	readonly effectiveMergeMethod: MergeMethod;
+	readonly privateReason: string | undefined;
+	readonly customAuthors: string[];
+	readonly configChanges: number;
+}
+
+interface WatchPrefDef {
+	readonly id: string;
+	readonly visible?: (state: WatchState, ownPr: boolean) => boolean;
+	readonly isChanged?: (state: WatchState) => boolean;
+	readonly buildRow: (state: WatchState, ctx: ConfigRenderCtx) => PrefsRow;
+	readonly apply?: (state: WatchState, value: unknown) => WatchConfigPatch | "toggle_compact" | undefined;
+	readonly resetPatch?: WatchConfigPatch;
+}
+
+interface WatchPrefSectionDef {
+	readonly id: string;
+	readonly title: string;
+	readonly rows: readonly WatchPrefDef[];
+}
+
+function parseNumericSec(value: unknown): number | undefined {
+	const sec = typeof value === "number" ? value : Number(value);
+	return Number.isFinite(sec) ? Math.round(sec) * 1000 : undefined;
+}
+
+const WATCH_PREF_SECTIONS: readonly WatchPrefSectionDef[] = [
+	{
+		id: "gate",
+		title: "Gate & Automation",
+		rows: [
+			{
+				id: "mode",
+				isChanged: s => s.config.mode !== DEFAULT_WATCH_CONFIG.mode,
+				resetPatch: { mode: DEFAULT_WATCH_CONFIG.mode },
+				buildRow: s => ({
+					id: "mode",
+					label: "Gate mode",
+					hint: s.config.mode === "auto"
+						? "Auto-posts replies, resolves fixed/outdated threads, and pushes verified simple fixes."
+						: "Stages replies and pushes for /watch approve before changing GitHub.",
+					changed: s.config.mode !== DEFAULT_WATCH_CONFIG.mode,
+					defaultLabel: "Ask",
+					control: {
+						k: "choice",
+						value: s.config.mode,
+						options: [
+							{ value: "ask", label: "Ask", detail: "Approve before pushing or commenting" },
+							{ value: "auto", label: "Auto", detail: "Auto-reply, resolve fixed, push simple fixes" },
+						],
+					},
+				}),
+				apply: (_s, value) => value === "ask" || value === "auto" ? { mode: value } : undefined,
+			},
+			{
+				id: "mergePolicy",
+				isChanged: s => s.config.mergePolicy !== DEFAULT_WATCH_CONFIG.mergePolicy,
+				resetPatch: { mergePolicy: DEFAULT_WATCH_CONFIG.mergePolicy },
+				buildRow: (s, ctx) => ({
+					id: "mergePolicy",
+					label: "Merge when ready",
+					hint: !ctx.ownPr && !s.config.allowMergeOthers
+						? `Held: PR authored by ${ctx.prAuthorLabel} — enable "${s.prAuthor ? `Allow merging ${ctx.prAuthorLabel}'s PR` : "Allow merging others' PR"}" below or run /watch merge explicitly.`
+						: s.config.mergePolicy === "auto"
+							? `Auto-merges (${ctx.effectiveMergeMethod}) and stops watching once approved with green CI & 0 open threads.`
+							: s.config.mergePolicy === "ask"
+								? "Prompts with a Merge button & alert once approved with green CI & 0 open threads."
+								: "Keep watching without prompting or merging after approval (own PRs only by default).",
+					changed: s.config.mergePolicy !== DEFAULT_WATCH_CONFIG.mergePolicy,
+					defaultLabel: "Off",
+					control: {
+						k: "choice",
+						value: s.config.mergePolicy,
+						options: [
+							{ value: "off", label: "Off", detail: "Keep watching without merging" },
+							{ value: "ask", label: "Ask", detail: "Prompt & notify when approved with green CI" },
+							{ value: "auto", label: "Auto", detail: "Merge & stop automatically when approved with green CI" },
+						],
+					},
+				}),
+				apply: (_s, value) => value === "off" || value === "ask" || value === "auto" ? { mergePolicy: value } : undefined,
+			},
+			{
+				id: "allowMergeOthers",
+				visible: (_s, ownPr) => !ownPr,
+				isChanged: s => s.config.allowMergeOthers !== DEFAULT_WATCH_CONFIG.allowMergeOthers,
+				resetPatch: { allowMergeOthers: DEFAULT_WATCH_CONFIG.allowMergeOthers },
+				buildRow: (s, ctx) => ({
+					id: "allowMergeOthers",
+					label: s.prAuthor ? `Allow merging ${ctx.prAuthorLabel}'s PR` : "Allow merging others' PR",
+					hint: "Off by default so approving someone else's PR won't auto-merge it. Explicit /watch merge always works.",
+					changed: s.config.allowMergeOthers !== DEFAULT_WATCH_CONFIG.allowMergeOthers,
+					defaultLabel: "Off",
+					control: { k: "switch", on: s.config.allowMergeOthers },
+				}),
+				apply: (_s, value) => ({ allowMergeOthers: value === true }),
+			},
+			{
+				id: "mergeMethod",
+				isChanged: s => s.config.mergeMethod !== DEFAULT_WATCH_CONFIG.mergeMethod,
+				resetPatch: { mergeMethod: DEFAULT_WATCH_CONFIG.mergeMethod },
+				buildRow: (s, ctx) => {
+					const allowedMethods = s.allowedMergeMethods && s.allowedMergeMethods.length > 0
+						? ALL_MERGE_METHOD_OPTIONS.filter(o => s.allowedMergeMethods!.includes(o.value))
+						: ALL_MERGE_METHOD_OPTIONS;
+					const disabled = s.allowedMergeMethods?.length === 0
+						? "Repository disallows merging"
+						: s.allowedMergeMethods?.length === 1
+							? `Only ${s.allowedMergeMethods[0]} merge is allowed on this repository`
+							: undefined;
+					return {
+						id: "mergeMethod",
+						label: "Merge method",
+						hint: disabled ? undefined : "Strategy used by Merge when ready and /watch merge.",
+						disabled,
+						changed: s.config.mergeMethod !== DEFAULT_WATCH_CONFIG.mergeMethod,
+						defaultLabel: "Squash",
+						control: { k: "choice", value: ctx.effectiveMergeMethod, options: allowedMethods },
+					};
+				},
+				apply: (_s, value) => value === "squash" || value === "merge" || value === "rebase" ? { mergeMethod: value } : undefined,
+			},
+			{
+				id: "maxAutoPushes",
+				isChanged: s => s.config.maxAutoPushes !== DEFAULT_WATCH_CONFIG.maxAutoPushes,
+				resetPatch: { maxAutoPushes: DEFAULT_WATCH_CONFIG.maxAutoPushes },
+				buildRow: s => ({
+					id: "maxAutoPushes",
+					label: "Auto-push cap",
+					hint: `Used ${s.autoPushCount}/${s.config.maxAutoPushes} in this watch. Set to 0 to hold all pushes for approval.`,
+					changed: s.config.maxAutoPushes !== DEFAULT_WATCH_CONFIG.maxAutoPushes,
+					defaultLabel: String(DEFAULT_WATCH_CONFIG.maxAutoPushes),
+					control: {
+						k: "number",
+						value: s.config.maxAutoPushes,
+						min: 0,
+						max: 50,
+						step: 1,
+						labels: buildPresetLabels(MAX_PUSHES_PRESETS, s.config.maxAutoPushes, n => (n === 0 ? "0 (off)" : String(n))),
+					},
+				}),
+				apply: (_s, value) => {
+					const num = typeof value === "number" ? value : Number(value);
+					return Number.isFinite(num) ? { maxAutoPushes: Math.round(num) } : undefined;
+				},
+			},
+		],
+	},
+	{
+		id: "timing",
+		title: "Timing & Coalescing",
+		rows: [
+			{
+				id: "quietMs",
+				isChanged: s => s.config.quietMs !== DEFAULT_WATCH_CONFIG.quietMs,
+				resetPatch: { quietMs: DEFAULT_WATCH_CONFIG.quietMs },
+				buildRow: s => {
+					const sec = Math.round(s.config.quietMs / 1000);
+					return {
+						id: "quietMs",
+						label: "Quiet window",
+						hint: "Wait this long after the last new comment before waking the agent.",
+						changed: s.config.quietMs !== DEFAULT_WATCH_CONFIG.quietMs,
+						defaultLabel: formatPresetDuration(DEFAULT_WATCH_CONFIG.quietMs / 1000),
+						control: {
+							k: "number",
+							value: sec,
+							min: 5,
+							max: 1800,
+							step: 15,
+							labels: buildPresetLabels(QUIET_PRESETS_SEC, sec, formatPresetDuration),
+						},
+					};
+				},
+				apply: (_s, value) => {
+					const ms = parseNumericSec(value);
+					return ms !== undefined ? { quietMs: ms } : undefined;
+				},
+			},
+			{
+				id: "pollMs",
+				isChanged: s => s.config.pollMs !== DEFAULT_WATCH_CONFIG.pollMs,
+				resetPatch: { pollMs: DEFAULT_WATCH_CONFIG.pollMs },
+				buildRow: s => {
+					const sec = Math.round(s.config.pollMs / 1000);
+					return {
+						id: "pollMs",
+						label: "Poll interval",
+						hint: "How often to poll GitHub while idle (coalescing polls at <= 15s).",
+						changed: s.config.pollMs !== DEFAULT_WATCH_CONFIG.pollMs,
+						defaultLabel: formatPresetDuration(DEFAULT_WATCH_CONFIG.pollMs / 1000),
+						control: {
+							k: "number",
+							value: sec,
+							min: 5,
+							max: 600,
+							step: 15,
+							labels: buildPresetLabels(POLL_PRESETS_SEC, sec, formatPresetDuration),
+						},
+					};
+				},
+				apply: (_s, value) => {
+					const ms = parseNumericSec(value);
+					return ms !== undefined ? { pollMs: ms } : undefined;
+				},
+			},
+			{
+				id: "maxWaitMs",
+				isChanged: s => s.config.maxWaitMs !== DEFAULT_WATCH_CONFIG.maxWaitMs,
+				resetPatch: { maxWaitMs: DEFAULT_WATCH_CONFIG.maxWaitMs },
+				buildRow: s => {
+					const sec = Math.round(s.config.maxWaitMs / 1000);
+					return {
+						id: "maxWaitMs",
+						label: "Max coalesce wait",
+						hint: "Hard cap before flushing a wave even if comments keep arriving (>= quiet window).",
+						changed: s.config.maxWaitMs !== DEFAULT_WATCH_CONFIG.maxWaitMs,
+						defaultLabel: formatPresetDuration(DEFAULT_WATCH_CONFIG.maxWaitMs / 1000),
+						control: {
+							k: "number",
+							value: sec,
+							min: 10,
+							max: 1800,
+							step: 60,
+							labels: buildPresetLabels(MAX_WAIT_PRESETS_SEC, sec, formatPresetDuration),
+						},
+					};
+				},
+				apply: (_s, value) => {
+					const ms = parseNumericSec(value);
+					return ms !== undefined ? { maxWaitMs: ms } : undefined;
+				},
+			},
+		],
+	},
+	{
+		id: "trust",
+		title: "Reviewer Trust",
+		rows: [
+			{
+				id: "trustAll",
+				isChanged: s => !s.isPrivate && s.config.allowAuthors.includes("*"),
+				resetPatch: { allowAuthors: [] },
+				buildRow: (s, ctx) => ({
+					id: "trustAll",
+					label: "Trust all reviewers",
+					hint: ctx.privateReason ? undefined : "Auto-trust external public-PR reviewers in auto mode (adds * to allow list).",
+					disabled: ctx.privateReason,
+					changed: !s.isPrivate && s.config.allowAuthors.includes("*"),
+					defaultLabel: "Off",
+					control: { k: "switch", on: s.isPrivate === true || s.config.allowAuthors.includes("*") },
+				}),
+				apply: (s, value) => {
+					const custom = customAllowedAuthors(s.config.allowAuthors);
+					return { allowAuthors: value === true ? ["*", ...custom] : custom };
+				},
+			},
+			{
+				id: "allowAuthors",
+				isChanged: s => !s.isPrivate && customAllowedAuthors(s.config.allowAuthors).length > 0,
+				resetPatch: { allowAuthors: [] },
+				buildRow: (s, ctx) => ({
+					id: "allowAuthors",
+					label: "Trusted logins",
+					hint: ctx.privateReason ? undefined : "Comma-separated extra GitHub logins trusted on public PRs (collaborators and bots are always trusted).",
+					disabled: ctx.privateReason,
+					changed: !s.isPrivate && ctx.customAuthors.length > 0,
+					defaultLabel: "None",
+					control: {
+						k: "text",
+						value: ctx.customAuthors.join(", "),
+						placeholder: "alice, bob",
+						mono: true,
+					},
+				}),
+				apply: (s, value) => {
+					const keepWildcard = s.config.allowAuthors.includes("*");
+					if (value === null) return { allowAuthors: keepWildcard ? ["*"] : [] };
+					if (typeof value !== "string") return undefined;
+					const parsed = value
+						.split(/[,\s]+/)
+						.map(tok => tok.trim().replace(/^@/, "").toLowerCase())
+						.filter(tok => tok.length > 0 && !tok.startsWith("-"));
+					return { allowAuthors: keepWildcard ? ["*", ...parsed] : parsed };
+				},
+			},
+		],
+	},
+	{
+		id: "actions",
+		title: "Display & Actions",
+		rows: [
+			{
+				id: "compact",
+				buildRow: s => ({
+					id: "compact",
+					label: "Compact dock card",
+					hint: "Collapse the watch card above the composer to a single status strip.",
+					changed: s.collapsed,
+					defaultLabel: "Off",
+					control: { k: "switch", on: s.collapsed },
+				}),
+				apply: (s, value) => ((value === true) !== s.collapsed ? "toggle_compact" : undefined),
+			},
+			{
+				id: "details",
+				buildRow: () => ({
+					id: "details",
+					label: "Watch dashboard",
+					hint: "Inspect recent waves, pending approvals, and the full activity log.",
+					control: { k: "action", act: "details", label: "Open details…" },
+				}),
+			},
+			{
+				id: "reset_all",
+				buildRow: (_s, ctx) => ({
+					id: "reset_all",
+					label: "Restore defaults",
+					hint: "Reset gate mode, timers, push cap, and trust overrides for this watch.",
+					disabled: ctx.configChanges === 0 ? "Already using default watch settings" : undefined,
+					control: { k: "action", act: "reset_all", label: "Reset all" },
+				}),
+			},
+		],
+	},
+];
+
+const PREF_DEF_BY_ID = new Map<string, WatchPrefDef>(
+	WATCH_PREF_SECTIONS.flatMap(section => section.rows.map(def => [def.id, def] as const)),
+);
+
+const FULL_RESET_PATCH: WatchConfigPatch = Object.assign(
+	{},
+	...WATCH_PREF_SECTIONS.flatMap(section => section.rows.map(def => def.resetPatch ?? {})),
+);
+
+function stepControlValue(control: PrefsControl, delta: -1 | 1): unknown {
+	switch (control.k) {
+		case "switch":
+			return delta > 0;
+		case "choice": {
+			const opts = control.options ?? [];
+			if (opts.length === 0) return undefined;
+			const idx = Math.max(0, opts.findIndex(o => o.value === control.value));
+			return opts[Math.max(0, Math.min(opts.length - 1, idx + delta))]?.value;
+		}
+		case "number": {
+			if (control.labels) {
+				const values = Object.keys(control.labels).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+				if (values.length > 0) {
+					const cur = Number(control.value);
+					const idx = Math.max(0, values.indexOf(cur));
+					return values[Math.max(0, Math.min(values.length - 1, idx + delta))];
+				}
+			}
+			const cur = Number(control.value);
+			if (!Number.isFinite(cur)) return undefined;
+			const next = cur + delta * (control.step ?? 1);
+			const min = control.min ?? -Infinity;
+			const max = control.max ?? Infinity;
+			return Math.max(min, Math.min(max, next));
+		}
+		default:
+			return undefined;
+	}
 }
 
 export interface WatchConfigOverlayCallbacks {
@@ -1032,236 +1588,31 @@ export function renderWatchConfigOverlayLive(
 
 	const countConfigChanges = (state: WatchState): number => {
 		let count = 0;
-		if (state.config.mode !== DEFAULT_WATCH_CONFIG.mode) count++;
-		if (state.config.mergePolicy !== DEFAULT_WATCH_CONFIG.mergePolicy) count++;
-		if (state.config.mergeMethod !== DEFAULT_WATCH_CONFIG.mergeMethod) count++;
-		if (state.config.allowMergeOthers !== DEFAULT_WATCH_CONFIG.allowMergeOthers) count++;
-		if (state.config.maxAutoPushes !== DEFAULT_WATCH_CONFIG.maxAutoPushes) count++;
-		if (state.config.quietMs !== DEFAULT_WATCH_CONFIG.quietMs) count++;
-		if (state.config.pollMs !== DEFAULT_WATCH_CONFIG.pollMs) count++;
-		if (state.config.maxWaitMs !== DEFAULT_WATCH_CONFIG.maxWaitMs) count++;
-		if (!state.isPrivate && state.config.allowAuthors.includes("*")) count++;
-		if (!state.isPrivate && customAllowedAuthors(state.config.allowAuthors).length > 0) count++;
+		for (const section of WATCH_PREF_SECTIONS) {
+			for (const def of section.rows) {
+				if (def.isChanged?.(state)) count++;
+			}
+		}
 		return count;
 	};
 
 	const buildSections = (state: WatchState): PrefsSection[] => {
-		const quietSec = Math.round(state.config.quietMs / 1000);
-		const pollSec = Math.round(state.config.pollMs / 1000);
-		const maxWaitSec = Math.round(state.config.maxWaitMs / 1000);
-		const trustAll = state.isPrivate === true || state.config.allowAuthors.includes("*");
-		const customAuthors = customAllowedAuthors(state.config.allowAuthors);
-		const configChanges = countConfigChanges(state);
-		const privateReason = state.isPrivate ? "Private repository — all reviewers are already auto-trusted" : undefined;
 		const ownPr = isPrAuthoredByViewer(state);
-		const prAuthorLabel = state.prAuthor ? `@${sanitizeLine(state.prAuthor, 24)}` : "another user";
-		const effectiveMergeMethod = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
-		const allMethodOptions: Array<{ value: MergeMethod; label: string; detail: string }> = [
-			{ value: "squash", label: "Squash", detail: "Squash commits into one commit on base branch" },
-			{ value: "merge", label: "Merge", detail: "Create a merge commit" },
-			{ value: "rebase", label: "Rebase", detail: "Rebase and fast-forward commits onto base branch" },
-		];
-		const allowedMethods = state.allowedMergeMethods && state.allowedMergeMethods.length > 0
-			? allMethodOptions.filter(o => state.allowedMergeMethods!.includes(o.value))
-			: allMethodOptions;
-		const mergeMethodDisabled = state.allowedMergeMethods?.length === 0
-			? "Repository disallows merging"
-			: state.allowedMergeMethods?.length === 1
-				? `Only ${state.allowedMergeMethods[0]} merge is allowed on this repository`
-				: undefined;
-
-		return [
-			{
-				id: "gate",
-				title: "Gate & Automation",
-				rows: [
-					{
-						id: "mode",
-						label: "Gate mode",
-						hint: state.config.mode === "auto"
-							? "Auto-posts replies, resolves fixed/outdated threads, and pushes verified simple fixes."
-							: "Stages replies and pushes for /watch approve before changing GitHub.",
-						changed: state.config.mode !== DEFAULT_WATCH_CONFIG.mode,
-						defaultLabel: "Ask",
-						control: {
-							k: "choice",
-							value: state.config.mode,
-							options: [
-								{ value: "ask", label: "Ask", detail: "Approve before pushing or commenting" },
-								{ value: "auto", label: "Auto", detail: "Auto-reply, resolve fixed, push simple fixes" },
-							],
-						},
-					},
-					{
-						id: "mergePolicy",
-						label: "Merge when ready",
-						hint: !ownPr && !state.config.allowMergeOthers
-							? `Held: PR authored by ${prAuthorLabel} — enable "${state.prAuthor ? `Allow merging ${prAuthorLabel}'s PR` : "Allow merging others' PR"}" below or run /watch merge explicitly.`
-							: state.config.mergePolicy === "auto"
-								? `Auto-merges (${effectiveMergeMethod}) and stops watching once approved with green CI & 0 open threads.`
-								: state.config.mergePolicy === "ask"
-									? "Prompts with a Merge button & alert once approved with green CI & 0 open threads."
-									: "Keep watching without prompting or merging after approval (own PRs only by default).",
-						changed: state.config.mergePolicy !== DEFAULT_WATCH_CONFIG.mergePolicy,
-						defaultLabel: "Off",
-						control: {
-							k: "choice",
-							value: state.config.mergePolicy,
-							options: [
-								{ value: "off", label: "Off", detail: "Keep watching without merging" },
-								{ value: "ask", label: "Ask", detail: "Prompt & notify when approved with green CI" },
-								{ value: "auto", label: "Auto", detail: "Merge & stop automatically when approved with green CI" },
-							],
-						},
-					},
-					...(!ownPr
-						? [{
-							id: "allowMergeOthers",
-							label: state.prAuthor ? `Allow merging ${prAuthorLabel}'s PR` : "Allow merging others' PR",
-							hint: "Off by default so approving someone else's PR won't auto-merge it. Explicit /watch merge always works.",
-							changed: state.config.allowMergeOthers !== DEFAULT_WATCH_CONFIG.allowMergeOthers,
-							defaultLabel: "Off",
-							control: { k: "switch" as const, on: state.config.allowMergeOthers },
-						}]
-						: []),
-					{
-						id: "mergeMethod",
-						label: "Merge method",
-						hint: mergeMethodDisabled ? undefined : "Strategy used by Merge when ready and /watch merge.",
-						disabled: mergeMethodDisabled,
-						changed: state.config.mergeMethod !== DEFAULT_WATCH_CONFIG.mergeMethod,
-						defaultLabel: "Squash",
-						control: {
-							k: "choice",
-							value: effectiveMergeMethod,
-							options: allowedMethods,
-						},
-					},
-					{
-						id: "maxAutoPushes",
-						label: "Auto-push cap",
-						hint: `Used ${state.autoPushCount}/${state.config.maxAutoPushes} in this watch. Set to 0 to hold all pushes for approval.`,
-						changed: state.config.maxAutoPushes !== DEFAULT_WATCH_CONFIG.maxAutoPushes,
-						defaultLabel: String(DEFAULT_WATCH_CONFIG.maxAutoPushes),
-						control: {
-							k: "number",
-							value: state.config.maxAutoPushes,
-							min: 0,
-							max: 50,
-							step: 1,
-							labels: buildPresetLabels(MAX_PUSHES_PRESETS, state.config.maxAutoPushes, n => (n === 0 ? "0 (off)" : String(n))),
-						},
-					},
-				],
-			},
-			{
-				id: "timing",
-				title: "Timing & Coalescing",
-				rows: [
-					{
-						id: "quietMs",
-						label: "Quiet window",
-						hint: "Wait this long after the last new comment before waking the agent.",
-						changed: state.config.quietMs !== DEFAULT_WATCH_CONFIG.quietMs,
-						defaultLabel: formatPresetDuration(DEFAULT_WATCH_CONFIG.quietMs / 1000),
-						control: {
-							k: "number",
-							value: quietSec,
-							min: 5,
-							max: 1800,
-							step: 15,
-							labels: buildPresetLabels(QUIET_PRESETS_SEC, quietSec, formatPresetDuration),
-						},
-					},
-					{
-						id: "pollMs",
-						label: "Poll interval",
-						hint: "How often to poll GitHub while idle (coalescing polls at <= 15s).",
-						changed: state.config.pollMs !== DEFAULT_WATCH_CONFIG.pollMs,
-						defaultLabel: formatPresetDuration(DEFAULT_WATCH_CONFIG.pollMs / 1000),
-						control: {
-							k: "number",
-							value: pollSec,
-							min: 5,
-							max: 600,
-							step: 15,
-							labels: buildPresetLabels(POLL_PRESETS_SEC, pollSec, formatPresetDuration),
-						},
-					},
-					{
-						id: "maxWaitMs",
-						label: "Max coalesce wait",
-						hint: "Hard cap before flushing a wave even if comments keep arriving (>= quiet window).",
-						changed: state.config.maxWaitMs !== DEFAULT_WATCH_CONFIG.maxWaitMs,
-						defaultLabel: formatPresetDuration(DEFAULT_WATCH_CONFIG.maxWaitMs / 1000),
-						control: {
-							k: "number",
-							value: maxWaitSec,
-							min: 10,
-							max: 1800,
-							step: 60,
-							labels: buildPresetLabels(MAX_WAIT_PRESETS_SEC, maxWaitSec, formatPresetDuration),
-						},
-					},
-				],
-			},
-			{
-				id: "trust",
-				title: "Reviewer Trust",
-				rows: [
-					{
-						id: "trustAll",
-						label: "Trust all reviewers",
-						hint: privateReason ? undefined : "Auto-trust external public-PR reviewers in auto mode (adds * to allow list).",
-						disabled: privateReason,
-						changed: !state.isPrivate && state.config.allowAuthors.includes("*"),
-						defaultLabel: "Off",
-						control: { k: "switch", on: trustAll },
-					},
-					{
-						id: "allowAuthors",
-						label: "Trusted logins",
-						hint: privateReason ? undefined : "Comma-separated extra GitHub logins trusted on public PRs (collaborators and bots are always trusted).",
-						disabled: privateReason,
-						changed: !state.isPrivate && customAuthors.length > 0,
-						defaultLabel: "None",
-						control: {
-							k: "text",
-							value: customAuthors.join(", "),
-							placeholder: "alice, bob",
-							mono: true,
-						},
-					},
-				],
-			},
-			{
-				id: "actions",
-				title: "Display & Actions",
-				rows: [
-					{
-						id: "compact",
-						label: "Compact dock card",
-						hint: "Collapse the watch card above the composer to a single status strip.",
-						changed: state.collapsed,
-						defaultLabel: "Off",
-						control: { k: "switch", on: state.collapsed },
-					},
-					{
-						id: "details",
-						label: "Watch dashboard",
-						hint: "Inspect recent waves, pending approvals, and the full activity log.",
-						control: { k: "action", act: "details", label: "Open details…" },
-					},
-					{
-						id: "reset_all",
-						label: "Restore defaults",
-						hint: "Reset gate mode, timers, push cap, and trust overrides for this watch.",
-						disabled: configChanges === 0 ? "Already using default watch settings" : undefined,
-						control: { k: "action", act: "reset_all", label: "Reset all" },
-					},
-				],
-			},
-		];
+		const ctx: ConfigRenderCtx = {
+			ownPr,
+			prAuthorLabel: state.prAuthor ? `@${sanitizeLine(state.prAuthor, 24)}` : "another user",
+			effectiveMergeMethod: resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods),
+			privateReason: state.isPrivate ? "Private repository — all reviewers are already auto-trusted" : undefined,
+			customAuthors: customAllowedAuthors(state.config.allowAuthors),
+			configChanges: countConfigChanges(state),
+		};
+		return WATCH_PREF_SECTIONS.map(section => ({
+			id: section.id,
+			title: section.title,
+			rows: section.rows
+				.filter(def => def.visible?.(state, ownPr) ?? true)
+				.map(def => def.buildRow(state, ctx)),
+		}));
 	};
 
 	const findRow = (state: WatchState, rowId: string): PrefsRow | undefined => {
@@ -1272,97 +1623,23 @@ export function renderWatchConfigOverlayLive(
 		return undefined;
 	};
 
-	const allRows = (state: WatchState): PrefsRow[] =>
-		buildSections(state).flatMap(section => section.rows);
-
 	const applyChange = (item: string, value: unknown): void => {
 		const state = getState();
 		if (!state) return;
+		const def = PREF_DEF_BY_ID.get(item);
 		const row = findRow(state, item);
-		if (!row || row.disabled) return;
+		if (!def || !row || row.disabled) return;
 
-		switch (item) {
-			case "mode":
-				if (value === null) {
-					callbacks.onUpdateConfig({ mode: DEFAULT_WATCH_CONFIG.mode });
-				} else if (value === "ask" || value === "auto") {
-					callbacks.onUpdateConfig({ mode: value });
-				}
-				break;
-			case "mergePolicy":
-				if (value === null) {
-					callbacks.onUpdateConfig({ mergePolicy: DEFAULT_WATCH_CONFIG.mergePolicy });
-				} else if (value === "off" || value === "ask" || value === "auto") {
-					callbacks.onUpdateConfig({ mergePolicy: value });
-				}
-				break;
-			case "mergeMethod":
-				if (value === null) {
-					callbacks.onUpdateConfig({ mergeMethod: DEFAULT_WATCH_CONFIG.mergeMethod });
-				} else if (value === "squash" || value === "merge" || value === "rebase") {
-					callbacks.onUpdateConfig({ mergeMethod: value });
-				}
-				break;
-			case "allowMergeOthers":
-				callbacks.onUpdateConfig({ allowMergeOthers: value === true });
-				break;
-			case "maxAutoPushes":
-				if (value === null) {
-					callbacks.onUpdateConfig({ maxAutoPushes: DEFAULT_WATCH_CONFIG.maxAutoPushes });
-				} else {
-					const num = typeof value === "number" ? value : Number(value);
-					if (Number.isFinite(num)) callbacks.onUpdateConfig({ maxAutoPushes: Math.round(num) });
-				}
-				break;
-			case "quietMs":
-				if (value === null) {
-					callbacks.onUpdateConfig({ quietMs: DEFAULT_WATCH_CONFIG.quietMs });
-				} else {
-					const sec = typeof value === "number" ? value : Number(value);
-					if (Number.isFinite(sec)) callbacks.onUpdateConfig({ quietMs: Math.round(sec) * 1000 });
-				}
-				break;
-			case "pollMs":
-				if (value === null) {
-					callbacks.onUpdateConfig({ pollMs: DEFAULT_WATCH_CONFIG.pollMs });
-				} else {
-					const sec = typeof value === "number" ? value : Number(value);
-					if (Number.isFinite(sec)) callbacks.onUpdateConfig({ pollMs: Math.round(sec) * 1000 });
-				}
-				break;
-			case "maxWaitMs":
-				if (value === null) {
-					callbacks.onUpdateConfig({ maxWaitMs: DEFAULT_WATCH_CONFIG.maxWaitMs });
-				} else {
-					const sec = typeof value === "number" ? value : Number(value);
-					if (Number.isFinite(sec)) callbacks.onUpdateConfig({ maxWaitMs: Math.round(sec) * 1000 });
-				}
-				break;
-			case "trustAll": {
-				const custom = customAllowedAuthors(state.config.allowAuthors);
-				const enable = value === true;
-				callbacks.onUpdateConfig({ allowAuthors: enable ? ["*", ...custom] : custom });
-				break;
+		if (value === null && item !== "allowAuthors") {
+			if (def.resetPatch) {
+				callbacks.onUpdateConfig(def.resetPatch);
+			} else if (item === "compact" && state.collapsed) {
+				callbacks.onAction("compact");
 			}
-			case "allowAuthors": {
-				const keepWildcard = state.config.allowAuthors.includes("*");
-				if (value === null) {
-					callbacks.onUpdateConfig({ allowAuthors: keepWildcard ? ["*"] : [] });
-				} else if (typeof value === "string") {
-					const parsed = value
-						.split(/[,\s]+/)
-						.map(s => s.trim().replace(/^@/, "").toLowerCase())
-						.filter(s => s.length > 0 && !s.startsWith("-"));
-					const next = keepWildcard ? ["*", ...parsed] : parsed;
-					callbacks.onUpdateConfig({ allowAuthors: next });
-				}
-				break;
-			}
-			case "compact": {
-				const wantCompact = value === true;
-				if (wantCompact !== state.collapsed) callbacks.onAction("compact");
-				break;
-			}
+		} else if (def.apply) {
+			const result = def.apply(state, value);
+			if (result === "toggle_compact") callbacks.onAction("compact");
+			else if (result) callbacks.onUpdateConfig(result);
 		}
 
 		if (editing?.row === item) {
@@ -1373,7 +1650,7 @@ export function renderWatchConfigOverlayLive(
 
 	const runAction = (act: string, ev?: { value?: unknown }): void => {
 		if (act === "close" || act === "dismiss") {
-			if (editing && typeof ev?.value === "string" && ev.value === editing.row) {
+			if (editing && (typeof ev?.value !== "string" || ev.value === editing.row)) {
 				editing = undefined;
 				touchLocal();
 				return;
@@ -1382,18 +1659,10 @@ export function renderWatchConfigOverlayLive(
 			return;
 		}
 		if (act === "reset_all") {
+			const state = getState();
+			if (!state || countConfigChanges(state) === 0) return;
 			editing = undefined;
-			callbacks.onUpdateConfig({
-				mode: DEFAULT_WATCH_CONFIG.mode,
-				mergePolicy: DEFAULT_WATCH_CONFIG.mergePolicy,
-				mergeMethod: DEFAULT_WATCH_CONFIG.mergeMethod,
-				allowMergeOthers: DEFAULT_WATCH_CONFIG.allowMergeOthers,
-				quietMs: DEFAULT_WATCH_CONFIG.quietMs,
-				pollMs: DEFAULT_WATCH_CONFIG.pollMs,
-				maxWaitMs: DEFAULT_WATCH_CONFIG.maxWaitMs,
-				maxAutoPushes: DEFAULT_WATCH_CONFIG.maxAutoPushes,
-				allowAuthors: [],
-			});
+			callbacks.onUpdateConfig({ ...FULL_RESET_PATCH, allowAuthors: [] });
 			touchLocal();
 			return;
 		}
@@ -1437,52 +1706,6 @@ export function renderWatchConfigOverlayLive(
 		}
 	};
 
-	const stepFocusedRow = (delta: -1 | 1): boolean => {
-		const state = getState();
-		if (!state) return false;
-		const row = findRow(state, focusedRow);
-		if (!row || row.disabled) return false;
-		switch (row.id) {
-			case "mode":
-				applyChange("mode", delta > 0 ? "auto" : "ask");
-				return true;
-			case "mergePolicy": {
-				const policies = ["off", "ask", "auto"] as const;
-				const idx = Math.max(0, policies.indexOf(state.config.mergePolicy));
-				const next = policies[Math.max(0, Math.min(policies.length - 1, idx + delta))];
-				if (next) applyChange("mergePolicy", next);
-				return true;
-			}
-			case "mergeMethod": {
-				const opts = (row.control.options ?? []).map(o => o.value);
-				if (opts.length === 0) return false;
-				const idx = Math.max(0, opts.indexOf(String(row.control.value ?? "")));
-				const next = opts[Math.max(0, Math.min(opts.length - 1, idx + delta))];
-				if (next) applyChange("mergeMethod", next);
-				return true;
-			}
-			case "maxAutoPushes":
-				applyChange("maxAutoPushes", stepPresetValue(MAX_PUSHES_PRESETS, state.config.maxAutoPushes, delta));
-				return true;
-			case "quietMs":
-				applyChange("quietMs", stepPresetValue(QUIET_PRESETS_SEC, Math.round(state.config.quietMs / 1000), delta));
-				return true;
-			case "pollMs":
-				applyChange("pollMs", stepPresetValue(POLL_PRESETS_SEC, Math.round(state.config.pollMs / 1000), delta));
-				return true;
-			case "maxWaitMs":
-				applyChange("maxWaitMs", stepPresetValue(MAX_WAIT_PRESETS_SEC, Math.round(state.config.maxWaitMs / 1000), delta));
-				return true;
-			case "allowMergeOthers":
-			case "trustAll":
-			case "compact":
-				applyChange(row.id, delta > 0);
-				return true;
-			default:
-				return false;
-		}
-	};
-
 	const isCancelKey = (ev: KeyEventLike): boolean =>
 		Boolean(keybindings?.matches?.(ev, "tui.select.cancel"))
 		|| ev?.id === "escape"
@@ -1492,18 +1715,21 @@ export function renderWatchConfigOverlayLive(
 	const isEnterKey = (ev: KeyEventLike): boolean =>
 		ev?.id === "enter" || ev?.key === "enter" || ev?.raw === "\r" || ev?.raw === "\n";
 
+	// Delegate ↑/↓, PgUp/PgDn, Enter/Space, Esc, and preset-menu navigation to
+	// pi-tui's built-in `prefs` widget; handle only inline text editing, single-page
+	// ←/→ control stepping, single-row reset, and `q` close here.
 	const handleKey = (ev: KeyEventLike): boolean => {
 		if (!ev || ev.kind === "release") return false;
 		const state = getState();
 		if (!state) {
-			if (isCancelKey(ev) || ev.raw === "q") {
+			if (ev.raw === "q") {
 				callbacks.onClose();
 				return true;
 			}
 			return false;
 		}
 
-		// Inline text editor for trusted logins.
+		// Inline text editor for trusted logins (explicitly delegated by widgets/prefs.ts).
 		if (editing?.row === "allowAuthors") {
 			const draft = editing.draft ?? "";
 			const cursor = Math.max(0, Math.min(draft.length, editing.cursor ?? draft.length));
@@ -1569,67 +1795,19 @@ export function renderWatchConfigOverlayLive(
 			return true;
 		}
 
-		// Option popup menu editing (number presets in terminal OMP).
-		if (editing) {
-			const row = findRow(state, editing.row);
-			if (!row) {
-				editing = undefined;
-				touchLocal();
-				return true;
-			}
-			if (isCancelKey(ev)) {
-				editing = undefined;
-				touchLocal();
-				return true;
-			}
-			const optionKeys = row.control.k === "choice"
-				? (row.control.options ?? []).map(o => o.value)
-				: row.control.k === "number" && row.control.labels
-					? Object.keys(row.control.labels).sort((a, b) => Number(a) - Number(b))
-					: [];
-			if (optionKeys.length === 0) return true;
-			const curIdx = Math.max(0, optionKeys.indexOf(editing.option ?? String(row.control.value ?? "")));
-			if (ev.id === "up" || ev.key === "up") {
-				editing = { row: editing.row, option: optionKeys[(curIdx - 1 + optionKeys.length) % optionKeys.length] };
-				touchLocal();
-				return true;
-			}
-			if (ev.id === "down" || ev.key === "down") {
-				editing = { row: editing.row, option: optionKeys[(curIdx + 1) % optionKeys.length] };
-				touchLocal();
-				return true;
-			}
-			if (isEnterKey(ev) || ev.id === "space" || ev.raw === " ") {
-				applyChange(editing.row, optionKeys[curIdx]);
-				editing = undefined;
-				touchLocal();
-				return true;
-			}
-			return true;
-		}
+		// Number preset menus are driven natively by widgets/prefs.ts.
+		if (editing) return false;
 
-		// Top-level navigation & instant keyboard editing.
-		if (isCancelKey(ev) || ev.raw === "q") {
+		if (ev.raw === "q") {
 			callbacks.onClose();
 			return true;
 		}
-		if (ev.id === "up" || ev.key === "up" || ev.id === "down" || ev.key === "down") {
-			const rows = allRows(state);
-			if (rows.length === 0) return true;
-			const idx = Math.max(0, rows.findIndex(r => r.id === focusedRow));
-			const delta = ev.id === "up" || ev.key === "up" ? -1 : 1;
-			focusedRow = rows[(idx + delta + rows.length) % rows.length].id;
-			touchLocal();
-			return true;
-		}
-		if (ev.id === "left" || ev.key === "left") {
-			return stepFocusedRow(-1);
-		}
-		if (ev.id === "right" || ev.key === "right") {
-			return stepFocusedRow(1);
-		}
-		if (isEnterKey(ev) || ev.id === "space" || ev.raw === " ") {
-			activateRow(focusedRow);
+		if (ev.id === "left" || ev.key === "left" || ev.id === "right" || ev.key === "right") {
+			const row = findRow(state, focusedRow);
+			if (!row || row.disabled) return false;
+			const next = stepControlValue(row.control, ev.id === "left" || ev.key === "left" ? -1 : 1);
+			if (next === undefined) return false;
+			applyChange(row.id, next);
 			return true;
 		}
 		if (ev.raw === "r" || ev.id === "backspace" || ev.key === "backspace") {
@@ -1696,6 +1874,7 @@ export function renderWatchConfigOverlayLive(
 			localRev?.();
 			return editing ?? null;
 		},
+		term: { hint: PREFS_TERM_HINT },
 		onKey: handleKey,
 		onPaste: handlePaste,
 		onAction: (act: string, ev?: { value?: unknown }) => runAction(act, ev),
@@ -1717,121 +1896,6 @@ export function renderWatchConfigOverlayLive(
 			if (typeof item === "string") activateRow(item);
 		},
 	}, "pr-watch-config-overlay");
-}
-
-export function renderWatchHelpOverlay(
-	onClose: () => void,
-	rt: JsxRuntime | undefined = hostRuntime,
-	keybindings?: KeybindingsLike,
-): unknown {
-	if (!rt) return undefined;
-	return el(rt, "card", {
-		role: "omp.app.pr_watch_help",
-		tone: "accent",
-		head: [{ t: "PR Watch · /watch Help", s: "toolTitle strong" }],
-		onKey: (ev: { id?: string; key?: string; raw?: string; kind?: string }) => {
-			if (ev?.kind === "release") return false;
-			if (
-				keybindings?.matches?.(ev, "tui.select.cancel")
-				|| ev?.id === "escape"
-				|| ev?.key === "escape"
-				|| ev?.raw === "\x1b"
-				|| ev?.id === "enter"
-				|| ev?.key === "enter"
-				|| ev?.raw === "\r"
-				|| ev?.raw === "\n"
-				|| ev?.raw === "q"
-			) {
-				onClose();
-				return true;
-			}
-			return false;
-		},
-		onAction: (act: string) => {
-			if (act === "close" || act === "dismiss") onClose();
-		},
-		children: el(rt, "col", {
-			gap: "sm",
-			children: [
-				el(rt, "col", {
-					role: "omp.report.body",
-					gap: "sm",
-					children: [
-						el(rt, "section", {
-							head: [{ t: "Commands", s: "strong" }],
-							children: el(rt, "kv", {
-								items: [
-									{ k: "/watch [pr] [options]", v: "Auto-detect current branch PR (or pr://N, pr://owner/repo/N, #N, URL)" },
-									{ k: "/watch status", v: "Show active watch status" },
-									{ k: "/watch now", v: "Poll immediately or flush the quiet window now" },
-									{ k: "/watch pause | resume", v: "Pause or resume polling" },
-									{ k: "/watch approve [all|push|replies]", v: "Execute staged gated actions for the latest wave" },
-									{ k: "/watch merge [method|off|ask|auto]", v: "Merge the watched PR now or change merge-on-ready policy" },
-									{ k: "/watch skip", v: "Discard staged actions or dismiss merge prompt" },
-									{ k: "/watch mode <ask|auto>", v: "Switch gate on active watch (or combine with PR/options to start)" },
-									{ k: "/watch config", v: "Configure the active watch live (or click the watch card)" },
-									{ k: "/watch details", v: "Open the full dashboard overlay (Ctrl+Alt+W)" },
-									{ k: "/watch compact", v: "Toggle compact / expanded dock card" },
-									{ k: "/watch stop", v: "Stop watching and clear the dock card" },
-								],
-							}),
-						}),
-						el(rt, "section", {
-							head: [{ t: "Options (on start; any order, = or space)", s: "strong" }],
-							children: el(rt, "kv", {
-								items: [
-									{ k: "--ask | mode ask", v: "Ask for /watch approve before pushing or commenting (default)" },
-									{ k: "--auto | mode auto", v: "Auto-post replies, resolve fixed threads, and push verified simple fixes" },
-									{ k: "--mode=<ask|auto>", v: "Same as --ask / --auto" },
-									{ k: "--merge[=<off|ask|auto>]", v: "Prompt to merge (or auto-merge) your own PR once approved with green CI & 0 open threads" },
-									{ k: "--auto-merge", v: "Shortcut for --merge=auto (own PRs only unless --merge-others)" },
-									{ k: "--merge-others", v: "Explicitly allow --merge / --auto-merge on PRs authored by someone else" },
-									{ k: "--merge-method=<squash|merge|rebase>", v: "Merge strategy when merging (default: squash)" },
-									{ k: "--quiet=<dur>", v: "Quiet window before waking agent (default: 60s, e.g. 45s, 2m)" },
-									{ k: "--poll=<dur>", v: "Idle polling interval (default: 30s)" },
-									{ k: "--max-wait=<dur>", v: "Maximum coalescing wait cap (default: 5m)" },
-									{ k: "--max-pushes=<N>", v: "Cap on automatic pushes per watch (default: 5)" },
-									{ k: "--allow=<u1,u2>", v: "Extra logins trusted in auto mode on public PRs (or * for all)" },
-									{ k: "--from-now", v: "Ignore comments already posted before /watch starts" },
-								],
-							}),
-						}),
-						el(rt, "section", {
-							head: [{ t: "Standalone", s: "strong" }],
-							children: el(rt, "kv", {
-								items: [
-									{ k: "/review-triage [pr]", v: "Run one-shot PR feedback triage without starting a watcher" },
-								],
-							}),
-						}),
-					],
-				}),
-				el(rt, "row", {
-					role: "omp.actions",
-					gap: "sm",
-					align: "center",
-					justify: "between",
-					wrap: true,
-					children: [
-						el(rt, "text", { spans: [{ t: "Esc, q, or Enter to close", s: "dim" }] }),
-						el(rt, "buttons", {
-							variant: "toolbar",
-							children: [
-								el(rt, "button", {
-									role: "omp.btn",
-									size: "sm",
-									variant: "primary",
-									text: "Close",
-									keys: ["escape", "enter"],
-									actions: { click: "close" },
-								}, "btn-help-close"),
-							],
-						}),
-					],
-				}),
-			],
-		}),
-	}, "pr-watch-help-overlay");
 }
 
 function isWatchRecordDetails(value: unknown): value is WatchRecordDetails {

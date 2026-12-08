@@ -13,6 +13,8 @@ const repoRoot = process.argv[2];
 const engineMod = await import(pathToFileURL(join(repoRoot, "modules/omp/skills/review-triage/engine.ts")).href);
 const {
   DEFAULT_WATCH_CONFIG,
+  WATCH_HELP_SECTIONS,
+  WATCH_HELP_TEXT,
   WatchController,
   buildTriagePrompt,
   describeWatchAttention,
@@ -24,6 +26,16 @@ const {
   parseWatchArgs,
   resolveMergeMethod,
 } = engineMod;
+
+// --- 0. Help metadata single source of truth ---
+assert.equal(WATCH_HELP_SECTIONS.length, 3);
+assert.match(WATCH_HELP_TEXT, /^Usage:/);
+for (const section of WATCH_HELP_SECTIONS) {
+  for (const entry of section.entries) {
+    assert.ok(WATCH_HELP_TEXT.includes(entry.key), `WATCH_HELP_TEXT missing key: ${entry.key}`);
+    assert.ok(WATCH_HELP_TEXT.includes(entry.description), `WATCH_HELP_TEXT missing description for: ${entry.key}`);
+  }
+}
 
 // --- 1. Argument parsing ---
 assert.deepEqual(parseWatchArgs(""), { kind: "start", config: { ...DEFAULT_WATCH_CONFIG, allowAuthors: [] } });

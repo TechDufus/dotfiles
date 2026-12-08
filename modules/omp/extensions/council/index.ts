@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { rosterText } from "../../skills/council/roster";
 import { registerReviewTool } from "../../skills/council/tool";
@@ -11,23 +10,10 @@ export default function council(pi: ExtensionAPI): void {
 		return { systemPrompt: [...event.systemPrompt, roster] };
 	});
 
-	pi.registerCommand("council", {
-		description: "Show the live cabinet or invoke the council review skill",
-		handler: async (raw, ctx) => {
-			try {
-				const request = raw.trim();
-				if (["help", "--help", "-h"].includes(request)) {
-					return ctx.ui.notify("/council [cabinet] review [working changes | branch BRANCH against BASE | PR URL or pr://N] [--with A,B] [focus]", "info");
-				}
-				const roster = await rosterText();
-				if (!request || request === "list") return ctx.ui.notify(roster, "info");
-				// sendUserMessage does not expand slash commands. Load the same shipped
-				// skill as /skill:council rather than duplicating its policy here.
-				const skill = await readFile(new URL("../../skills/council/SKILL.md", import.meta.url), "utf8");
-				await pi.sendUserMessage(`${skill}\n\nCouncil request: ${request}`, { deliverAs: "followUp" });
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : "Council unavailable.", "error");
-			}
-		},
+	// A registered /council command would hide the same-named skill in autocomplete.
+	// Let the native picker own the entry; normalize literal submissions as well.
+	pi.on("input", event => {
+		const text = event.text.replace(/^\/council(?=\s|$)/, "/skill:council");
+		if (text !== event.text) return { text };
 	});
 }

@@ -6,7 +6,7 @@ condition: Use when the user asks for a council or cabinet review, not for ordin
 
 # Council review
 
-Review the requested working changes, branch against a base, or PR with the selected cabinet. A bare `review` means tracked working changes. If the target or base is ambiguous, clarify it; never substitute a different change. For a roster question, answer without dispatching.
+Review the requested working changes, branch against a base, or PR with the selected cabinet. With no arguments or just `review`, review tracked working changes. If the target or base is ambiguous, clarify it; never substitute a different change. For `list` or a roster question, show the current roster without dispatching.
 
 Call `council_review` once with the target and a neutral brief reflecting the user's focus. Use packet access for a diff and optional excerpts; use source access when reviewers need to follow callers, inspect tests, or page a large diff. Share only authorized evidence, never secrets. Use only rostered reviewers; don't retry or replace missing reviewers.
 

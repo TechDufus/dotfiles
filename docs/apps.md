@@ -46,14 +46,14 @@ Start a new OMP session after installation, then invoke Impeccable with `/skill:
 
 ### Council
 
-Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before every user prompt, on `/council`, and at dispatch. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.
+Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before each user prompt and again at dispatch. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.
 
-- `/council` — show the current cabinets without contacting reviewers.
-- `/council review` — review tracked changes against `HEAD` with the default cabinet.
+- `/council` — invoke the native skill in the composer. With no arguments, it reviews tracked changes against `HEAD` with the default cabinet.
+- `/council list` — ask the skill for the current roster without starting a review.
 - `/council review --with omp-google,omp-muse` — use only these members for this review; both must already appear in the roster.
 - `/council quick review branch feature against main` — review the committed branch against its merge base with `main`, without switching branches or including unrelated working changes.
 - `/council review https://github.com/owner/repo/pull/123` — review that PR even from another repository. Use `pr://N` for a PR in the current repository.
-- `/skill:council quick review` — invoke the skill directly; `/council` is the shorter entry point.
+- `/skill:council quick review` — the explicit native spelling; use this form for `omp -p`. The extension supplies the review tool, not a second slash command.
 
 Reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
 

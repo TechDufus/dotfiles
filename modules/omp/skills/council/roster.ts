@@ -60,6 +60,6 @@ export async function selectMembers(cabinet?: string | null, members?: string[] 
 		return selectedMembers;
 	}
 	const selected = cabinets.get(selectedCabinet ?? defaultName);
-	if (!selected) throw new Error("Unknown cabinet. Use /council to see the current roster.");
+	if (!selected) throw new Error("Unknown cabinet. Use /council list to see the current roster.");
 	return selected;
 }

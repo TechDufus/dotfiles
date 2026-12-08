@@ -29,19 +29,13 @@ Object.assign(process.env, { HOME: home, PI_CODING_AGENT_DIR: shadow });
 // Use the module being shipped, selected by the shell runner at runtime.
 const extension = (await import(pathToFileURL(entry).href)).default;
 const hooks = new Map();
-const commands = new Map();
-const messages: string[] = [];
-const notices: Array<{text: string; level: string}> = [];
-const ui = { notify(text: string, level: string) { notices.push({ text, level }); } };
 // Schema building belongs to the runner tool's tests; no tool runs on this path.
 const schema = new Proxy(() => schema, { get: () => schema });
 extension({
   on: (name, fn) => hooks.set(name, fn),
-  registerCommand: (name, cmd) => commands.set(name, cmd),
+  registerCommand: name => assert.notEqual(name, "council", "an ordinary command shadows the native skill in autocomplete"),
   registerTool() {}, registerTranscriptPresenter() {}, zod: schema,
-  sendUserMessage: (text) => messages.push(text),
 });
-const command = (args: string, hasUI = true) => commands.get("council").handler(args, { cwd: repo, hasUI, ui });
 async function prompt() {
   const systemPrompt = ["fixture policy"];
   const result = await hooks.get("before_agent_start")({ reason: "prompt", systemPrompt });
@@ -52,21 +46,18 @@ async function prompt() {
 
 await writeFile(file, "default: deep\ncabinets: {deep: [omp, omp-muse]}\n");
 assert.match(await prompt(), /deep.*default.*omp, omp-muse/);
-await command("");
-assert.match(notices.at(-1).text, /deep.*omp-muse/);
 await writeFile(file, "default: other\ncabinets: {other: [omp-codex]}\n");
 const fresh = await prompt();
 assert.match(fresh, /other.*default.*omp-codex/);
 assert.doesNotMatch(fresh, /deep|shadow|omp-muse/);
-await command("list");
-assert.match(notices.at(-1).text, /other.*omp-codex/);
-assert.deepEqual(messages, [], "listing must not start a model turn");
 
 const request = "other review branch topic against main -- preserve   whitespace\nin focus";
-await command(request);
-assert.equal(messages.length, 1);
-assert.ok(messages[0].includes(request), "operator selection and focus must reach the lead unchanged");
-assert.ok(messages[0].includes("council_review"), "alias must supply the review skill, not an unexpanded slash command");
+for (const args of ["", " list", ` ${request}`]) {
+  assert.deepEqual(await hooks.get("input")({ text: `/council${args}` }), { text: `/skill:council${args}` });
+}
+for (const text of ["/skill:council review", "/councillor", "/council/topic", "explain /council"]) {
+  assert.equal(await hooks.get("input")({ text }), undefined, `must not rewrite ${text}`);
+}
 
 for (const invalid of [
   "default: missing\ncabinets: {deep: [omp]}\n",
@@ -79,9 +70,6 @@ for (const invalid of [
 ]) {
   if (invalid === undefined) await rm(file); else await writeFile(file, invalid);
   assert.match(await prompt(), /unavailable/i);
-  await command("review");
-  assert.equal(notices.at(-1).level, "error");
-  assert.equal(messages.length, 1, "invalid roster must not reuse the previous or project selection");
 }
-console.log("council roster and skill alias passed");
+console.log("council roster and native skill routing passed");
 TS

@@ -10,4 +10,6 @@ Review the requested working changes, branch against a base, or PR with the sele
 
 Call `council_review` once with the target and a neutral brief reflecting the user's focus. If batching it with independent tools, put `council_review` last so Tern keeps the live reviewer rows visible. Use packet access for a diff and optional excerpts; use source access when reviewers need to follow callers, inspect tests, or page a large diff. Share only authorized evidence, never secrets. Use only rostered reviewers; don't retry or replace missing reviewers.
 
-Verify material findings against the reviewed target. Report location, impact, and fix in severity order; note disagreements and coverage gaps, or say no findings. Don't edit or post the review.
+For a re-review, focus the brief on changes since the last reviewed revision and prior unresolved findings. Treat unrelated bugs as separate follow-ups, not blockers. If three consecutive fix-and-review rounds still leave the change blocked, recommend reassessing the approach with the author rather than requesting another pass.
+
+Verify material findings against the reviewed target. Group findings with the same root cause, listing affected locations together. Report impact and fix in severity order; note disagreements and coverage gaps, or say no findings. Don't edit or post the review.

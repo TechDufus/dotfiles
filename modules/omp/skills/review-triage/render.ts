@@ -277,6 +277,16 @@ export function renderWatchWidget(
 		bodyChildren.push(el(rt, "progress", { value: ratio, tone: "warning", label }));
 	}
 
+	if (state.phase === "paused" && state.pauseReason) {
+		bodyChildren.push(el(rt, "text", {
+			spans: [
+				{ t: "! ", s: "warning strong" },
+				{ t: sanitizeLine(state.pauseReason, 160), s: "warning" },
+			],
+			truncate: "end",
+		}));
+	}
+
 	if (state.lastError) {
 		bodyChildren.push(el(rt, "text", {
 			spans: [

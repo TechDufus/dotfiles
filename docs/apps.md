@@ -73,7 +73,7 @@ The compact council card shows one line per reviewer in roster order: status ico
 - `/watch now | pause | resume | approve [all|push|replies] | skip | mode <ask|auto> | details | compact | stop` — control an active watch or execute staged remote actions.
 - `/review-triage` — invoke the standalone triage skill without starting a watcher (uses `pr_feedback_fetch` to inspect unresolved GraphQL threads).
 
-The live watch card pins above the composer (`aboveEditor` dock slot) so it stays visible across turns and is unaffected by Tern’s **Fold work**. Press `Ctrl+Alt+W` or click `Details` to open the full dashboard overlay; wave summaries stay in the transcript via `pr_watch_record`. Both render from native `@oh-my-pi/pi-tui` / TSP nodes across Tern and terminal OMP.
+The live watch card pins above the composer (`aboveEditor` dock slot) so it stays visible across turns and is unaffected by Tern’s **Fold work**. Press `Ctrl+Alt+W` or click `Details` to open the full dashboard overlay; wave summaries stay in the transcript via `pr_watch_record`. Both render from native `@oh-my-pi/pi-tui` / TSP nodes across Tern and terminal OMP. When a wave needs approval or the watcher auto-pauses, `/watch` reports OMP's blocked program status (`OSC 7501`) and terminal notification so Tern desktop, the needs-attention inbox, paired mobile notifications/Live Activity, and non-Tern terminals alert until cleared.
 
 ## Rex
 

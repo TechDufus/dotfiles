@@ -489,6 +489,49 @@ export function buildTriagePrompt(
 	return lines.join("\n");
 }
 
+export interface WatchAttention {
+	key: string;
+	kind: "permission" | "question";
+	msg: string;
+}
+
+export function describeWatchAttention(state: WatchState | undefined): WatchAttention | undefined {
+	if (!state) return undefined;
+	const pr = `${state.target.name}#${state.target.number}`;
+	if (state.phase === "awaiting_approval" && state.pendingPlan) {
+		const plan = state.pendingPlan;
+		if (plan.pushStale) {
+			return {
+				key: `approval:${pr}:w${plan.waveNumber}:stale`,
+				kind: "permission",
+				msg: `PR ${pr}: remote head moved — reconcile or /watch skip`,
+			};
+		}
+		const itemCount = plan.verdicts.length;
+		const allReplies = itemCount > 0 && plan.verdicts.every(v => Boolean(v.reply));
+		const itemWord = allReplies
+			? (itemCount === 1 ? "reply" : "replies")
+			: (itemCount === 1 ? "action" : "actions");
+		const parts: string[] = [];
+		if (plan.pushRequested) parts.push("push");
+		if (itemCount > 0) parts.push(`${itemCount} ${itemWord}`);
+		const actionText = parts.length > 0 ? parts.join(" + ") : "pending actions";
+		return {
+			key: `approval:${pr}:w${plan.waveNumber}:pending`,
+			kind: "permission",
+			msg: `PR ${pr}: approve ${actionText}`,
+		};
+	}
+	if (state.phase === "paused" && state.pauseReason) {
+		return {
+			key: `paused:${pr}:w${state.waveSeq}`,
+			kind: "question",
+			msg: `PR ${pr}: watch paused — check & resume`,
+		};
+	}
+	return undefined;
+}
+
 export interface WatchControllerHost {
 	cwd: string;
 	github: GitHubClient;
@@ -822,6 +865,7 @@ export class WatchController {
 			this.state.activeBatch = undefined;
 			if (this.consecutiveUnrecordedWaves >= 2) {
 				this.state.phase = "paused";
+				this.state.pauseReason = `${this.consecutiveUnrecordedWaves} consecutive waves ended without pr_watch_record.`;
 				this.state.nextPollAt = undefined;
 				this.clearTimers();
 				this.log("error", `Wave #${wave} ended without pr_watch_record (${this.consecutiveUnrecordedWaves} consecutive times); paused to prevent retry loops. Run /watch resume after checking.`);
@@ -1113,6 +1157,7 @@ export class WatchController {
 		if (!this.state || this.state.phase === "stopped" || this.state.phase === "paused") return;
 		this.clearTimers();
 		this.state.phase = "paused";
+		this.state.pauseReason = undefined;
 		this.state.nextPollAt = undefined;
 		this.log("muted", "Watch paused.");
 		this.emit();
@@ -1121,6 +1166,7 @@ export class WatchController {
 	async resume(): Promise<void> {
 		if (!this.state || this.state.phase !== "paused") return;
 		this.consecutiveUnrecordedWaves = 0;
+		this.state.pauseReason = undefined;
 		this.state.phase = this.state.pendingPlan ? "awaiting_approval" : "polling";
 		this.log("info", "Watch resumed.");
 		this.scheduleTimers();

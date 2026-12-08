@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import {
+	describeWatchAttention,
 	extractNewActivity,
 	parseWatchArgs,
 	WATCH_HELP_TEXT,
@@ -54,10 +55,80 @@ interface ExtensionContextLike {
 	clearTimer?: (handle: unknown) => void;
 }
 
+export interface BlockedAttentionStatus {
+	state: "blocked";
+	kind: "permission" | "question";
+	msg: string;
+}
+
+export interface TerminalAttentionNotification {
+	title?: string;
+	body: string;
+	type?: string;
+	urgency?: "low" | "normal" | "critical";
+	actions?: "focus" | "report" | "focus-report" | "none";
+}
+
+export interface WatchAttentionBridge {
+	holdBlocked(status: BlockedAttentionStatus): () => void;
+	notify(notification: TerminalAttentionNotification): void;
+}
+
 export interface PrWatchOptions {
 	github?: GitHubClient;
 	now?: () => number;
+	attention?: WatchAttentionBridge;
 }
+
+type HoldBlockedStatusFn = (status: BlockedAttentionStatus) => () => void;
+type NotifyTerminalFn = (notification: TerminalAttentionNotification) => void;
+
+let hostHoldBlocked: HoldBlockedStatusFn | undefined;
+let hostNotifyTerminal: NotifyTerminalFn | undefined;
+let attentionLoaded = false;
+let attentionLoad: Promise<void> | undefined;
+
+// Resolve OMP's OSC 7501 blocked-status stack and terminal notifier lazily so
+// standalone Bun tests outside OMP and future internal path moves stay safe.
+function preloadAttention(): Promise<void> {
+	if (!attentionLoad) {
+		attentionLoad = Promise.all([
+			import("@oh-my-pi/pi-coding-agent/utils/run-status").then(
+				mod => {
+					const loaded: unknown = mod;
+					if (typeof loaded === "object" && loaded !== null && "holdBlockedStatus" in loaded && typeof loaded.holdBlockedStatus === "function") {
+						hostHoldBlocked = loaded.holdBlockedStatus as HoldBlockedStatusFn;
+					}
+				},
+				() => {},
+			),
+			import("@oh-my-pi/pi-tui/driver/session").then(
+				mod => {
+					const loaded: unknown = mod;
+					if (typeof loaded === "object" && loaded !== null && "notifyTerminal" in loaded && typeof loaded.notifyTerminal === "function") {
+						hostNotifyTerminal = loaded.notifyTerminal as NotifyTerminalFn;
+					}
+				},
+				() => {},
+			),
+		]).then(() => {
+			attentionLoaded = true;
+		});
+	}
+	return attentionLoad;
+}
+
+const defaultAttentionBridge: WatchAttentionBridge = {
+	holdBlocked(status) {
+		if (!hostHoldBlocked) return () => {};
+		const release = hostHoldBlocked(status);
+		return typeof release === "function" ? release : () => {};
+	},
+	notify(notification) {
+		if (!process.stdout.isTTY || !hostNotifyTerminal) return;
+		hostNotifyTerminal(notification);
+	},
+};
 
 function textResult(message: string, isError = false) {
 	return {
@@ -121,15 +192,79 @@ function persistSnapshot(pi: ExtensionAPI, state: WatchState): void {
 
 export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}): void {
 	void preloadTui();
+	void preloadAttention();
 	const github = options.github ?? createGitHubClient();
 	const nowFn = options.now ?? (() => Date.now());
+	const attention = options.attention ?? defaultAttentionBridge;
 
 	let controller: WatchController | undefined;
 	let activeCtx: ExtensionContextLike | undefined;
 	let overlayOpen = false;
 	let overlayRerender: (() => void) | undefined;
+	let activeAttention: {
+		key: string;
+		kind: "permission" | "question";
+		msg: string;
+		release: () => void;
+	} | undefined;
+
+	const releaseAttention = () => {
+		if (!activeAttention) return;
+		const release = activeAttention.release;
+		activeAttention = undefined;
+		try { release(); } catch {}
+	};
+
+	const syncAttention = (state: WatchState | undefined) => {
+		if (!state || activeCtx?.hasUI === false || !activeCtx?.ui) {
+			releaseAttention();
+			return;
+		}
+		const next = describeWatchAttention(state);
+		if (!next) {
+			releaseAttention();
+			return;
+		}
+		if (!options.attention && !attentionLoaded) {
+			void preloadAttention().then(() => syncAttention(controller?.getState()));
+			return;
+		}
+		if (
+			activeAttention
+			&& activeAttention.key === next.key
+			&& activeAttention.kind === next.kind
+			&& activeAttention.msg === next.msg
+		) {
+			return;
+		}
+		const prev = activeAttention;
+		const isNewAlert = !prev || prev.key !== next.key;
+		let release: () => void = () => {};
+		try {
+			const maybeRelease = attention.holdBlocked({ state: "blocked", kind: next.kind, msg: next.msg });
+			if (typeof maybeRelease === "function") release = maybeRelease;
+		} catch {}
+		activeAttention = { ...next, release };
+		// Hold the replacement before releasing the prior hold so OSC 7501 stays blocked without flickering to idle.
+		if (prev) {
+			try { prev.release(); } catch {}
+		}
+		if (isNewAlert) {
+			const title = pi.getSessionName?.()?.trim() || "omp";
+			try {
+				attention.notify({
+					title,
+					body: next.msg,
+					type: "ask",
+					urgency: "normal",
+					actions: "focus",
+				});
+			} catch {}
+		}
+	};
 
 	const syncUi = (state: WatchState | undefined) => {
+		syncAttention(state);
 		const ui = activeCtx?.ui;
 		if (!ui) return;
 		if (!state) {
@@ -327,7 +462,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		description: "Watch a GitHub PR for review comments, debounce activity, and triage feedback",
 		handler: async (rawArgs: string, ctx: ExtensionContextLike) => {
 			activeCtx = ctx;
-			await preloadTui();
+			await Promise.all([preloadTui(), preloadAttention()]);
 			let parsed;
 			try {
 				parsed = parseWatchArgs(rawArgs);
@@ -548,7 +683,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 				return textResult("pr_watch_record is only available in the main session. Nothing was pushed or posted.", true);
 			}
 			activeCtx = ctx;
-			await preloadTui();
+			await Promise.all([preloadTui(), preloadAttention()]);
 			if (!controller?.getState()) {
 				return textResult("No active /watch session. Start one with /watch or report verdicts directly in chat.", true);
 			}

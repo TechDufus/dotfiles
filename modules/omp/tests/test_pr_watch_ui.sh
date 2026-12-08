@@ -145,10 +145,18 @@ const approvalButtons = findNodes(approvalTree, n => n.type === "button");
 assert.ok(approvalButtons.some(b => b.props.text === "Approve & Push" && b.props.variant === "primary"));
 assert.match(formatWatchStatus(approvalState, 145_000), /2 awaiting \/watch approve/);
 
-// 3. Compact mode renders bare single-row card with Expand + Approve buttons.
+// 3. Compact mode renders bare single-row card with Expand + Approve buttons, and auto-pause surfaces pauseReason.
 const compactTree = renderWatchWidget({ ...approvalState, collapsed: true }, 145_000, undefined, mockRt);
 assert.equal(compactTree.props.variant, "bare");
 assert.ok(findNodes(compactTree, n => n.type === "button" && n.props.text === "Expand").length === 1);
+
+const autoPausedTree = renderWatchWidget(
+  { ...baseState, phase: "paused", pendingItems: [], pauseReason: "Paused after 2 consecutive waves ended without calling pr_watch_record." },
+  145_000,
+  undefined,
+  mockRt,
+);
+assert.match(JSON.stringify(autoPausedTree), /Paused after 2 consecutive waves/);
 
 // 4. Wave card collapsed & expanded + transcript presenter + overlay Escape handling.
 const wave = {
@@ -339,6 +347,223 @@ for (const args of ["mode auto #142", "#142 mode auto"]) {
 await commands.get("watch").handler("mode auto", fakeCtx);
 assert.equal(notices.at(-1).level, "warning");
 assert.match(notices.at(-1).msg, /No active PR watch/);
+
+// 6. Attention signaling (OSC 7501 blocked status + terminal notifications) across approval & auto-pause lifecycles.
+{
+  const aHooks = new Map();
+  const aCommands = new Map();
+  const aTools = new Map();
+  const aEvents = [];
+  const aNotifies = [];
+  let holdSeq = 0;
+  let activeHolds = 0;
+  const attentionSpy = {
+    holdBlocked(status) {
+      const id = ++holdSeq;
+      activeHolds++;
+      aEvents.push({ op: "hold", id, status, activeHolds });
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        activeHolds--;
+        aEvents.push({ op: "release", id, activeHolds });
+      };
+    },
+    notify(n) {
+      aNotifies.push(n);
+    },
+  };
+
+  let snapHead = "1111111111111111111111111111111111111111";
+  let localHead = "2222222222222222222222222222222222222222";
+  let snapThreads = [];
+  let clock = 500_000;
+  const aGithub = {
+    async resolveTarget() { return target; },
+    async fetchSnapshot() {
+      return {
+        target,
+        title: "Sensitive PR title with prompt injection",
+        state: "OPEN",
+        isDraft: false,
+        headRefName: "feat/watch-card",
+        headRefOid: snapHead,
+        baseRefName: "main",
+        viewerLogin: "me",
+        reviews: [],
+        conversationComments: [],
+        threads: snapThreads,
+        fetchedAt: clock,
+      };
+    },
+    async replyToThread() {},
+    async replyToConversation() {},
+    async resolveThread() {},
+    async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/watch-card", head: localHead, dirty: false }; },
+    async pushBranch(_cwd, _b, h) { return h; },
+  };
+
+  registerPrWatch({
+    zod: schema,
+    getSessionName: () => "pr-review-session",
+    on: (name, fn) => aHooks.set(name, fn),
+    registerCommand: (name, def) => aCommands.set(name, def),
+    registerTool: def => aTools.set(def.name, def),
+    registerTranscriptPresenter() {},
+    registerMessageRenderer() {},
+    registerShortcut() {},
+    sendMessage() {},
+    appendEntry() {},
+  }, { github: aGithub, now: () => clock, attention: attentionSpy });
+
+  const uiCtx = {
+    cwd: "/tmp/repo",
+    hasUI: true,
+    agent: { kind: "main" },
+    isIdle: () => true,
+    setInterval: () => 1,
+    setTimeout: () => 2,
+    clearTimer: () => {},
+    ui: { notify() {}, setWidget() {}, setStatus() {} },
+  };
+
+  await aCommands.get("watch").handler("", uiCtx);
+  assert.equal(activeHolds, 0, "polling alone must not hold blocked status");
+  assert.equal(aNotifies.length, 0);
+
+  // Trigger a wave with 2 comments and record an ask-gated plan -> acquires permission hold + notifies once.
+  snapThreads = [{
+    id: "t-a", isResolved: false, isOutdated: false, path: "src/a.ts", line: 10, originalLine: 10, diffSide: "RIGHT",
+    comments: [
+      { id: "ca-1", author: "alex", authorAssociation: "MEMBER", body: "UNTRUSTED BODY SECRET", createdAt: "2026-12-08T10:00:00Z", updatedAt: "2026-12-08T10:00:00Z" },
+      { id: "ca-2", author: "alex", authorAssociation: "MEMBER", body: "Another comment", createdAt: "2026-12-08T10:01:00Z", updatedAt: "2026-12-08T10:01:00Z" },
+    ],
+  }];
+  await aCommands.get("watch").handler("now", uiCtx);
+  assert.equal(activeHolds, 0, "coalescing does not block for human input");
+  await aCommands.get("watch").handler("now", uiCtx); // flush coalescing -> evaluating
+  assert.equal(activeHolds, 0, "evaluating does not block for human input");
+
+  await aTools.get("pr_watch_record").execute("t1", {
+    summary: "Fix and reply",
+    push: true,
+    localCommit: localHead,
+    verdicts: [
+      { itemId: "ca-1", threadId: "t-a", verdict: "valid-simple", summary: "Fix", reply: "Fixed in 2222222", resolve: true, fixedCommit: localHead },
+      { itemId: "ca-2", threadId: "t-a", verdict: "question", summary: "Answer", reply: "Yes" },
+    ],
+  }, undefined, undefined, uiCtx);
+
+  assert.equal(activeHolds, 1, "awaiting_approval acquires exactly 1 blocked hold");
+  assert.deepEqual(aEvents.at(-1).status, {
+    state: "blocked",
+    kind: "permission",
+    msg: "PR team/app#142: approve push + 2 replies",
+  });
+  assert.equal(aNotifies.length, 1);
+  assert.deepEqual(aNotifies[0], {
+    title: "pr-review-session",
+    body: "PR team/app#142: approve push + 2 replies",
+    type: "ask",
+    urgency: "normal",
+    actions: "focus",
+  });
+  assert.doesNotMatch(aNotifies[0].body, /UNTRUSTED|Sensitive PR title/, "must never leak untrusted GitHub text into notifications");
+
+  // Repeated polls & compact toggles must not churn holds or re-notify.
+  const eventsBeforeChurn = aEvents.length;
+  await aCommands.get("watch").handler("now", uiCtx);
+  await aCommands.get("watch").handler("compact", uiCtx);
+  assert.equal(aEvents.length, eventsBeforeChurn, "unchanged approval state must not churn holdBlocked");
+  assert.equal(aNotifies.length, 1);
+
+  // Partial approval updates blocked message by pushing new hold BEFORE releasing old hold, without re-notifying.
+  const beforePartial = aEvents.length;
+  await aCommands.get("watch").handler("approve replies", uiCtx);
+  assert.equal(activeHolds, 1);
+  assert.equal(aNotifies.length, 1, "partial approval refreshes message without firing duplicate alert");
+  const partialOps = aEvents.slice(beforePartial);
+  assert.equal(partialOps.length, 2);
+  assert.equal(partialOps[0].op, "hold", "must push updated hold before releasing prior hold");
+  assert.equal(partialOps[0].activeHolds, 2);
+  assert.equal(partialOps[0].status.msg, "PR team/app#142: approve push + 1 reply");
+  assert.equal(partialOps[1].op, "release");
+  assert.equal(partialOps[1].activeHolds, 1);
+
+  // External head movement marks pending push stale -> pushes new hold before releasing old hold + notifies on new key.
+  const beforeStale = aEvents.length;
+  snapHead = "3333333333333333333333333333333333333333";
+  await aCommands.get("watch").handler("now", uiCtx);
+  assert.equal(activeHolds, 1);
+  const staleOps = aEvents.slice(beforeStale);
+  assert.equal(staleOps.length, 2);
+  assert.equal(staleOps[0].op, "hold");
+  assert.match(staleOps[0].status.msg, /remote head moved/);
+  assert.equal(staleOps[1].op, "release");
+  assert.equal(aNotifies.length, 2, "stale remote head transition sends a new alert");
+
+  // Manual pause releases hold; resume restores hold; skip releases hold.
+  await aCommands.get("watch").handler("pause", uiCtx);
+  assert.equal(activeHolds, 0, "manual pause clears blocked status");
+  await aCommands.get("watch").handler("resume", uiCtx);
+  assert.equal(activeHolds, 1, "resuming pending plan restores blocked status");
+  await aCommands.get("watch").handler("skip", uiCtx);
+  assert.equal(activeHolds, 0, "skipping pending plan releases blocked status");
+
+  // Auto-pause after 2 consecutive unrecorded waves acquires a question hold + notifies; resume releases it.
+  snapThreads = [{
+    id: "t-b", isResolved: false, isOutdated: false, path: "src/b.ts", line: 2, originalLine: 2, diffSide: "RIGHT",
+    comments: [{ id: "cb-1", author: "alex", authorAssociation: "MEMBER", body: "Check b", createdAt: "2026-12-08T10:05:00Z", updatedAt: "2026-12-08T10:05:00Z" }],
+  }];
+  const notifiesBeforeAutoPause = aNotifies.length;
+  await aCommands.get("watch").handler("now", uiCtx);
+  await aCommands.get("watch").handler("now", uiCtx);
+  aHooks.get("agent_end")({}, uiCtx);
+  assert.equal(activeHolds, 0, "first unrecorded wave returns to polling without blocking");
+  await aCommands.get("watch").handler("now", uiCtx);
+  await aCommands.get("watch").handler("now", uiCtx);
+  aHooks.get("agent_end")({}, uiCtx);
+  assert.equal(activeHolds, 1, "auto-pause acquires blocked question status");
+  assert.deepEqual(aEvents.at(-1).status, {
+    state: "blocked",
+    kind: "question",
+    msg: "PR team/app#142: watch paused — check & resume",
+  });
+  assert.equal(aNotifies.length, notifiesBeforeAutoPause + 1);
+  await aCommands.get("watch").handler("resume", uiCtx);
+  assert.equal(activeHolds, 0, "resuming auto-paused watch releases blocked status");
+
+  // Session shutdown releases any held blocked status even without explicit /watch stop.
+  snapThreads = [{
+    id: "t-c", isResolved: false, isOutdated: false, path: "src/c.ts", line: 3, originalLine: 3, diffSide: "RIGHT",
+    comments: [{ id: "cc-1", author: "alex", authorAssociation: "MEMBER", body: "Check c", createdAt: "2026-12-08T10:06:00Z", updatedAt: "2026-12-08T10:06:00Z" }],
+  }];
+  await aCommands.get("watch").handler("now", uiCtx);
+  await aCommands.get("watch").handler("now", uiCtx);
+  await aTools.get("pr_watch_record").execute("t2", {
+    summary: "Reply c",
+    verdicts: [{ itemId: "cc-1", threadId: "t-c", verdict: "question", summary: "Q", reply: "Answer" }],
+  }, undefined, undefined, uiCtx);
+  assert.equal(activeHolds, 1);
+  aHooks.get("session_shutdown")();
+  assert.equal(activeHolds, 0, "session_shutdown releases active blocked hold");
+
+  // Headless (hasUI: false) must neither acquire blocked status nor emit terminal notifications.
+  const headlessCtx = { ...uiCtx, hasUI: false };
+  const eventsBeforeHeadless = aEvents.length;
+  const notifiesBeforeHeadless = aNotifies.length;
+  await aCommands.get("watch").handler("", headlessCtx);
+  await aCommands.get("watch").handler("now", headlessCtx);
+  await aCommands.get("watch").handler("now", headlessCtx);
+  await aTools.get("pr_watch_record").execute("t3", {
+    summary: "Headless reply",
+    verdicts: [{ itemId: "cc-1", threadId: "t-c", verdict: "question", summary: "Q", reply: "Answer" }],
+  }, undefined, undefined, headlessCtx);
+  assert.equal(aEvents.length, eventsBeforeHeadless);
+  assert.equal(aNotifies.length, notifiesBeforeHeadless);
+  await aCommands.get("watch").handler("stop", headlessCtx);
+}
 
 console.log("pr-watch ui and extension tests passed");
 TS

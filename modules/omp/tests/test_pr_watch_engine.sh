@@ -15,6 +15,7 @@ const {
   DEFAULT_WATCH_CONFIG,
   WatchController,
   buildTriagePrompt,
+  describeWatchAttention,
   evaluateActionPolicy,
   extractNewActivity,
   parseWatchArgs,
@@ -386,6 +387,12 @@ assert.equal(rec1.pendingApprovalCount, 3, "2 verdicts + 1 push queued");
 assert.equal(pushes.length, 0);
 assert.equal(replies.length, 0);
 assert.equal(controller.getState().phase, "awaiting_approval");
+const attentionPending = describeWatchAttention(controller.getState());
+assert.deepEqual(attentionPending, {
+  key: "approval:team/app#42:w1:pending",
+  kind: "permission",
+  msg: "PR team/app#42: approve push + 2 replies",
+});
 
 // Partial approval (replies only) must hold commit-citing c-10 while posting non-commit c-11!
 const partial = await controller.approvePending("replies");
@@ -393,6 +400,29 @@ assert.equal(partial.applied, 1);
 assert.equal(replies.length, 1);
 assert.equal(resolved.length, 0);
 assert.equal(controller.getState().phase, "awaiting_approval");
+assert.deepEqual(describeWatchAttention(controller.getState()), {
+  key: "approval:team/app#42:w1:pending",
+  kind: "permission",
+  msg: "PR team/app#42: approve push + 1 reply",
+});
+
+// Action without reply text uses generic "action(s)" label, and pushStale switches alert key.
+const staleAttention = describeWatchAttention({
+  ...controller.getState(),
+  pendingPlan: { ...controller.getState().pendingPlan, pushStale: true },
+});
+assert.equal(staleAttention.key, "approval:team/app#42:w1:stale");
+assert.equal(staleAttention.kind, "permission");
+assert.match(staleAttention.msg, /remote head moved/);
+const resolveOnlyAttention = describeWatchAttention({
+  ...controller.getState(),
+  pendingPlan: {
+    ...controller.getState().pendingPlan,
+    pushRequested: false,
+    verdicts: [{ ...controller.getState().pendingPlan.verdicts[0], reply: undefined }],
+  },
+});
+assert.equal(resolveOnlyAttention.msg, "PR team/app#42: approve 1 action");
 
 // Full approval pushes commit, posts c-10 reply, resolves thread, and resumes polling!
 const full = await controller.approvePending("all");
@@ -401,6 +431,7 @@ assert.equal(pushes.length, 1);
 assert.equal(replies.length, 2);
 assert.deepEqual(resolved, ["t-1"]);
 assert.equal(controller.getState().phase, "polling");
+assert.equal(describeWatchAttention(controller.getState()), undefined);
 assert.equal(controller.getState().knownHeadOid, checkoutHead);
 
 // Switch to auto mode and simulate a new trusted valid-simple comment -> auto pushes & resolves!
@@ -453,12 +484,28 @@ await controller.pollNow(true);
 assert.equal(controller.getState().phase, "evaluating");
 controller.onAgentEnd();
 assert.equal(controller.getState().phase, "paused", "pauses after 2 consecutive unrecorded waves");
-controller.resume();
+assert.ok(controller.getState().pauseReason, "auto-pause records pauseReason for user attention");
+assert.deepEqual(describeWatchAttention(controller.getState()), {
+  key: `paused:team/app#42:w${controller.getState().waveSeq}`,
+  kind: "question",
+  msg: "PR team/app#42: watch paused — check & resume",
+});
+await controller.resume();
+assert.equal(controller.getState().pauseReason, undefined, "resume clears pauseReason");
+assert.equal(describeWatchAttention(controller.getState()), undefined);
+
+// Manual pause does not trigger an attention alert.
+controller.pause();
+assert.equal(controller.getState().phase, "paused");
+assert.equal(controller.getState().pauseReason, undefined);
+assert.equal(describeWatchAttention(controller.getState()), undefined);
+await controller.resume();
 
 // PR merged -> watch stops cleanly and clears timers!
 currentSnapshot = makeSnapshot({ state: "MERGED", headRefOid: checkoutHead });
 await controller.pollNow();
 assert.equal(controller.getState().phase, "stopped");
+assert.equal(describeWatchAttention(controller.getState()), undefined);
 assert.equal(clock.pendingCount(), 0);
 assert.ok(notifications.some(n => /merged/i.test(n.msg)));
 

@@ -208,6 +208,7 @@ export interface WatchState {
 	autoPushCount: number;
 	totalPushes: number;
 	waveSeq: number;
+	pauseReason?: string;
 	lastError?: string;
 	stopReason?: string;
 	collapsed: boolean;

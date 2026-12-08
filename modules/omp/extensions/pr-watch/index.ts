@@ -714,6 +714,20 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 				const target = await github.resolveTarget(params.pr, ctx.cwd, signal);
 				const snapshot = await github.fetchSnapshot(target, ctx.cwd, signal);
 				const extracted = extractNewActivity(snapshot, new Set(), params.allowAuthors ?? []);
+				const unresolvedThreads = snapshot.threads
+					.filter(t => !t.isResolved)
+					.map(t => ({
+						id: t.id,
+						path: t.path,
+						line: t.line ?? t.originalLine,
+						isOutdated: t.isOutdated,
+						comments: t.comments.map(c => ({
+							id: c.id,
+							author: c.author,
+							body: c.body,
+							createdAt: c.createdAt,
+						})),
+					}));
 				const payload = {
 					target: snapshot.target,
 					title: snapshot.title,
@@ -723,7 +737,10 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					headRefOid: snapshot.headRefOid,
 					baseRefName: snapshot.baseRefName,
 					viewerLogin: snapshot.viewerLogin,
+					...(snapshot.viewerReviewRequest !== undefined ? { viewerReviewRequest: snapshot.viewerReviewRequest } : {}),
+					...(snapshot.viewerLatestReview !== undefined ? { viewerLatestReview: snapshot.viewerLatestReview } : {}),
 					unresolvedThreadCount: extracted.unresolvedThreadCount,
+					unresolvedThreads,
 					itemCount: extracted.items.length,
 					items: extracted.items,
 				};
@@ -756,7 +773,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 				path: z.string().optional().describe("Repo-relative file path for inline threads."),
 				line: z.number().int().positive().optional().describe("Line number for inline threads."),
 				author: z.string().optional().describe("Reviewer GitHub login."),
-				verdict: z.enum(["valid-simple", "valid-complex", "declined", "question"]),
+				verdict: z.enum(["valid-simple", "valid-complex", "declined", "question", "reviewed"]),
 				summary: z.string().min(1).describe("Concise one-line verdict summary."),
 				reasoning: z.string().optional().describe("Evidence backing the verdict (code paths, test results, simplify check)."),
 				reply: z.string().optional().describe("Concise reply to post on the thread or PR conversation."),
@@ -779,7 +796,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					path?: string;
 					line?: number;
 					author?: string;
-					verdict: "valid-simple" | "valid-complex" | "declined" | "question";
+					verdict: "valid-simple" | "valid-complex" | "declined" | "question" | "reviewed";
 					summary: string;
 					reasoning?: string;
 					reply?: string;

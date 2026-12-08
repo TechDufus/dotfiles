@@ -66,7 +66,7 @@ The compact council card shows one line per reviewer in roster order: status ico
 
 ### PR Watch & Review Triage
 
-`/watch` polls an open GitHub pull request with OMP managed timers (no background LLM polling), debounces incoming reviewer comments through a quiet window (default `60s`, capped at `5m`), and wakes the session into the standalone `review-triage` skill once activity settles.
+`/watch` polls an open GitHub pull request with OMP managed timers (no background LLM polling), debounces incoming reviewer comments through a quiet window (default `60s`, capped at `5m`), immediately wakes (skipping the quiet window) when a review or re-review is requested from you so new commits can be fetched/pulled and reviewed even without new comments, and wakes the session into the standalone `review-triage` skill once activity settles.
 
 - `/watch` — auto-detect the current branch's open PR via `gh pr view` in gated (`ask`) mode. Pass `pr://N`, `pr://owner/repo/N`, `#N`, or a GitHub PR URL to target another PR.
 - `/watch --auto` — automatically post drafted review replies (`valid-simple`, `question`, `declined`, `valid-complex`), resolve fixed/outdated threads (never resolving `declined` or `valid-complex`), and fast-forward push verified `valid-simple` fixes up to `--max-pushes` (default `5`). Works for all reviewers on private repos and for collaborators (`OWNER`, `MEMBER`, `COLLABORATOR`), installed GitHub App bots, and `--allow` logins (`*` for all) on public repos; complex code changes, push-cap/git errors, and untrusted external humans on public PRs still pause for `/watch approve` with the hold reason shown.

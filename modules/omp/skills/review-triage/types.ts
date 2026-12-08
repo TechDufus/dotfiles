@@ -80,6 +80,28 @@ export interface PrReview {
 	commitOid: string | null;
 }
 
+export interface PrReviewRequest {
+	/** Unique dedup ID (latest matching ReviewRequestedEvent ID when available, else ReviewRequest ID). */
+	id: string;
+	/** Pending ReviewRequest node ID. */
+	requestId?: string;
+	/** GitHub login of who requested the review (actor, or PR author fallback). */
+	requestedBy?: string;
+	requestedByIsBot?: boolean;
+	/** ISO timestamp of the latest matching ReviewRequestedEvent, if known. */
+	requestedAt?: string;
+	/** Team slug when requested via a team instead of directly targeting viewer. */
+	teamSlug?: string;
+	asCodeOwner?: boolean;
+}
+
+export interface PrViewerReview {
+	id: string;
+	state: string;
+	submittedAt: string;
+	commitOid: string | null;
+}
+
 export interface PrSnapshot {
 	target: PrTarget;
 	title: string;
@@ -96,13 +118,15 @@ export interface PrSnapshot {
 	mergeStateStatus?: MergeStateStatus;
 	checksState?: ChecksState | null;
 	allowedMergeMethods?: MergeMethod[];
+	viewerReviewRequest?: PrReviewRequest | null;
+	viewerLatestReview?: PrViewerReview | null;
 	reviews: PrReview[];
 	conversationComments: PrComment[];
 	threads: ReviewThread[];
 	fetchedAt: number;
 }
 
-export type ActivityKind = "thread_comment" | "review" | "conversation_comment";
+export type ActivityKind = "thread_comment" | "review" | "conversation_comment" | "review_request";
 
 export interface ActivityItem {
 	kind: ActivityKind;
@@ -119,10 +143,14 @@ export interface ActivityItem {
 	updatedAt: string;
 	isOutdated?: boolean;
 	reviewState?: string;
+	previousHeadOid?: string;
+	headOid?: string;
+	isReReview?: boolean;
+	teamSlug?: string;
 	url?: string;
 }
 
-export type VerdictKind = "valid-simple" | "valid-complex" | "declined" | "question";
+export type VerdictKind = "valid-simple" | "valid-complex" | "declined" | "question" | "reviewed";
 
 export type VerdictStatus = "applied" | "pending_approval" | "skipped" | "failed";
 
@@ -227,6 +255,8 @@ export interface WatchState {
 	checksState?: ChecksState | null;
 	allowedMergeMethods?: MergeMethod[];
 	mergeError?: string;
+	viewerReviewRequested?: boolean;
+	lastReviewedHeadOid?: string;
 	knownHeadOid: string;
 	viewerLogin: string;
 	config: WatchConfig;
@@ -245,6 +275,7 @@ export interface WatchState {
 		dispatchedAt: number;
 		headOid: string;
 		items: ActivityItem[];
+		unresolvedThreads?: ReviewThread[];
 	};
 	pendingPlan?: PendingActionPlan;
 	handledIds: string[];

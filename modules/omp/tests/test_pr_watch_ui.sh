@@ -1158,5 +1158,187 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(mWidgets.get("pr-watch"), undefined);
 }
 
+// 14. Re-review UI rendering: card status, reviewing badge, "reviewed" wave card/dashboard/compact transcript, and tool payloads.
+{
+  const reviewingState = {
+    ...baseState,
+    prAuthor: "alice",
+    viewerLogin: "me",
+    reviewDecision: "CHANGES_REQUESTED",
+    viewerReviewRequested: true,
+    phase: "evaluating",
+    pendingItems: [],
+    activeBatch: {
+      waveNumber: 4,
+      dispatchedAt: 200_000,
+      headOid: "bbb2222000000000000000000000000000000000",
+      items: [{
+        kind: "review_request",
+        id: "RRE_9",
+        author: "alice",
+        authorAssociation: "MEMBER",
+        trusted: true,
+        body: "Re-review requested by @alice on bbb2222.",
+        createdAt: "2026-12-08T10:30:00Z",
+        updatedAt: "2026-12-08T10:30:00Z",
+        isReReview: true,
+      }],
+    },
+  };
+  const cardText = JSON.stringify(renderWatchWidget(reviewingState, 200_000, undefined, mockRt));
+  assert.match(cardText, /Wave #4 reviewing/, "dock card shows reviewing badge on review_request wave");
+  assert.match(cardText, /re-review requested/, "dock card shows re-review requested status");
+  assert.match(formatWatchStatus(reviewingState, 200_000), /reviewing wave #4/);
+
+  const firstReviewCardText = JSON.stringify(renderWatchWidget(
+    { ...baseState, reviewDecision: null, viewerReviewRequested: true, phase: "polling", pendingItems: [] },
+    200_000,
+    undefined,
+    mockRt,
+  ));
+  assert.match(firstReviewCardText, /review requested/);
+
+  const reviewedWave = {
+    waveNumber: 4,
+    completedAt: 205_000,
+    target,
+    headOid: "bbb2222000000000000000000000000000000000",
+    summary: "Reviewed fixes on bbb2222",
+    verdicts: [{
+      itemId: "RRE_9",
+      author: "alice",
+      trusted: true,
+      isOutdated: false,
+      verdict: "reviewed",
+      summary: "All prior threads addressed; ready to approve",
+      resolveRequested: false,
+      resolveAllowed: false,
+      status: "skipped",
+    }],
+  };
+  const waveCardText = JSON.stringify(renderWaveCard(reviewedWave, { expanded: true }, mockRt));
+  assert.match(waveCardText, /1 reviewed/, "wave card shows reviewed badge");
+  assert.match(waveCardText, /PR review/, "wave card labels review_request item as PR review");
+  assert.match(waveCardText, /\[reviewed\]/, "wave card uses [reviewed] outcome rather than kept open");
+  assert.doesNotMatch(waveCardText, /kept open/);
+
+  const dashNode = renderWatchDashboard(
+    { ...baseState, phase: "polling", pendingItems: [], waves: [reviewedWave] },
+    210_000,
+    () => {},
+    () => {},
+    { initialTab: "waves" },
+    mockRt,
+  );
+  const dashText = JSON.stringify(dashNode.props.children.props.children());
+  assert.match(dashText, /1 reviewed/);
+  assert.match(dashText, /PR review/);
+
+  const compact = compactWatchRecord({
+    wave: reviewedWave,
+    appliedCount: 0,
+    pendingApprovalCount: 0,
+    skippedCount: 1,
+    failedCount: 0,
+    notes: [],
+  });
+  assert.ok(compact);
+  const compactRowText = compact.compact.rows[0].map(s => s.t).join("");
+  assert.match(compactRowText, /✓/);
+  assert.match(compactRowText, /PR review/);
+  assert.match(compactRowText, /reviewed/);
+
+  // pr_feedback_fetch exposes viewerReviewRequest, viewerLatestReview, and viewer-authored unresolvedThreads,
+  // and pr_watch_record accepts verdict: "reviewed".
+  const tools = new Map();
+  const rCommands = new Map();
+  registerPrWatch({
+    zod: schema,
+    getSessionName: () => "review-session",
+    on() {},
+    registerCommand: (name, def) => rCommands.set(name, def),
+    registerTool: def => tools.set(def.name, def),
+    registerTranscriptPresenter() {},
+    registerMessageRenderer() {},
+    registerShortcut() {},
+    sendMessage() {},
+    appendEntry() {},
+  }, {
+    github: {
+      async resolveTarget() { return target; },
+      async fetchSnapshot() {
+        return {
+          target,
+          title: "Review PR",
+          prAuthor: "alice",
+          state: "OPEN",
+          isDraft: false,
+          headRefName: "feat/fix",
+          headRefOid: "bbb2222000000000000000000000000000000000",
+          baseRefName: "main",
+          viewerLogin: "me",
+          viewerReviewRequest: { id: "RRE_9", requestId: "PRR_req_9", requestedBy: "alice", requestedAt: "2026-12-08T10:30:00Z" },
+          viewerLatestReview: { id: "PRR_prev", state: "CHANGES_REQUESTED", submittedAt: "2026-12-08T10:00:00Z", commitOid: "aaa1111000000000000000000000000000000000" },
+          reviews: [],
+          conversationComments: [],
+          threads: [{
+            id: "T_open",
+            isResolved: false,
+            isOutdated: false,
+            path: "src/app.ts",
+            line: 12,
+            originalLine: 12,
+            comments: [{
+              id: "C_me",
+              author: "me",
+              authorAssociation: "MEMBER",
+              body: "Check empty array case",
+              createdAt: "2026-12-08T09:55:00Z",
+              updatedAt: "2026-12-08T09:55:00Z",
+            }],
+          }],
+          fetchedAt: 200_000,
+        };
+      },
+      async replyToThread() {},
+      async replyToConversation() {},
+      async resolveThread() {},
+      async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/fix", head: "bbb2222000000000000000000000000000000000", dirty: false }; },
+      async pushBranch(_c, _b, h) { return h; },
+    },
+  });
+
+  const fetchOut = await tools.get("pr_feedback_fetch").execute("call-1", {}, undefined, undefined, { cwd: "/tmp/repo" });
+  const fetchText = fetchOut.content[0].text;
+  assert.match(fetchText, /"viewerReviewRequest"/);
+  assert.match(fetchText, /"viewerLatestReview"/);
+  assert.match(fetchText, /"unresolvedThreads"/);
+  assert.match(fetchText, /Check empty array case/);
+
+  const rCtx = {
+    cwd: "/tmp/repo",
+    hasUI: true,
+    agent: { kind: "main" },
+    isIdle: () => true,
+    setInterval: () => 1,
+    setTimeout: () => 2,
+    clearTimer: () => {},
+    ui: { notify() {}, setWidget() {}, setStatus() {} },
+  };
+  await rCommands.get("watch").handler("", rCtx);
+  const recordOut = await tools.get("pr_watch_record").execute(
+    "call-2",
+    {
+      summary: "Reviewed bbb2222",
+      verdicts: [{ itemId: "RRE_9", verdict: "reviewed", summary: "Empty array case fixed" }],
+    },
+    undefined,
+    undefined,
+    rCtx,
+  );
+  assert.equal(recordOut.details.wave.verdicts[0].verdict, "reviewed");
+  assert.equal(recordOut.details.pendingApprovalCount, 0);
+}
+
 console.log("pr-watch ui and extension tests passed");
 TS

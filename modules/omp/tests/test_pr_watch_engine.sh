@@ -17,6 +17,7 @@ const {
   WATCH_HELP_TEXT,
   WatchController,
   buildTriagePrompt,
+  collectAllCurrentActivityIds,
   describeWatchAttention,
   evaluateActionPolicy,
   evaluateMergeReadiness,
@@ -983,6 +984,268 @@ assert.equal(describeWatchAttention(controller.getState()), undefined);
   await Promise.resolve();
   assert.equal(mMerges.length, 1, "--auto-merge --merge-others auto-merges someone else's PR");
   assert.equal(mc.getState(), undefined);
+}
+
+// 11. Review & re-review request detection, quiet-window bypass, reviewer prompt, and "reviewed" verdict policy.
+{
+  const prevOid = "aaa1111000000000000000000000000000000000";
+  const nextOid = "bbb2222000000000000000000000000000000000";
+  const thirdOid = "ccc3333000000000000000000000000000000000";
+
+  // 11a. extractNewActivity & collectAllCurrentActivityIds guards.
+  const reqSnap = makeSnapshot({
+    prAuthor: "alice",
+    viewerLogin: "me",
+    headRefOid: nextOid,
+    viewerReviewRequest: {
+      id: "RRE_2",
+      requestId: "PRR_req_2",
+      requestedBy: "alice",
+      requestedAt: "2026-12-08T10:30:00Z",
+    },
+    viewerLatestReview: {
+      id: "PRR_mine_1",
+      state: "CHANGES_REQUESTED",
+      submittedAt: "2026-12-08T10:00:00Z",
+      commitOid: prevOid,
+    },
+    threads: [{
+      id: "T_mine",
+      isResolved: false,
+      isOutdated: false,
+      path: "src/api.ts",
+      line: 18,
+      originalLine: 18,
+      comments: [{
+        id: "C_mine",
+        author: "me",
+        authorAssociation: "MEMBER",
+        body: "Please handle empty input here.",
+        createdAt: "2026-12-08T09:59:00Z",
+        updatedAt: "2026-12-08T09:59:00Z",
+      }],
+    }],
+  });
+
+  const ext = extractNewActivity(reqSnap, new Set(), []);
+  assert.equal(ext.hasReviewRequest, true);
+  assert.equal(ext.items.length, 1);
+  assert.equal(ext.items[0].kind, "review_request");
+  assert.equal(ext.items[0].id, "RRE_2");
+  assert.equal(ext.items[0].isReReview, true);
+  assert.equal(ext.items[0].previousHeadOid, prevOid);
+  assert.equal(ext.items[0].headOid, nextOid);
+  assert.match(ext.items[0].body, /Re-review requested by @alice on bbb2222 \(previously reviewed @ aaa1111, CHANGES_REQUESTED\)/);
+  assert.ok(collectAllCurrentActivityIds(reqSnap).includes("RRE_2"));
+
+  // Prompt instructs reviewer mode, safe git sync, commit range, and includes viewer's open thread context!
+  const prompt = buildTriagePrompt(reqSnap, ext.items, "auto", 1);
+  assert.match(prompt, /acting as a \*\*reviewer\*\*/);
+  assert.match(prompt, /git pull --ff-only/);
+  assert.match(prompt, /aaa1111\.\.bbb2222/);
+  assert.match(prompt, /verdict: "reviewed"/);
+  assert.match(prompt, /open_review_threads \(1/);
+  assert.match(prompt, /Please handle empty input here\./);
+
+  // Self-authored PR (CODEOWNERS team request) must NOT trigger review_request.
+  const ownPrReq = extractNewActivity({ ...reqSnap, prAuthor: "me" }, new Set(), []);
+  assert.equal(ownPrReq.hasReviewRequest, false);
+  assert.equal(ownPrReq.items.length, 0);
+
+  // Viewer already submitted a COMMENTED review AFTER the request timestamp -> suppressed.
+  const alreadyReviewed = extractNewActivity({
+    ...reqSnap,
+    viewerLatestReview: {
+      id: "PRR_commented",
+      state: "COMMENTED",
+      submittedAt: "2026-12-08T10:35:00Z",
+      commitOid: nextOid,
+    },
+  }, new Set(), []);
+  assert.equal(alreadyReviewed.hasReviewRequest, false);
+  assert.equal(alreadyReviewed.items.length, 0);
+
+  // Stale team request without timestamp already reviewed at same head OID -> suppressed.
+  const staleTeam = extractNewActivity({
+    ...reqSnap,
+    viewerReviewRequest: { id: "PRR_team", teamSlug: "core-eng", requestedBy: "alice" },
+    viewerLatestReview: { id: "PRR_same", state: "COMMENTED", submittedAt: "2026-12-08T10:00:00Z", commitOid: nextOid },
+  }, new Set(), []);
+  assert.equal(staleTeam.hasReviewRequest, false);
+
+  // 11b. Policy gating for verdict: "reviewed".
+  const reqMap = new Map(ext.items.map(i => [i.id, i]));
+  const chatOnly = evaluateActionPolicy({
+    mode: "auto",
+    maxAutoPushes: 5,
+    autoPushCount: 0,
+    itemsById: reqMap,
+    proposed: [{ itemId: "RRE_2", verdict: "reviewed", summary: "Reviewed fixes; looks ready to approve" }],
+    pushRequested: false,
+    expectedRemoteHead: nextOid,
+  });
+  assert.equal(chatOnly.autoExecutable.length, 0);
+  assert.equal(chatOnly.requiresApproval.length, 0);
+  assert.equal(chatOnly.verdicts[0].status, "skipped");
+
+  const withReplyAuto = evaluateActionPolicy({
+    mode: "auto",
+    maxAutoPushes: 5,
+    autoPushCount: 0,
+    itemsById: reqMap,
+    proposed: [{
+      itemId: "RRE_2",
+      threadId: "T_mine",
+      verdict: "reviewed",
+      summary: "Found one missing nil check",
+      reply: "One small edge case left in src/api.ts:18",
+      resolve: true,
+      fixedCommit: "ddd4444",
+    }],
+    pushRequested: true,
+    localHead: "ddd4444000000000000000000000000000000000",
+    expectedRemoteHead: nextOid,
+  });
+  assert.equal(withReplyAuto.autoExecutable.length, 0, "reviewed comment must NEVER auto-post even in auto mode");
+  assert.equal(withReplyAuto.requiresApproval.length, 1);
+  assert.match(withReplyAuto.requiresApproval[0].gateReason, /Review comment requires approval/);
+  assert.equal(withReplyAuto.verdicts[0].resolveAllowed, false, "reviewed verdict cannot resolve threads");
+  assert.equal(withReplyAuto.autoPushEligible, false, "reviewed verdict must never auto-push");
+
+  // 11c. WatchController: re-review wakes IMMEDIATELY (0ms quiet wait), no loop after recordWave,
+  // short-circuits active coalescing, preserves unresolvedThreads when queued, and respects --from-now.
+  const rrClock = createFakeTimers();
+  let rrIdle = true;
+  let rrSnap = makeSnapshot({
+    prAuthor: "alice",
+    viewerLogin: "me",
+    headRefOid: prevOid,
+    reviewDecision: "CHANGES_REQUESTED",
+    viewerReviewRequest: null,
+    viewerLatestReview: {
+      id: "PRR_mine_1",
+      state: "CHANGES_REQUESTED",
+      submittedAt: "2026-12-08T10:00:00Z",
+      commitOid: prevOid,
+    },
+    threads: reqSnap.threads,
+  });
+  const rrWakes = [];
+  const rrController = new WatchController({
+    cwd: "/tmp/repo",
+    github: {
+      async resolveTarget() { return target; },
+      async fetchSnapshot() { return rrSnap; },
+      async replyToThread() {},
+      async replyToConversation() {},
+      async resolveThread() {},
+      async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/x", head: rrSnap.headRefOid, dirty: false }; },
+      async pushBranch(_c, _b, h) { return h; },
+    },
+    timers: rrClock.timers,
+    now: rrClock.now,
+    isIdle: () => rrIdle,
+    wakeAgent: (p, meta) => rrWakes.push({ prompt: p, meta }),
+    onStateChange: () => {},
+    onWaveComplete: () => {},
+  });
+
+  await rrController.start(undefined, { ...DEFAULT_WATCH_CONFIG, mode: "auto", quietMs: 60_000 });
+  assert.equal(rrController.getState().phase, "polling");
+  assert.equal(rrController.getState().viewerReviewRequested, false);
+  assert.equal(rrController.getState().lastReviewedHeadOid, prevOid);
+
+  // Author pushes new commit & clicks "Re-request review" with NO new comments!
+  rrClock.advance(30_000);
+  rrSnap = makeSnapshot({
+    ...rrSnap,
+    headRefOid: nextOid,
+    viewerReviewRequest: {
+      id: "RRE_2",
+      requestId: "PRR_req_2",
+      requestedBy: "alice",
+      requestedAt: "2026-12-08T10:30:00Z",
+    },
+  });
+  await rrController.pollNow();
+  assert.equal(rrController.getState().phase, "evaluating", "re-review request bypasses quietMs and wakes immediately");
+  assert.equal(rrController.getState().viewerReviewRequested, true);
+  assert.equal(rrWakes.length, 1);
+  assert.match(rrWakes[0].prompt, /aaa1111\.\.bbb2222/);
+  assert.match(rrWakes[0].prompt, /Please handle empty input here\./);
+
+  // Agent records verdict: "reviewed" (chat-first, no reply) -> returns to polling & updates lastReviewedHeadOid.
+  const rec1 = await rrController.recordWave({
+    summary: "Reviewed bbb2222; nil check verified",
+    verdicts: [{ itemId: "RRE_2", verdict: "reviewed", summary: "Fix verified on bbb2222; ready to approve" }],
+  });
+  assert.equal(rec1.pendingApprovalCount, 0);
+  assert.equal(rrController.getState().phase, "polling");
+  assert.equal(rrController.getState().lastReviewedHeadOid, nextOid);
+
+  // Subsequent poll while RRE_2 is still pending on GitHub must NOT re-trigger!
+  rrClock.advance(30_000);
+  await rrController.pollNow();
+  assert.equal(rrController.getState().phase, "polling");
+  assert.equal(rrWakes.length, 1, "handled review request must not loop on next poll");
+
+  // Short-circuit active coalescing: comment starts quiet timer, then a fresh re-review arrives -> flushes both immediately!
+  rrClock.advance(10_000);
+  rrSnap = makeSnapshot({
+    ...rrSnap,
+    conversationComments: [{
+      id: "IC_author_note",
+      author: "alice",
+      authorAssociation: "MEMBER",
+      body: "Pushing one more tweak",
+      createdAt: "2026-12-08T10:40:00Z",
+      updatedAt: "2026-12-08T10:40:00Z",
+    }],
+  });
+  await rrController.pollNow();
+  assert.equal(rrController.getState().phase, "coalescing", "comment alone enters quiet window");
+  assert.equal(rrWakes.length, 1);
+
+  // 5s later (still 55s left in quiet window!), author pushes ccc3333 & clicks re-request review!
+  rrClock.advance(5_000);
+  rrIdle = false; // also verify queued dispatch retains unresolvedThreads!
+  rrSnap = makeSnapshot({
+    ...rrSnap,
+    headRefOid: thirdOid,
+    viewerReviewRequest: {
+      id: "RRE_3",
+      requestId: "PRR_req_3",
+      requestedBy: "alice",
+      requestedAt: "2026-12-08T10:41:00Z",
+    },
+  });
+  await rrController.pollNow();
+  assert.equal(rrController.getState().phase, "queued", "re-review short-circuits coalescing even while agent is busy");
+  assert.equal(rrController.getState().activeBatch.items.length, 2, "flushes both buffered comment and new re-review together");
+
+  // Agent becomes idle -> onAgentEnd dispatches queued batch WITH unresolvedThreads preserved and prev=bbb2222!
+  rrIdle = true;
+  rrController.onAgentEnd();
+  assert.equal(rrController.getState().phase, "evaluating");
+  assert.equal(rrWakes.length, 2);
+  assert.match(rrWakes[1].prompt, /bbb2222\.\.ccc3333/, "uses lastReviewedHeadOid from prior recorded review wave");
+  assert.match(rrWakes[1].prompt, /Pushing one more tweak/);
+  assert.match(rrWakes[1].prompt, /Please handle empty input here\./, "queued batch retains open review threads");
+  rrController.stop();
+
+  // --from-now suppresses pre-existing pending review request, then wakes on a future re-request!
+  rrWakes.length = 0;
+  await rrController.start(undefined, { ...DEFAULT_WATCH_CONFIG, fromNow: true, quietMs: 60_000 });
+  assert.equal(rrController.getState().phase, "polling", "--from-now does not immediately wake on pre-existing review request");
+  assert.equal(rrWakes.length, 0);
+  rrSnap = makeSnapshot({
+    ...rrSnap,
+    viewerReviewRequest: { id: "RRE_4", requestId: "PRR_req_4", requestedBy: "alice", requestedAt: "2026-12-08T10:50:00Z" },
+  });
+  await rrController.pollNow();
+  assert.equal(rrController.getState().phase, "evaluating", "--from-now wakes immediately on subsequent re-review request");
+  assert.equal(rrWakes.length, 1);
+  rrController.stop();
 }
 
 console.log("pr-watch engine tests passed");

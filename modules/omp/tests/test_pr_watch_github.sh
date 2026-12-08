@@ -53,6 +53,22 @@ case "$1" in
       printf '{"sha":"9999999999999999999999999999999999999999","merged":true}\\n'
     elif printf '%s' "$args" | grep -q 'issues/77/comments'; then
       printf '{"id":999}\\n'
+    elif printf '%s' "$args" | grep -q 'number=78'; then
+      cat <<'JSON'
+{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":78,"title":"Author PR with re-review","author":{"login":"alice"},"url":"https://github.com/acme/widget/pull/78","state":"OPEN","isDraft":false,"headRefName":"feat/re-review","headRefOid":"2222222222222222222222222222222222222222","baseRefName":"main","reviewDecision":"CHANGES_REQUESTED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","viewerLatestReviewRequest":{"id":"PRR_req_2","asCodeOwner":false,"requestedReviewer":{"__typename":"User","login":"dev"}},"viewerLatestReview":{"id":"PRR_mine","state":"CHANGES_REQUESTED","submittedAt":"2026-12-08T10:00:00Z","commit":{"oid":"1111111111111111111111111111111111111111"}},"reviewRequests":{"nodes":[{"id":"PRR_req_2","asCodeOwner":false,"requestedReviewer":{"__typename":"User","login":"dev"}}]},"timelineItems":{"nodes":[{"__typename":"ReviewRequestedEvent","id":"RRE_old","createdAt":"2026-12-08T09:00:00Z","actor":{"__typename":"User","login":"alice"},"requestedReviewer":{"__typename":"User","login":"dev"}},{"__typename":"ReviewRequestedEvent","id":"RRE_new","createdAt":"2026-12-08T10:30:00Z","actor":{"__typename":"User","login":"alice"},"requestedReviewer":{"__typename":"User","login":"dev"}}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}
+JSON
+    elif printf '%s' "$args" | grep -q 'number=79'; then
+      cat <<'JSON'
+{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":79,"title":"Team review request","author":{"login":"alice"},"url":"https://github.com/acme/widget/pull/79","state":"OPEN","isDraft":false,"headRefName":"feat/team","headRefOid":"3333333333333333333333333333333333333333","baseRefName":"main","reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","viewerLatestReviewRequest":{"id":"PRR_team_1","asCodeOwner":true,"requestedReviewer":{"__typename":"Team","slug":"core-eng"}},"viewerLatestReview":null,"reviewRequests":{"nodes":[{"id":"PRR_team_1","asCodeOwner":true,"requestedReviewer":{"__typename":"Team","slug":"core-eng"}}]},"timelineItems":{"nodes":[{"__typename":"ReviewRequestedEvent","id":"RRE_team_1","createdAt":"2026-12-08T11:00:00Z","actor":{"__typename":"User","login":"bob"},"requestedReviewer":{"__typename":"Team","slug":"core-eng"}}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}
+JSON
+    elif printf '%s' "$args" | grep -q 'number=80'; then
+      cat <<'JSON'
+{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":80,"title":"Opaque team review request","author":{"login":"alice"},"url":"https://github.com/acme/widget/pull/80","state":"OPEN","isDraft":false,"headRefName":"feat/opaque","headRefOid":"4444444444444444444444444444444444444444","baseRefName":"main","reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","viewerLatestReviewRequest":{"id":"PRR_opaque_1","asCodeOwner":false,"requestedReviewer":null},"viewerLatestReview":null,"reviewRequests":{"nodes":[]},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}
+JSON
+    elif printf '%s' "$args" | grep -q 'number=81'; then
+      cat <<'JSON'
+{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":81,"title":"Already satisfied historical request","author":{"login":"alice"},"url":"https://github.com/acme/widget/pull/81","state":"OPEN","isDraft":false,"headRefName":"feat/done","headRefOid":"5555555555555555555555555555555555555555","baseRefName":"main","reviewDecision":"APPROVED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","viewerLatestReviewRequest":null,"viewerLatestReview":{"id":"PRR_ok","state":"APPROVED","submittedAt":"2026-12-08T12:00:00Z","commit":{"oid":"5555555555555555555555555555555555555555"}},"reviewRequests":{"nodes":[]},"timelineItems":{"nodes":[{"__typename":"ReviewRequestedEvent","id":"RRE_hist","createdAt":"2026-12-08T09:00:00Z","actor":{"__typename":"User","login":"alice"},"requestedReviewer":{"__typename":"User","login":"dev"}}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}
+JSON
     elif printf '%s' "$args" | grep -q 'cursor=PAGE2'; then
       cat <<'JSON'
 {"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":77,"title":"Fix widget","author":{"login":"dev"},"url":"https://github.com/acme/widget/pull/77","state":"OPEN","isDraft":false,"headRefName":"feat/fix","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","reviewDecision":"APPROVED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_2","isResolved":false,"isOutdated":true,"path":"b.ts","line":null,"originalLine":9,"diffSide":"RIGHT","comments":{"nodes":[{"id":"PRRC_2","databaseId":2,"body":"Second page note","createdAt":"2026-12-08T10:05:00Z","updatedAt":"2026-12-08T10:05:00Z","authorAssociation":"NONE","author":{"__typename":"Bot","login":"copilot-pull-request-reviewer"}}]}}]}}}}}
@@ -136,6 +152,43 @@ assert.equal(snap.threads[1].isOutdated, true);
 assert.equal(snap.threads[1].comments[0].authorIsBot, true);
 assert.equal(snap.reviews.length, 1);
 assert.equal(snap.conversationComments.length, 1);
+
+// 2b. Review & re-review request GraphQL parsing (direct user, team, opaque null requestedReviewer, and cleared historical request).
+const reReviewSnap = await fetchPrSnapshot({ ...autoTarget, number: 78 }, work);
+assert.deepEqual(reReviewSnap.viewerReviewRequest, {
+  id: "RRE_new",
+  requestId: "PRR_req_2",
+  requestedBy: "alice",
+  requestedAt: "2026-12-08T10:30:00Z",
+});
+assert.deepEqual(reReviewSnap.viewerLatestReview, {
+  id: "PRR_mine",
+  state: "CHANGES_REQUESTED",
+  submittedAt: "2026-12-08T10:00:00Z",
+  commitOid: "1111111111111111111111111111111111111111",
+});
+
+const teamReqSnap = await fetchPrSnapshot({ ...autoTarget, number: 79 }, work);
+assert.deepEqual(teamReqSnap.viewerReviewRequest, {
+  id: "RRE_team_1",
+  requestId: "PRR_team_1",
+  requestedBy: "bob",
+  requestedAt: "2026-12-08T11:00:00Z",
+  teamSlug: "core-eng",
+  asCodeOwner: true,
+});
+assert.equal(teamReqSnap.viewerLatestReview, null);
+
+const opaqueReqSnap = await fetchPrSnapshot({ ...autoTarget, number: 80 }, work);
+assert.deepEqual(opaqueReqSnap.viewerReviewRequest, {
+  id: "PRR_opaque_1",
+  requestId: "PRR_opaque_1",
+  requestedBy: "alice",
+});
+
+const clearedReqSnap = await fetchPrSnapshot({ ...autoTarget, number: 81 }, work);
+assert.equal(clearedReqSnap.viewerReviewRequest, null, "historical timeline event without pending ReviewRequest must return null");
+assert.equal(clearedReqSnap.viewerLatestReview?.state, "APPROVED");
 
 // 3. Mutations call expected GraphQL/REST endpoints (including atomic head-OID PR merge).
 await replyToReviewThread(autoTarget, "PRRT_1", "Fixed in abc1234", work);

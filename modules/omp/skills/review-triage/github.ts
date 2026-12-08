@@ -11,8 +11,10 @@ import type {
 	PrComment,
 	PrLifecycleState,
 	PrReview,
+	PrReviewRequest,
 	PrSnapshot,
 	PrTarget,
+	PrViewerReview,
 	ReviewDecision,
 	ReviewThread,
 } from "./types";
@@ -384,6 +386,47 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
       reviewDecision
       mergeable
       mergeStateStatus
+      viewerLatestReviewRequest {
+        id
+        asCodeOwner
+        requestedReviewer {
+          __typename
+          ... on User { login }
+          ... on Team { slug }
+        }
+      }
+      viewerLatestReview {
+        id
+        state
+        submittedAt
+        commit { oid }
+      }
+      reviewRequests(first: 50) {
+        nodes {
+          id
+          asCodeOwner
+          requestedReviewer {
+            __typename
+            ... on User { login }
+            ... on Team { slug }
+          }
+        }
+      }
+      timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+        nodes {
+          __typename
+          ... on ReviewRequestedEvent {
+            id
+            createdAt
+            actor { __typename login }
+            requestedReviewer {
+              __typename
+              ... on User { login }
+              ... on Team { slug }
+            }
+          }
+        }
+      }
       commits(last: 1) {
         nodes {
           commit {
@@ -574,6 +617,153 @@ interface PrHeaderMeta {
 	mergeStateStatus?: MergeStateStatus;
 	checksState?: ChecksState | null;
 	allowedMergeMethods?: MergeMethod[];
+	viewerReviewRequest?: PrReviewRequest | null;
+	viewerLatestReview?: PrViewerReview | null;
+}
+
+interface ParsedReviewerRef {
+	kind: "user" | "team" | "opaque";
+	login?: string;
+	teamSlug?: string;
+}
+
+function readRequestedReviewer(raw: object): ParsedReviewerRef {
+	if (!("requestedReviewer" in raw) || typeof raw.requestedReviewer !== "object" || raw.requestedReviewer === null) {
+		return { kind: "opaque" };
+	}
+	const rr = raw.requestedReviewer;
+	const typeName = "__typename" in rr && typeof rr.__typename === "string" ? rr.__typename : "";
+	if (typeName === "User" && "login" in rr && typeof rr.login === "string" && rr.login) {
+		return { kind: "user", login: rr.login };
+	}
+	if (typeName === "Team" && "slug" in rr && typeof rr.slug === "string" && rr.slug) {
+		return { kind: "team", teamSlug: rr.slug };
+	}
+	return { kind: "opaque" };
+}
+
+function normalizeViewerLatestReview(pr: object): PrViewerReview | null | undefined {
+	if (!("viewerLatestReview" in pr)) return undefined;
+	const raw: unknown = Reflect.get(pr, "viewerLatestReview");
+	if (raw === null) return null;
+	if (typeof raw !== "object" || !("id" in raw) || typeof raw.id !== "string" || !raw.id) return undefined;
+	let commitOid: string | null = null;
+	if ("commit" in raw && typeof raw.commit === "object" && raw.commit !== null && "oid" in raw.commit && typeof raw.commit.oid === "string") {
+		commitOid = raw.commit.oid;
+	}
+	return {
+		id: raw.id,
+		state: "state" in raw && typeof raw.state === "string" ? raw.state : "COMMENTED",
+		submittedAt: "submittedAt" in raw && typeof raw.submittedAt === "string" ? raw.submittedAt : "",
+		commitOid,
+	};
+}
+
+interface ParsedReviewRequestedEvent {
+	id: string;
+	createdAt: string;
+	actorLogin?: string;
+	actorIsBot: boolean;
+	reviewer: ParsedReviewerRef;
+}
+
+function normalizeViewerReviewRequest(
+	pr: object,
+	viewerLogin: string,
+	prAuthor?: string,
+): PrReviewRequest | null | undefined {
+	const hasField = "viewerLatestReviewRequest" in pr || "reviewRequests" in pr;
+	if (!hasField) return undefined;
+	const viewerLower = viewerLogin.trim().toLowerCase();
+
+	const events: ParsedReviewRequestedEvent[] = [];
+	for (const node of readGraphqlNodes(pr, "timelineItems")) {
+		if (typeof node !== "object" || node === null || !("id" in node) || typeof node.id !== "string" || !node.id) {
+			continue;
+		}
+		if ("__typename" in node && typeof node.__typename === "string" && node.__typename !== "ReviewRequestedEvent") {
+			continue;
+		}
+		let actorLogin: string | undefined;
+		let actorIsBot = false;
+		if ("actor" in node && typeof node.actor === "object" && node.actor !== null) {
+			if ("login" in node.actor && typeof node.actor.login === "string" && node.actor.login) {
+				actorLogin = node.actor.login;
+			}
+			if ("__typename" in node.actor && node.actor.__typename === "Bot") {
+				actorIsBot = true;
+			}
+		}
+		events.push({
+			id: node.id,
+			createdAt: "createdAt" in node && typeof node.createdAt === "string" ? node.createdAt : "",
+			actorLogin,
+			actorIsBot,
+			reviewer: readRequestedReviewer(node),
+		});
+	}
+
+	const findLatestEvent = (match: (ev: ParsedReviewRequestedEvent) => boolean): ParsedReviewRequestedEvent | undefined => {
+		for (let i = events.length - 1; i >= 0; i--) {
+			if (match(events[i])) return events[i];
+		}
+		return undefined;
+	};
+
+	const buildCandidate = (
+		raw: unknown,
+		overrideKind?: "user",
+	): { req: PrReviewRequest; isDirectUser: boolean; ts: number } | undefined => {
+		if (typeof raw !== "object" || raw === null || !("id" in raw) || typeof raw.id !== "string" || !raw.id) {
+			return undefined;
+		}
+		const reviewer = readRequestedReviewer(raw);
+		const isDirectUser = overrideKind === "user"
+			|| (reviewer.kind === "user" && Boolean(viewerLower) && reviewer.login!.toLowerCase() === viewerLower);
+		const teamSlug = reviewer.kind === "team" ? reviewer.teamSlug : undefined;
+		const matched = isDirectUser && viewerLower
+			? findLatestEvent(ev => ev.reviewer.kind === "user" && ev.reviewer.login?.toLowerCase() === viewerLower)
+			: teamSlug
+				? findLatestEvent(ev => ev.reviewer.kind === "team" && ev.reviewer.teamSlug?.toLowerCase() === teamSlug.toLowerCase())
+				: undefined;
+		const requestedAt = matched?.createdAt || undefined;
+		const ts = requestedAt ? Date.parse(requestedAt) : NaN;
+		return {
+			isDirectUser,
+			ts: Number.isFinite(ts) ? ts : -1,
+			req: {
+				id: matched?.id ?? raw.id,
+				requestId: raw.id,
+				...(matched?.actorLogin || prAuthor ? { requestedBy: matched?.actorLogin || prAuthor } : {}),
+				...(matched?.actorIsBot ? { requestedByIsBot: true } : {}),
+				...(requestedAt ? { requestedAt } : {}),
+				...(teamSlug ? { teamSlug } : {}),
+				...("asCodeOwner" in raw && raw.asCodeOwner === true ? { asCodeOwner: true } : {}),
+			},
+		};
+	};
+
+	let directCandidate: ReturnType<typeof buildCandidate>;
+	if (viewerLower) {
+		for (const node of readGraphqlNodes(pr, "reviewRequests")) {
+			if (typeof node !== "object" || node === null) continue;
+			const reviewer = readRequestedReviewer(node);
+			if (reviewer.kind === "user" && reviewer.login?.toLowerCase() === viewerLower) {
+				directCandidate = buildCandidate(node, "user");
+				break;
+			}
+		}
+	}
+
+	const viewerLatestRaw: unknown = "viewerLatestReviewRequest" in pr ? Reflect.get(pr, "viewerLatestReviewRequest") : undefined;
+	const viewerLatestCandidate = viewerLatestRaw ? buildCandidate(viewerLatestRaw) : undefined;
+
+	if (!directCandidate && !viewerLatestCandidate) return null;
+	if (directCandidate && !viewerLatestCandidate) return directCandidate.req;
+	if (!directCandidate && viewerLatestCandidate) return viewerLatestCandidate.req;
+	// Both present: prefer the newer matched event timestamp, breaking ties in favor of direct user request.
+	if (viewerLatestCandidate!.ts > directCandidate!.ts) return viewerLatestCandidate!.req;
+	return directCandidate!.req;
 }
 
 function readReviewDecision(raw: unknown): ReviewDecision | null | undefined {
@@ -667,6 +857,8 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 				mergeStateStatus: "mergeStateStatus" in pr ? readMergeStateStatus(pr.mergeStateStatus) : undefined,
 				checksState: readChecksState(pr),
 				allowedMergeMethods: readAllowedMergeMethods(repo),
+				viewerReviewRequest: normalizeViewerReviewRequest(pr, viewerLogin, rawAuthor || undefined),
+				viewerLatestReview: normalizeViewerLatestReview(pr),
 			};
 			for (const node of readGraphqlNodes(pr, "reviews")) {
 				const r = normalizeReview(node);
@@ -719,6 +911,8 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 		...(prMeta.mergeStateStatus !== undefined ? { mergeStateStatus: prMeta.mergeStateStatus } : {}),
 		...(prMeta.checksState !== undefined ? { checksState: prMeta.checksState } : {}),
 		...(prMeta.allowedMergeMethods !== undefined ? { allowedMergeMethods: prMeta.allowedMergeMethods } : {}),
+		...(prMeta.viewerReviewRequest !== undefined ? { viewerReviewRequest: prMeta.viewerReviewRequest } : {}),
+		...(prMeta.viewerLatestReview !== undefined ? { viewerLatestReview: prMeta.viewerLatestReview } : {}),
 		reviews,
 		conversationComments,
 		threads,

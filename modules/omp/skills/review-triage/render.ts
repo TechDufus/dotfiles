@@ -171,7 +171,10 @@ function phaseBadgeText(state: WatchState, now: number): string {
 			return `Quiet ${formatCountdown(left)}`;
 		}
 		case "queued": return "Queued";
-		case "evaluating": return `Wave #${state.activeBatch?.waveNumber ?? state.waveSeq} evaluating`;
+		case "evaluating": {
+			const reviewing = state.activeBatch?.items.some(i => i.kind === "review_request");
+			return `Wave #${state.activeBatch?.waveNumber ?? state.waveSeq} ${reviewing ? "reviewing" : "evaluating"}`;
+		}
 		case "awaiting_approval": return "Needs approval";
 		case "ready_to_merge": return "Ready to merge";
 		case "paused": return "Paused";
@@ -183,7 +186,13 @@ function phaseBadgeText(state: WatchState, now: number): string {
 function verdictStyle(verdict: VerdictKind, status: ThreadVerdict["status"]): { glyph: string; tone: string; label: string } {
 	if (status === "failed") return { glyph: "×", tone: "error", label: "failed" };
 	if (status === "pending_approval") {
-		const prefix = verdict === "valid-complex" ? "needs you" : verdict === "declined" ? "reply queued" : "approval";
+		const prefix = verdict === "valid-complex"
+			? "needs you"
+			: verdict === "declined"
+				? "reply queued"
+				: verdict === "reviewed"
+					? "review queued"
+					: "approval";
 		return { glyph: "!", tone: "warning", label: prefix };
 	}
 	switch (verdict) {
@@ -191,6 +200,7 @@ function verdictStyle(verdict: VerdictKind, status: ThreadVerdict["status"]): { 
 		case "valid-complex": return { glyph: "!", tone: "warning", label: "escalated" };
 		case "declined": return { glyph: "–", tone: "muted", label: "declined" };
 		case "question": return { glyph: "?", tone: "info", label: "answered" };
+		case "reviewed": return { glyph: "✓", tone: "info", label: "reviewed" };
 	}
 }
 
@@ -225,9 +235,13 @@ function summarizeWatchView(state: WatchState): WatchViewSummary {
 
 	const review = readiness.approved
 		? { short: "approved", full: "Approved", tone: "success strong" }
-		: state.reviewDecision === "CHANGES_REQUESTED"
-			? { short: "changes requested", full: "Changes requested", tone: "warning strong" }
-			: undefined;
+		: state.viewerReviewRequested
+			? state.reviewDecision === "CHANGES_REQUESTED"
+				? { short: "re-review requested", full: "Re-review requested", tone: "warning strong" }
+				: { short: "review requested", full: "Review requested", tone: "accent strong" }
+			: state.reviewDecision === "CHANGES_REQUESTED"
+				? { short: "changes requested", full: "Changes requested", tone: "warning strong" }
+				: undefined;
 
 	const ci = state.checksState === "SUCCESS"
 		? { short: "green", full: "CI green", tone: "success strong" }
@@ -332,7 +346,10 @@ export function formatWatchStatus(state: WatchState, now: number): string {
 			const method = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
 			return `PR ${pr} · approved & CI green — /watch merge (${method})`;
 		}
-		case "evaluating": return `PR ${pr} · evaluating wave #${state.activeBatch?.waveNumber ?? state.waveSeq}`;
+		case "evaluating": {
+			const reviewing = state.activeBatch?.items.some(i => i.kind === "review_request");
+			return `PR ${pr} · ${reviewing ? "reviewing" : "evaluating"} wave #${state.activeBatch?.waveNumber ?? state.waveSeq}`;
+		}
 		case "queued": return `PR ${pr} · wave queued`;
 		case "paused": return `PR ${pr} · watch paused`;
 		case "error": return `PR ${pr} · poll error`;
@@ -537,7 +554,11 @@ export function renderWatchWidget(
 		}
 		for (const v of plan.verdicts.slice(0, 3)) {
 			const style = verdictStyle(v.verdict, v.status);
-			const loc = v.path ? `${sanitizeLine(v.path, 40)}${v.line ? `:${v.line}` : ""}` : "conversation";
+			const loc = v.path
+				? `${sanitizeLine(v.path, 40)}${v.line ? `:${v.line}` : ""}`
+				: v.verdict === "reviewed"
+					? "PR review"
+					: "conversation";
 			previewRows.push(el(rt, "text", {
 				spans: [
 					{ t: `${style.glyph} `, s: `${style.tone} strong` },
@@ -558,7 +579,11 @@ export function renderWatchWidget(
 		}
 	} else if (state.phase === "coalescing" && state.pendingItems.length > 0) {
 		const previewRows = state.pendingItems.slice(0, 2).map(item => {
-			const loc = item.path ? `${sanitizeLine(item.path, 38)}${item.line ? `:${item.line}` : ""}` : item.kind;
+			const loc = item.path
+				? `${sanitizeLine(item.path, 38)}${item.line ? `:${item.line}` : ""}`
+				: item.kind === "review_request"
+					? "PR review"
+					: item.kind;
 			return el(rt, "text", {
 				spans: [
 					{ t: "• ", s: item.trusted ? "warning" : "muted" },
@@ -640,6 +665,7 @@ function summarizeWave(wave: WaveRecord) {
 	let needsYou = 0;
 	let declined = 0;
 	let questions = 0;
+	let reviewed = 0;
 	let failed = 0;
 	for (const v of wave.verdicts) {
 		if (v.status === "failed") failed++;
@@ -647,9 +673,18 @@ function summarizeWave(wave: WaveRecord) {
 		else if (v.verdict === "valid-simple") fixed++;
 		else if (v.verdict === "declined") declined++;
 		else if (v.verdict === "question") questions++;
+		else if (v.verdict === "reviewed") reviewed++;
 	}
-	const tone = failed > 0 ? "error" : needsYou > 0 ? "warning" : fixed > 0 ? "success" : "muted";
-	return { fixed, needsYou, declined, questions, failed, tone };
+	const tone = failed > 0
+		? "error"
+		: needsYou > 0
+			? "warning"
+			: fixed > 0
+				? "success"
+				: reviewed > 0
+					? "info"
+					: "muted";
+	return { fixed, needsYou, declined, questions, reviewed, failed, tone };
 }
 
 function renderWaveVerdictRows(wave: WaveRecord, expanded: boolean, rt: JsxRuntime): unknown[] {
@@ -659,14 +694,20 @@ function renderWaveVerdictRows(wave: WaveRecord, expanded: boolean, rt: JsxRunti
 	}
 	for (const v of wave.verdicts) {
 		const style = verdictStyle(v.verdict, v.status);
-		const loc = v.path ? `${sanitizeLine(v.path, 48)}${v.line ? `:${v.line}` : ""}` : "conversation";
+		const loc = v.path
+			? `${sanitizeLine(v.path, 48)}${v.line ? `:${v.line}` : ""}`
+			: v.verdict === "reviewed"
+				? "PR review"
+				: "conversation";
 		const outcome = v.status === "applied"
 			? [v.fixedCommit ? `fixed @ ${shortOid(v.fixedCommit)}` : style.label, v.resolved ? "resolved" : v.replied ? "replied" : ""].filter(Boolean).join(" · ")
 			: v.status === "pending_approval"
 				? "awaiting approval"
 				: v.status === "failed"
 					? `failed: ${sanitizeLine(v.error ?? "error", 60)}`
-					: `${style.label} · kept open`;
+					: v.verdict === "reviewed"
+						? "reviewed"
+						: `${style.label} · kept open`;
 
 		const rowSpans: Span[] = [
 			{ t: `${style.glyph} `, s: `${style.tone} strong` },
@@ -713,6 +754,7 @@ export function renderWaveCard(
 		}),
 	];
 	if (stats.fixed > 0) headerChildren.push(el(rt, "badge", { text: `${stats.fixed} fixed`, tone: "success", shrink: 0 }));
+	if (stats.reviewed > 0) headerChildren.push(el(rt, "badge", { text: `${stats.reviewed} reviewed`, tone: "info", shrink: 0 }));
 	if (stats.needsYou > 0) headerChildren.push(el(rt, "badge", { text: `${stats.needsYou} needs you`, tone: "warning", shrink: 0 }));
 	if (stats.declined > 0) headerChildren.push(el(rt, "badge", { text: `${stats.declined} declined`, tone: "muted", shrink: 0 }));
 	if (stats.questions > 0) headerChildren.push(el(rt, "badge", { text: `${stats.questions} answered`, tone: "info", shrink: 0 }));
@@ -893,7 +935,11 @@ export function renderWatchDashboardLive(
 				}));
 			}
 			for (const v of plan.verdicts) {
-				const loc = v.path ? `${sanitizeLine(v.path, 50)}${v.line ? `:${v.line}` : ""}` : "conversation";
+				const loc = v.path
+					? `${sanitizeLine(v.path, 50)}${v.line ? `:${v.line}` : ""}`
+					: v.verdict === "reviewed"
+						? "PR review"
+						: "conversation";
 				const mdParts = [`**${v.verdict}** · @${sanitizeLine(v.author, 30)} · ${sanitizeLine(v.summary, 140)}`];
 				if (v.gateReason) mdParts.push(`_Held: ${v.gateReason}_`);
 				if (v.reasoning) mdParts.push(v.reasoning);
@@ -933,6 +979,7 @@ export function renderWatchDashboardLive(
 			const stats = summarizeWave(wave);
 			const summaryParts: string[] = [];
 			if (stats.fixed > 0) summaryParts.push(`${stats.fixed} fixed`);
+			if (stats.reviewed > 0) summaryParts.push(`${stats.reviewed} reviewed`);
 			if (stats.needsYou > 0) summaryParts.push(`${stats.needsYou} needs you`);
 			if (stats.declined > 0) summaryParts.push(`${stats.declined} declined`);
 			if (stats.questions > 0) summaryParts.push(`${stats.questions} answered`);
@@ -1965,10 +2012,14 @@ export function compactWatchRecord(details: unknown): { compact: { label: string
 			? "status.error"
 			: v.status === "pending_approval" || v.verdict === "valid-complex"
 				? "status.warning"
-				: v.verdict === "valid-simple" && v.status === "applied"
+				: (v.verdict === "valid-simple" && v.status === "applied") || v.verdict === "reviewed"
 					? "status.done"
 					: "status.pending";
-		const loc = v.path ? `${sanitizeLine(v.path, 36)}${v.line ? `:${v.line}` : ""}` : "conversation";
+		const loc = v.path
+			? `${sanitizeLine(v.path, 36)}${v.line ? `:${v.line}` : ""}`
+			: v.verdict === "reviewed"
+				? "PR review"
+				: "conversation";
 		return [
 			{ t: iconFn(symbolKey), s: isNerd ? `icon ${style.tone}` : style.tone },
 			{ t: ` ${loc}`, s: "strong" },

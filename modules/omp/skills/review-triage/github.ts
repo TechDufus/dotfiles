@@ -374,6 +374,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
     pullRequest(number: $number) {
       number
       title
+      author { login }
       url
       state
       isDraft
@@ -561,6 +562,7 @@ function normalizeReview(raw: unknown): PrReview | undefined {
 interface PrHeaderMeta {
 	url: string;
 	title: string;
+	prAuthor?: string;
 	state: PrLifecycleState;
 	isDraft: boolean;
 	isPrivate?: boolean;
@@ -647,9 +649,13 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 				viewerLogin = data.viewer.login;
 			}
 			const rawState = "state" in pr && typeof pr.state === "string" ? pr.state.toUpperCase() : "OPEN";
+			const rawAuthor = "author" in pr && typeof pr.author === "object" && pr.author !== null && "login" in pr.author && typeof pr.author.login === "string"
+				? pr.author.login.trim()
+				: "";
 			prMeta = {
 				url: "url" in pr && typeof pr.url === "string" && pr.url ? pr.url : target.url,
 				title: "title" in pr && typeof pr.title === "string" ? pr.title : `${target.name}#${target.number}`,
+				...(rawAuthor ? { prAuthor: rawAuthor } : {}),
 				state: rawState === "MERGED" || rawState === "CLOSED" ? rawState : "OPEN",
 				isDraft: "isDraft" in pr && pr.isDraft === true,
 				isPrivate: repo && "isPrivate" in repo && typeof repo.isPrivate === "boolean" ? repo.isPrivate : undefined,
@@ -700,6 +706,7 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 			url: prMeta.url,
 		},
 		title: prMeta.title,
+		...(prMeta.prAuthor ? { prAuthor: prMeta.prAuthor } : {}),
 		state: prMeta.state,
 		isDraft: prMeta.isDraft,
 		...(prMeta.isPrivate !== undefined ? { isPrivate: prMeta.isPrivate } : {}),

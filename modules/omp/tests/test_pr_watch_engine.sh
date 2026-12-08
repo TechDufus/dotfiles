@@ -19,6 +19,7 @@ const {
   evaluateActionPolicy,
   evaluateMergeReadiness,
   extractNewActivity,
+  isPrAuthoredByViewer,
   isTrustedAuthor,
   parseWatchArgs,
   resolveMergeMethod,
@@ -120,6 +121,9 @@ assert.equal(parseWatchArgs("#469 --merge=auto --merge-method merge").config.mer
 assert.equal(parseWatchArgs("#469 --merge=off --rebase").config.mergePolicy, "off");
 assert.equal(parseWatchArgs("#469 --merge=off --rebase").config.mergeMethod, "rebase");
 assert.equal(parseWatchArgs("#469 --auto-merge --no-merge").config.mergePolicy, "off");
+assert.equal(parseWatchArgs("#469 --auto-merge").config.allowMergeOthers, false);
+assert.equal(parseWatchArgs("#469 --auto-merge --merge-others").config.allowMergeOthers, true);
+assert.equal(parseWatchArgs("#469 --auto-merge --merge-others --no-merge-others").config.allowMergeOthers, false);
 assert.throws(() => parseWatchArgs("--merge=bogus"), /Usage/);
 assert.throws(() => parseWatchArgs("--merge-method=fast"), /Usage/);
 
@@ -131,6 +135,7 @@ assert.equal(resolveMergeMethod("rebase", ["squash", "rebase"]), "rebase");
   const readyBase = {
     target: { host: "github.com", owner: "team", repo: "app", name: "team/app", number: 469, url: "https://github.com/team/app/pull/469" },
     title: "PR",
+    prAuthor: "dev",
     branch: "feat/x",
     baseBranch: "main",
     prState: "OPEN",
@@ -157,6 +162,21 @@ assert.equal(resolveMergeMethod("rebase", ["squash", "rebase"]), "rebase");
     events: [],
   };
   assert.equal(evaluateMergeReadiness(readyBase).ready, true);
+  assert.equal(evaluateMergeReadiness(readyBase).ownPr, true);
+  assert.equal(isPrAuthoredByViewer({ prAuthor: "Dev", viewerLogin: "dev" }), true, "PR authorship match is case-insensitive");
+  assert.equal(isPrAuthoredByViewer({ prAuthor: "alice", viewerLogin: "dev" }), false);
+  assert.equal(isPrAuthoredByViewer({ prAuthor: undefined, viewerLogin: "dev" }), false, "missing PR author fails closed");
+  assert.equal(evaluateMergeReadiness({ ...readyBase, prAuthor: "Dev" }).ready, true);
+  const otherPr = evaluateMergeReadiness({ ...readyBase, prAuthor: "alice" });
+  assert.equal(otherPr.ready, false, "non-authored PR is blocked from merge-on-ready by default");
+  assert.equal(otherPr.ownPr, false);
+  assert.match(otherPr.reason, /@alice/);
+  assert.equal(evaluateMergeReadiness({ ...readyBase, prAuthor: undefined }).ready, false, "unknown PR author is blocked by default");
+  assert.equal(
+    evaluateMergeReadiness({ ...readyBase, prAuthor: "alice", config: { ...readyBase.config, allowMergeOthers: true } }).ready,
+    true,
+    "explicit allowMergeOthers permits merge-on-ready on someone else's PR",
+  );
   assert.equal(evaluateMergeReadiness({ ...readyBase, mergeStateStatus: "HAS_HOOKS" }).ready, true);
   assert.equal(evaluateMergeReadiness({ ...readyBase, reviewDecision: null, approvedByReview: true }).ready, true, "unprotected repo with approving review counts as approved");
   assert.equal(evaluateMergeReadiness({ ...readyBase, reviewDecision: null, approvedByReview: false }).ready, false);
@@ -228,6 +248,7 @@ function makeSnapshot(overrides = {}) {
   return {
     target,
     title: "Add watch card",
+    prAuthor: "me",
     state: "OPEN",
     isDraft: false,
     headRefName: "feat/watch",
@@ -888,6 +909,68 @@ assert.equal(describeWatchAttention(controller.getState()), undefined);
   await mc.pollNow();
   assert.equal(mMerges.length, 1, "does not retry failed auto-merge on the same head SHA");
   mc.stop();
+
+  // Authorship guard: someone else's PR (even when viewer approved it & CI is green) must NOT auto-merge or prompt
+  // unless allowMergeOthers is explicitly enabled or explicit mergeNow(false) is called!
+  mergeShouldFail = false;
+  mMerges.length = 0;
+  mSnap = makeSnapshot({
+    prAuthor: "alice",
+    viewerLogin: "me",
+    headRefOid: "3ec82fbc93000000000000000000000000000000",
+    reviewDecision: null,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    checksState: "SUCCESS",
+    allowedMergeMethods: ["squash", "rebase"],
+    reviews: [{
+      id: "r-self-approve",
+      author: "me",
+      authorAssociation: "MEMBER",
+      state: "APPROVED",
+      body: "LGTM",
+      submittedAt: "2026-12-08T11:00:00Z",
+      commitOid: "3ec82fbc93000000000000000000000000000000",
+    }],
+    threads: [],
+  });
+  await mc.start(undefined, { ...DEFAULT_WATCH_CONFIG, mergePolicy: "auto", mergeMethod: "squash" });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(mMerges.length, 0, "must NOT auto-merge someone else's PR even after viewer approves it");
+  assert.equal(mc.getState().phase, "polling");
+  assert.equal(describeWatchAttention(mc.getState()), undefined, "no merge attention alert on someone else's PR");
+  const warnCount1 = mc.getState().events.filter(e => /@alice/.test(e.text)).length;
+  assert.equal(warnCount1, 1, "logs non-author merge guard warning once");
+  await mc.pollNow();
+  assert.equal(mc.getState().events.filter(e => /@alice/.test(e.text)).length, 1, "does not spam warning on subsequent polls");
+
+  // Switching to ask mode on someone else's PR still stays in polling without prompting.
+  mc.updateConfig({ mergePolicy: "ask" });
+  assert.equal(mc.getState().phase, "polling");
+  assert.equal(describeWatchAttention(mc.getState()), undefined);
+
+  // Explicitly enabling allowMergeOthers on someone else's PR in ask mode transitions to ready_to_merge immediately!
+  mc.updateConfig({ allowMergeOthers: true });
+  assert.equal(mc.getState().phase, "ready_to_merge", "viewer's own approval + allowMergeOthers triggers ready_to_merge on unprotected repo");
+
+  // Disabling allowMergeOthers drops back to polling cleanly.
+  mc.updateConfig({ allowMergeOthers: false });
+  assert.equal(mc.getState().phase, "polling");
+
+  // Explicit one-shot mergeNow(false) (e.g. /watch merge) still merges someone else's PR when specifically requested!
+  const explicitOtherRes = await mc.mergeNow(false);
+  assert.equal(explicitOtherRes.ok, true);
+  assert.equal(mMerges.length, 1);
+  assert.equal(mc.getState(), undefined, "explicit merge on someone else's PR stops watch");
+
+  // Starting with --auto-merge --merge-others explicitly opts in and auto-merges immediately!
+  mMerges.length = 0;
+  await mc.start(undefined, { ...DEFAULT_WATCH_CONFIG, mergePolicy: "auto", allowMergeOthers: true });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(mMerges.length, 1, "--auto-merge --merge-others auto-merges someone else's PR");
+  assert.equal(mc.getState(), undefined);
 }
 
 console.log("pr-watch engine tests passed");

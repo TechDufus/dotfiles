@@ -1,5 +1,5 @@
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { DEFAULT_WATCH_CONFIG, evaluateMergeReadiness, resolveMergeMethod, type WatchConfigPatch } from "./engine";
+import { DEFAULT_WATCH_CONFIG, evaluateMergeReadiness, isPrAuthoredByViewer, resolveMergeMethod, type WatchConfigPatch } from "./engine";
 import type {
 	MergeMethod,
 	ThreadVerdict,
@@ -399,6 +399,7 @@ export function renderWatchWidget(
 	}
 
 	const mergeMethod = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
+	const ownPr = isPrAuthoredByViewer(state);
 	const approved = state.reviewDecision === "APPROVED"
 		|| (state.reviewDecision === null && state.approvedByReview === true);
 
@@ -421,9 +422,17 @@ export function renderWatchWidget(
 		kvItems.push({ k: "ci", v: [{ t: "running", s: "info" }] });
 	}
 	if (state.config.mergePolicy !== "off") {
+		const nonAuthorHeld = !ownPr && !state.config.allowMergeOthers;
 		kvItems.push({
 			k: "merge",
-			v: [{ t: `${state.config.mergePolicy} (${mergeMethod})`, s: state.config.mergePolicy === "auto" ? "info strong" : "accent" }],
+			v: [{
+				t: nonAuthorHeld
+					? `${state.config.mergePolicy} (own PRs only)`
+					: `${state.config.mergePolicy} (${mergeMethod})`,
+				s: nonAuthorHeld
+					? "dim"
+					: (state.config.mergePolicy === "auto" ? "info strong" : "accent"),
+			}],
 		});
 	}
 	if (state.config.mode === "auto") {
@@ -723,13 +732,20 @@ export function renderWatchOverlayLive(
 					: "CI unknown";
 		const mergeStateSummary = state.mergeStateStatus ? state.mergeStateStatus.toLowerCase() : "unknown";
 
+		const authorSuffix = state.prAuthor ? ` (by @${sanitizeLine(state.prAuthor, 30)})` : "";
+		const mergePolicySummary = state.config.mergePolicy !== "off" && !readiness.ownPr && !state.config.allowMergeOthers
+			? `${state.config.mergePolicy} (${readiness.method}) — held: ${readiness.reason}`
+			: state.config.mergePolicy !== "off" && !readiness.ownPr && state.config.allowMergeOthers
+				? `${state.config.mergePolicy} (${readiness.method}) — including ${state.prAuthor ? `@${sanitizeLine(state.prAuthor, 30)}'s PR` : "others' PR"}`
+				: `${state.config.mergePolicy} (${readiness.method})`;
+
 		sections.push(el(rt, "kv", {
 			items: [
-				{ k: "Pull Request", v: `${prLabel} — ${sanitizeLine(state.title, 90)}` },
+				{ k: "Pull Request", v: `${prLabel}${authorSuffix} — ${sanitizeLine(state.title, 90)}` },
 				{ k: "Branch", v: `${sanitizeLine(state.branch, 50)} → ${sanitizeLine(state.baseBranch, 30)} @ ${shortOid(state.knownHeadOid)}` },
 				{ k: "Status", v: `${phaseBadgeText(state, now)} (gate: ${state.config.mode}, quiet: ${Math.round(state.config.quietMs / 1000)}s)` },
 				{ k: "Review / CI", v: `${reviewSummary} · ${ciSummary} · ${mergeStateSummary}` },
-				{ k: "Merge on ready", v: `${state.config.mergePolicy} (${readiness.method})` },
+				{ k: "Merge on ready", v: mergePolicySummary },
 				{ k: "Auto-push cap", v: `${state.autoPushCount}/${state.config.maxAutoPushes} (total pushed: ${state.totalPushes})` },
 				{ k: "Auto-trusted", v: trustSummary },
 			],
@@ -1019,6 +1035,7 @@ export function renderWatchConfigOverlayLive(
 		if (state.config.mode !== DEFAULT_WATCH_CONFIG.mode) count++;
 		if (state.config.mergePolicy !== DEFAULT_WATCH_CONFIG.mergePolicy) count++;
 		if (state.config.mergeMethod !== DEFAULT_WATCH_CONFIG.mergeMethod) count++;
+		if (state.config.allowMergeOthers !== DEFAULT_WATCH_CONFIG.allowMergeOthers) count++;
 		if (state.config.maxAutoPushes !== DEFAULT_WATCH_CONFIG.maxAutoPushes) count++;
 		if (state.config.quietMs !== DEFAULT_WATCH_CONFIG.quietMs) count++;
 		if (state.config.pollMs !== DEFAULT_WATCH_CONFIG.pollMs) count++;
@@ -1036,6 +1053,8 @@ export function renderWatchConfigOverlayLive(
 		const customAuthors = customAllowedAuthors(state.config.allowAuthors);
 		const configChanges = countConfigChanges(state);
 		const privateReason = state.isPrivate ? "Private repository — all reviewers are already auto-trusted" : undefined;
+		const ownPr = isPrAuthoredByViewer(state);
+		const prAuthorLabel = state.prAuthor ? `@${sanitizeLine(state.prAuthor, 24)}` : "another user";
 		const effectiveMergeMethod = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
 		const allMethodOptions: Array<{ value: MergeMethod; label: string; detail: string }> = [
 			{ value: "squash", label: "Squash", detail: "Squash commits into one commit on base branch" },
@@ -1076,11 +1095,13 @@ export function renderWatchConfigOverlayLive(
 					{
 						id: "mergePolicy",
 						label: "Merge when ready",
-						hint: state.config.mergePolicy === "auto"
-							? `Auto-merges (${effectiveMergeMethod}) and stops watching once approved with green CI & 0 open threads.`
-							: state.config.mergePolicy === "ask"
-								? "Prompts with a Merge button & alert once approved with green CI & 0 open threads."
-								: "Keep watching without prompting or merging after approval.",
+						hint: !ownPr && !state.config.allowMergeOthers
+							? `Held: PR authored by ${prAuthorLabel} — enable "${state.prAuthor ? `Allow merging ${prAuthorLabel}'s PR` : "Allow merging others' PR"}" below or run /watch merge explicitly.`
+							: state.config.mergePolicy === "auto"
+								? `Auto-merges (${effectiveMergeMethod}) and stops watching once approved with green CI & 0 open threads.`
+								: state.config.mergePolicy === "ask"
+									? "Prompts with a Merge button & alert once approved with green CI & 0 open threads."
+									: "Keep watching without prompting or merging after approval (own PRs only by default).",
 						changed: state.config.mergePolicy !== DEFAULT_WATCH_CONFIG.mergePolicy,
 						defaultLabel: "Off",
 						control: {
@@ -1093,6 +1114,16 @@ export function renderWatchConfigOverlayLive(
 							],
 						},
 					},
+					...(!ownPr
+						? [{
+							id: "allowMergeOthers",
+							label: state.prAuthor ? `Allow merging ${prAuthorLabel}'s PR` : "Allow merging others' PR",
+							hint: "Off by default so approving someone else's PR won't auto-merge it. Explicit /watch merge always works.",
+							changed: state.config.allowMergeOthers !== DEFAULT_WATCH_CONFIG.allowMergeOthers,
+							defaultLabel: "Off",
+							control: { k: "switch" as const, on: state.config.allowMergeOthers },
+						}]
+						: []),
 					{
 						id: "mergeMethod",
 						label: "Merge method",
@@ -1272,6 +1303,9 @@ export function renderWatchConfigOverlayLive(
 					callbacks.onUpdateConfig({ mergeMethod: value });
 				}
 				break;
+			case "allowMergeOthers":
+				callbacks.onUpdateConfig({ allowMergeOthers: value === true });
+				break;
 			case "maxAutoPushes":
 				if (value === null) {
 					callbacks.onUpdateConfig({ maxAutoPushes: DEFAULT_WATCH_CONFIG.maxAutoPushes });
@@ -1353,6 +1387,7 @@ export function renderWatchConfigOverlayLive(
 				mode: DEFAULT_WATCH_CONFIG.mode,
 				mergePolicy: DEFAULT_WATCH_CONFIG.mergePolicy,
 				mergeMethod: DEFAULT_WATCH_CONFIG.mergeMethod,
+				allowMergeOthers: DEFAULT_WATCH_CONFIG.allowMergeOthers,
 				quietMs: DEFAULT_WATCH_CONFIG.quietMs,
 				pollMs: DEFAULT_WATCH_CONFIG.pollMs,
 				maxWaitMs: DEFAULT_WATCH_CONFIG.maxWaitMs,
@@ -1438,6 +1473,7 @@ export function renderWatchConfigOverlayLive(
 			case "maxWaitMs":
 				applyChange("maxWaitMs", stepPresetValue(MAX_WAIT_PRESETS_SEC, Math.round(state.config.maxWaitMs / 1000), delta));
 				return true;
+			case "allowMergeOthers":
 			case "trustAll":
 			case "compact":
 				applyChange(row.id, delta > 0);
@@ -1747,8 +1783,9 @@ export function renderWatchHelpOverlay(
 									{ k: "--ask | mode ask", v: "Ask for /watch approve before pushing or commenting (default)" },
 									{ k: "--auto | mode auto", v: "Auto-post replies, resolve fixed threads, and push verified simple fixes" },
 									{ k: "--mode=<ask|auto>", v: "Same as --ask / --auto" },
-									{ k: "--merge[=<off|ask|auto>]", v: "Prompt to merge (or auto-merge) once approved with green CI & 0 open threads" },
-									{ k: "--auto-merge", v: "Shortcut for --merge=auto" },
+									{ k: "--merge[=<off|ask|auto>]", v: "Prompt to merge (or auto-merge) your own PR once approved with green CI & 0 open threads" },
+									{ k: "--auto-merge", v: "Shortcut for --merge=auto (own PRs only unless --merge-others)" },
+									{ k: "--merge-others", v: "Explicitly allow --merge / --auto-merge on PRs authored by someone else" },
 									{ k: "--merge-method=<squash|merge|rebase>", v: "Merge strategy when merging (default: squash)" },
 									{ k: "--quiet=<dur>", v: "Quiet window before waking agent (default: 60s, e.g. 45s, 2m)" },
 									{ k: "--poll=<dur>", v: "Idle polling interval (default: 30s)" },

@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import {
 	describeWatchAttention,
 	extractNewActivity,
+	isPrAuthoredByViewer,
 	parseWatchArgs,
 	resolveMergeMethod,
 	WATCH_HELP_TEXT,
@@ -178,10 +179,12 @@ function persistSnapshot(pi: ExtensionAPI, state: WatchState): void {
 	try {
 		pi.appendEntry?.("pr-watch-state", {
 			target: state.target,
+			...(state.prAuthor ? { prAuthor: state.prAuthor } : {}),
 			phase: state.phase,
 			mode: state.config.mode,
 			mergePolicy: state.config.mergePolicy,
 			mergeMethod: state.config.mergeMethod,
+			allowMergeOthers: state.config.allowMergeOthers,
 			quietMs: state.config.quietMs,
 			pollMs: state.config.pollMs,
 			maxWaitMs: state.config.maxWaitMs,
@@ -655,14 +658,25 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						controller.setMode(parsed.mode);
 						ctx.ui?.notify?.(`PR watch gate set to '${parsed.mode}'.`, "info");
 						return;
-					case "merge_policy":
-						if (!controller?.getState()) {
+					case "merge_policy": {
+						const st = controller?.getState();
+						if (!st) {
 							ctx.ui?.notify?.(`No active PR watch. Start one with /watch --merge=${parsed.policy} [pr].`, "warning");
 							return;
 						}
-						controller.updateConfig({ mergePolicy: parsed.policy });
-						ctx.ui?.notify?.(`PR watch merge-on-ready set to '${parsed.policy}'.`, "info");
+						controller!.updateConfig({ mergePolicy: parsed.policy });
+						const updated = controller!.getState();
+						if (updated && parsed.policy !== "off" && !isPrAuthoredByViewer(updated) && !updated.config.allowMergeOthers) {
+							const authorLabel = updated.prAuthor ? `@${updated.prAuthor}` : "another user";
+							ctx.ui?.notify?.(
+								`PR watch merge-on-ready set to '${parsed.policy}', but #${updated.target.number} is authored by ${authorLabel} (own PRs only). Enable in /watch config or run /watch merge explicitly.`,
+								"warning",
+							);
+						} else {
+							ctx.ui?.notify?.(`PR watch merge-on-ready set to '${parsed.policy}'.`, "info");
+						}
 						return;
+					}
 					case "merge": {
 						if (!controller?.getState()) {
 							ctx.ui?.notify?.("No active PR watch.", "warning");
@@ -720,12 +734,17 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 							onNotify: (msg, level) => activeCtx?.ui?.notify?.(msg, level),
 						});
 						const state = await controller.start(parsed.selector, parsed.config);
+						const nonAuthorHeld = state.config.mergePolicy !== "off"
+							&& !isPrAuthoredByViewer(state)
+							&& !state.config.allowMergeOthers;
 						const mergeNote = state.config.mergePolicy !== "off"
-							? `, merge ${state.config.mergePolicy} (${resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods)})`
+							? nonAuthorHeld
+								? `, merge ${state.config.mergePolicy} [held: authored by ${state.prAuthor ? `@${state.prAuthor}` : "another user"}]`
+								: `, merge ${state.config.mergePolicy} (${resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods)})`
 							: "";
 						ctx.ui?.notify?.(
 							`Watching ${state.target.name}#${state.target.number} (${state.config.mode} gate, ${Math.round(state.config.quietMs / 1000)}s quiet${mergeNote}).`,
-							"info",
+							nonAuthorHeld ? "warning" : "info",
 						);
 						return;
 					}
@@ -754,6 +773,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 				const payload = {
 					target: snapshot.target,
 					title: snapshot.title,
+					...(snapshot.prAuthor ? { prAuthor: snapshot.prAuthor } : {}),
 					state: snapshot.state,
 					headRefName: snapshot.headRefName,
 					headRefOid: snapshot.headRefOid,

@@ -60,6 +60,7 @@ const target = {
 const baseState = {
   target,
   title: "Add\x1b[31m watch\tcard",
+  prAuthor: "me",
   branch: "feat/watch-card",
   baseBranch: "main",
   prState: "OPEN",
@@ -69,6 +70,7 @@ const baseState = {
     mode: "ask",
     mergePolicy: "off",
     mergeMethod: "squash",
+    allowMergeOthers: false,
     quietMs: 60_000,
     maxWaitMs: 300_000,
     pollMs: 30_000,
@@ -809,12 +811,48 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(cfgNode.props.onKey({ id: "escape" }), true);
   assert.equal(cfgCloses, 1);
 
-  // Private repo disables trust rows; single-method repo disables mergeMethod cleanly.
+  // Private repo disables trust rows; single-method repo disables mergeMethod cleanly; own PR omits allowMergeOthers row.
   const privCfg = renderWatchConfigOverlay({ ...baseState, isPrivate: true, allowedMergeMethods: ["squash"] }, { onUpdateConfig() {}, onAction() {}, onClose() {} }, mockRt);
   const trustRows = privCfg.props.sections().find(s => s.id === "trust").rows;
   assert.ok(trustRows.every(r => /Private repository/.test(r.disabled)));
-  const mergeMethodRow = privCfg.props.sections().find(s => s.id === "gate").rows.find(r => r.id === "mergeMethod");
+  const ownGateRows = privCfg.props.sections().find(s => s.id === "gate").rows;
+  assert.equal(ownGateRows.find(r => r.id === "allowMergeOthers"), undefined, "own PR hides allowMergeOthers clutter");
+  const mergeMethodRow = ownGateRows.find(r => r.id === "mergeMethod");
   assert.match(mergeMethodRow.disabled, /Only squash merge is allowed/);
+
+  // Non-authored PR shows held indicator on card/dashboard and exposes explicit 'Allow merging @alice's PR' switch in Config!
+  let otherCfgState = {
+    ...structuredClone(baseState),
+    prAuthor: "alice",
+    viewerLogin: "me",
+    config: { ...baseState.config, mergePolicy: "auto", allowMergeOthers: false },
+  };
+  const otherCard = renderWatchWidget(otherCfgState, 145_000, () => {}, mockRt);
+  assert.match(JSON.stringify(otherCard), /auto \(own PRs only\)/);
+  const otherDash = renderWatchOverlay(otherCfgState, 145_000, () => {}, () => {}, mockRt);
+  const otherDashJson = JSON.stringify(otherDash.props.children.props.children());
+  assert.match(otherDashJson, /\(by @alice\)/);
+  assert.match(otherDashJson, /held: Authored by @alice \(own PRs only\)/);
+  const otherCfgNode = renderWatchConfigOverlayLive(
+    () => otherCfgState,
+    {
+      onUpdateConfig: patch => { otherCfgState = { ...otherCfgState, config: { ...otherCfgState.config, ...patch } }; },
+      onAction() {},
+      onClose() {},
+    },
+    mockRt,
+  );
+  const otherGateRows = otherCfgNode.props.sections().find(s => s.id === "gate").rows;
+  const allowOthersRow = otherGateRows.find(r => r.id === "allowMergeOthers");
+  assert.ok(allowOthersRow, "non-authored PR exposes allowMergeOthers switch in Config");
+  assert.equal(allowOthersRow.label, "Allow merging @alice's PR");
+  assert.equal(allowOthersRow.control.on, false);
+  assert.match(otherGateRows.find(r => r.id === "mergePolicy").hint, /Held: PR authored by @alice/);
+  otherCfgNode.props.onSelect("allowMergeOthers");
+  assert.equal(otherCfgNode.props.onKey({ id: "right" }), true);
+  assert.equal(otherCfgState.config.allowMergeOthers, true);
+  otherCfgNode.props.onAction("reset_all");
+  assert.equal(otherCfgState.config.allowMergeOthers, false);
 
   // 7d. Ready-to-merge card, compact card, busy merging state, and dashboard overlay rendering.
   const readyState = {
@@ -941,6 +979,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   const mNotices = [];
   let mHolds = 0;
   let prLifecycle = "OPEN";
+  let prAuthor = "me";
   let prReview = "APPROVED";
   let prChecks = "SUCCESS";
   let prMergeState = "CLEAN";
@@ -951,6 +990,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
       return {
         target,
         title: "Merge lifecycle PR",
+        prAuthor,
         state: prLifecycle,
         isDraft: false,
         headRefName: "feat/merge-me",
@@ -1037,6 +1077,31 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(mWidgets.get("pr-watch"), undefined, "clicking Merge auto-stops & unmounts watch card");
   assert.equal(mStatuses.get("pr-watch"), undefined, "clicking Merge clears status text");
   assert.equal(mHolds, 0, "clicking Merge releases blocked attention hold");
+
+  // Case C: Watching someone else's approved green PR with --auto-merge holds safely (no merge, no attention hold),
+  // warns the user, allows explicit /watch merge, and auto-merges only if --merge-others is passed!
+  prAuthor = "alice";
+  mergedCalls.length = 0;
+  mNotices.length = 0;
+  await mCommands.get("watch").handler("--auto-merge", mCtx);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(mergedCalls.length, 0, "--auto-merge must NOT merge someone else's PR");
+  assert.equal(mHolds, 0, "must NOT acquire merge attention hold on someone else's PR");
+  assert.ok(mWidgets.get("pr-watch") !== undefined, "watch stays active in polling");
+  assert.equal(mNotices.at(-1).level, "warning");
+  assert.match(mNotices.at(-1).msg, /held: authored by @alice/);
+
+  // Explicit /watch merge still merges someone else's PR and unmounts!
+  await mCommands.get("watch").handler("merge", mCtx);
+  assert.equal(mergedCalls.length, 1);
+  assert.equal(mWidgets.get("pr-watch"), undefined, "explicit /watch merge stops and unmounts watch card");
+
+  // Explicit --auto-merge --merge-others auto-merges someone else's PR!
+  mergedCalls.length = 0;
+  await mCommands.get("watch").handler("--auto-merge --merge-others", mCtx);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(mergedCalls.length, 1);
+  assert.equal(mWidgets.get("pr-watch"), undefined);
 }
 
 console.log("pr-watch ui and extension tests passed");

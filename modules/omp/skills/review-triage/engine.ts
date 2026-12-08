@@ -19,6 +19,7 @@ export const DEFAULT_WATCH_CONFIG: WatchConfig = {
 	mode: "ask",
 	mergePolicy: "off",
 	mergeMethod: "squash",
+	allowMergeOthers: false,
 	quietMs: 60_000,
 	maxWaitMs: 5 * 60_000,
 	pollMs: 30_000,
@@ -46,6 +47,7 @@ export interface WatchConfigPatch {
 	mode?: WatchMode;
 	mergePolicy?: WatchMergePolicy;
 	mergeMethod?: MergeMethod;
+	allowMergeOthers?: boolean;
 	quietMs?: number;
 	maxWaitMs?: number;
 	pollMs?: number;
@@ -73,8 +75,9 @@ Options (on start; before or after PR, --flag=val or --flag val):
   --ask | ask | mode ask         Ask for /watch approve before pushing or commenting (default)
   --auto | auto | mode auto      Auto-post replies, resolve fixed threads, and push verified simple fixes
   --mode=<ask|auto>              Same as --ask / --auto
-  --merge[=<off|ask|auto>]       Prompt to merge (or auto-merge) once approved with green CI & 0 open threads
-  --auto-merge                   Shortcut for --merge=auto
+  --merge[=<off|ask|auto>]       Prompt to merge (or auto-merge) your own PR once approved with green CI & 0 open threads
+  --auto-merge                   Shortcut for --merge=auto (own PRs only unless --merge-others)
+  --merge-others                 Explicitly allow --merge / --auto-merge on PRs authored by someone else
   --merge-method=<squash|merge|rebase>
                                  Merge strategy when merging (default: squash)
   --quiet=<dur>                  Quiet window before waking agent (default: 60s, e.g. 45s, 2m)
@@ -256,6 +259,10 @@ export function parseWatchArgs(raw: string): ParsedWatchCommand {
 			config.mergePolicy = "auto";
 		} else if (lower === "--no-merge") {
 			config.mergePolicy = "off";
+		} else if (lower === "--merge-others") {
+			config.allowMergeOthers = true;
+		} else if (lower === "--no-merge-others") {
+			config.allowMergeOthers = false;
 		} else if (lower === "--merge") {
 			const peek = startTokens[i + 1]?.toLowerCase();
 			if (peek === "off" || peek === "ask" || peek === "auto") {
@@ -608,10 +615,17 @@ export function buildTriagePrompt(
 
 export interface MergeReadiness {
 	ready: boolean;
+	ownPr: boolean;
 	approved: boolean;
 	checksGreen: boolean;
 	method: MergeMethod;
 	reason?: string;
+}
+
+export function isPrAuthoredByViewer(state: Pick<WatchState, "prAuthor" | "viewerLogin">): boolean {
+	const author = state.prAuthor?.trim().toLowerCase();
+	const viewer = state.viewerLogin?.trim().toLowerCase();
+	return Boolean(author && viewer && author === viewer);
 }
 
 export function resolveMergeMethod(preferred: MergeMethod, allowed?: MergeMethod[]): MergeMethod {
@@ -621,12 +635,12 @@ export function resolveMergeMethod(preferred: MergeMethod, allowed?: MergeMethod
 }
 
 function computeApprovedByReview(snapshot: PrSnapshot): boolean {
-	const viewer = snapshot.viewerLogin.toLowerCase();
+	const prAuthor = snapshot.prAuthor?.trim().toLowerCase();
 	const sorted = [...snapshot.reviews].sort((a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt));
 	const latestByAuthor = new Map<string, string>();
 	for (const review of sorted) {
 		const author = review.author.toLowerCase();
-		if (!author || author === viewer) continue;
+		if (!author || (prAuthor && author === prAuthor)) continue;
 		const st = review.state.toUpperCase();
 		if (st === "APPROVED" || st === "CHANGES_REQUESTED" || st === "DISMISSED") {
 			latestByAuthor.set(author, st);
@@ -642,22 +656,30 @@ function computeApprovedByReview(snapshot: PrSnapshot): boolean {
 
 export function evaluateMergeReadiness(state: WatchState): MergeReadiness {
 	const method = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
+	const ownPr = isPrAuthoredByViewer(state);
 	const approved = state.reviewDecision === "APPROVED"
 		|| (state.reviewDecision === null && state.approvedByReview === true);
 	const checksGreen = state.checksState === "SUCCESS";
 
 	if (state.prState !== "OPEN") {
-		return { ready: false, approved, checksGreen, method, reason: `PR is ${state.prState.toLowerCase()}` };
+		return { ready: false, ownPr, approved, checksGreen, method, reason: `PR is ${state.prState.toLowerCase()}` };
+	}
+	if (!ownPr && !state.config.allowMergeOthers) {
+		const reason = state.prAuthor
+			? `Authored by @${state.prAuthor} (own PRs only)`
+			: "PR author unknown (own PRs only)";
+		return { ready: false, ownPr, approved, checksGreen, method, reason };
 	}
 	if (state.isDraft) {
-		return { ready: false, approved, checksGreen, method, reason: "PR is still a draft" };
+		return { ready: false, ownPr, approved, checksGreen, method, reason: "PR is still a draft" };
 	}
 	if (state.pendingItems.length > 0 || state.pendingPlan || state.activeBatch) {
-		return { ready: false, approved, checksGreen, method, reason: "Review activity still in progress" };
+		return { ready: false, ownPr, approved, checksGreen, method, reason: "Review activity still in progress" };
 	}
 	if (state.unresolvedCount > 0) {
 		return {
 			ready: false,
+			ownPr,
 			approved,
 			checksGreen,
 			method,
@@ -668,7 +690,7 @@ export function evaluateMergeReadiness(state: WatchState): MergeReadiness {
 		const reason = state.reviewDecision === "CHANGES_REQUESTED"
 			? "Changes requested"
 			: "Waiting for approval";
-		return { ready: false, approved, checksGreen, method, reason };
+		return { ready: false, ownPr, approved, checksGreen, method, reason };
 	}
 	if (!checksGreen) {
 		const reason = state.checksState === "FAILURE" || state.checksState === "ERROR"
@@ -676,22 +698,22 @@ export function evaluateMergeReadiness(state: WatchState): MergeReadiness {
 			: state.checksState === "PENDING" || state.checksState === "EXPECTED"
 				? "CI checks running"
 				: "Waiting for green CI";
-		return { ready: false, approved, checksGreen, method, reason };
+		return { ready: false, ownPr, approved, checksGreen, method, reason };
 	}
 	if (state.mergeable === "CONFLICTING") {
-		return { ready: false, approved, checksGreen, method, reason: "Merge conflicts" };
+		return { ready: false, ownPr, approved, checksGreen, method, reason: "Merge conflicts" };
 	}
 	if (state.mergeable !== "MERGEABLE") {
-		return { ready: false, approved, checksGreen, method, reason: "Checking mergeability" };
+		return { ready: false, ownPr, approved, checksGreen, method, reason: "Checking mergeability" };
 	}
 	if (state.mergeStateStatus !== "CLEAN" && state.mergeStateStatus !== "HAS_HOOKS") {
 		const statusLabel = (state.mergeStateStatus ?? "UNKNOWN").toLowerCase();
-		return { ready: false, approved, checksGreen, method, reason: `Merge blocked (${statusLabel})` };
+		return { ready: false, ownPr, approved, checksGreen, method, reason: `Merge blocked (${statusLabel})` };
 	}
 	if (state.allowedMergeMethods && state.allowedMergeMethods.length === 0) {
-		return { ready: false, approved, checksGreen, method, reason: "Repository disallows merging" };
+		return { ready: false, ownPr, approved, checksGreen, method, reason: "Repository disallows merging" };
 	}
-	return { ready: true, approved, checksGreen, method };
+	return { ready: true, ownPr, approved, checksGreen, method };
 }
 
 export interface WatchAttention {
@@ -794,6 +816,7 @@ export class WatchController {
 	private mergeInFlight = false;
 	private dismissedMergeHeadOid: string | undefined;
 	private autoMergeAttemptedHeadOid: string | undefined;
+	private warnedNonAuthorMerge = false;
 	private consecutiveUnrecordedWaves = 0;
 	private abortController: AbortController | undefined;
 	private readonly now: () => number;
@@ -885,6 +908,7 @@ export class WatchController {
 		this.state = {
 			target: snapshot.target,
 			title: snapshot.title,
+			...(snapshot.prAuthor ? { prAuthor: snapshot.prAuthor } : {}),
 			branch: snapshot.headRefName,
 			baseBranch: snapshot.baseRefName,
 			prState: snapshot.state,
@@ -982,6 +1006,7 @@ export class WatchController {
 	private applySnapshot(snapshot: PrSnapshot, initial: boolean): void {
 		if (!this.state) return;
 		this.state.title = snapshot.title;
+		if (snapshot.prAuthor) this.state.prAuthor = snapshot.prAuthor;
 		this.state.branch = snapshot.headRefName;
 		this.state.baseBranch = snapshot.baseRefName;
 		this.state.prState = snapshot.state;
@@ -1483,6 +1508,20 @@ export class WatchController {
 		const readiness = evaluateMergeReadiness(this.state);
 		const pr = `${this.state.target.name}#${this.state.target.number}`;
 
+		if (!readiness.ownPr && !this.state.config.allowMergeOthers) {
+			if (!this.warnedNonAuthorMerge) {
+				this.warnedNonAuthorMerge = true;
+				const ownerLabel = this.state.prAuthor ? `@${this.state.prAuthor}` : "another user";
+				this.log(
+					"warning",
+					`PR ${pr} is authored by ${ownerLabel} — merge-on-ready (${policy}) only runs on your own PRs unless --merge-others is set or /watch merge is run explicitly.`,
+				);
+			}
+			this.state.phase = "polling";
+			this.scheduleTimers();
+			return;
+		}
+
 		if (readiness.ready && policy === "auto") {
 			if (!this.mergeInFlight && this.autoMergeAttemptedHeadOid !== this.state.knownHeadOid) {
 				this.state.phase = "ready_to_merge";
@@ -1684,6 +1723,9 @@ export class WatchController {
 			patch.mergeMethod === "squash" || patch.mergeMethod === "merge" || patch.mergeMethod === "rebase"
 				? patch.mergeMethod
 				: prev.mergeMethod;
+		const allowMergeOthers = typeof patch.allowMergeOthers === "boolean"
+			? patch.allowMergeOthers
+			: prev.allowMergeOthers;
 		let quietMs = typeof patch.quietMs === "number" && Number.isFinite(patch.quietMs)
 			? clampInt(patch.quietMs, WATCH_CONFIG_BOUNDS.quietMs.min, WATCH_CONFIG_BOUNDS.quietMs.max)
 			: prev.quietMs;
@@ -1717,11 +1759,14 @@ export class WatchController {
 
 		const allowChanged = allowAuthors.length !== prev.allowAuthors.length
 			|| allowAuthors.some((author, i) => author !== prev.allowAuthors[i]);
-		const mergeChanged = mergePolicy !== prev.mergePolicy || mergeMethod !== prev.mergeMethod;
+		const mergeChanged = mergePolicy !== prev.mergePolicy
+			|| mergeMethod !== prev.mergeMethod
+			|| allowMergeOthers !== prev.allowMergeOthers;
 		const changes: string[] = [];
 		if (mode !== prev.mode) changes.push(`gate ${mode}`);
 		if (mergePolicy !== prev.mergePolicy) changes.push(`merge ${mergePolicy}`);
 		if (mergeMethod !== prev.mergeMethod) changes.push(`method ${mergeMethod}`);
+		if (allowMergeOthers !== prev.allowMergeOthers) changes.push(`merge-others ${allowMergeOthers ? "on" : "off"}`);
 		if (quietMs !== prev.quietMs) changes.push(`quiet ${Math.round(quietMs / 1000)}s`);
 		if (pollMs !== prev.pollMs) changes.push(`poll ${Math.round(pollMs / 1000)}s`);
 		if (maxWaitMs !== prev.maxWaitMs) changes.push(`max-wait ${Math.round(maxWaitMs / 1000)}s`);
@@ -1735,6 +1780,7 @@ export class WatchController {
 			mode,
 			mergePolicy,
 			mergeMethod,
+			allowMergeOthers,
 			quietMs,
 			maxWaitMs,
 			pollMs,
@@ -1747,6 +1793,7 @@ export class WatchController {
 		if (mergeChanged) {
 			this.dismissedMergeHeadOid = undefined;
 			this.autoMergeAttemptedHeadOid = undefined;
+			this.warnedNonAuthorMerge = false;
 			this.state.mergeError = undefined;
 		}
 
@@ -1806,6 +1853,7 @@ export class WatchController {
 		this.mergeInFlight = false;
 		this.dismissedMergeHeadOid = undefined;
 		this.autoMergeAttemptedHeadOid = undefined;
+		this.warnedNonAuthorMerge = false;
 		this.consecutiveUnrecordedWaves = 0;
 		this.abortController?.abort(new Error(reason));
 		this.abortController = undefined;

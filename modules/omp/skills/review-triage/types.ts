@@ -83,6 +83,7 @@ export interface PrReview {
 export interface PrSnapshot {
 	target: PrTarget;
 	title: string;
+	prAuthor?: string;
 	state: PrLifecycleState;
 	isDraft: boolean;
 	isPrivate?: boolean;
@@ -193,6 +194,7 @@ export interface WatchConfig {
 	mode: WatchMode;
 	mergePolicy: WatchMergePolicy;
 	mergeMethod: MergeMethod;
+	allowMergeOthers: boolean;
 	quietMs: number;
 	maxWaitMs: number;
 	pollMs: number;
@@ -212,6 +214,7 @@ export interface WatchBusyState {
 export interface WatchState {
 	target: PrTarget;
 	title: string;
+	prAuthor?: string;
 	branch: string;
 	baseBranch: string;
 	prState: PrLifecycleState;

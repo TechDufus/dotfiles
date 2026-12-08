@@ -102,7 +102,7 @@ export function parseWatchArgs(raw: string): ParsedWatchCommand {
 		return { kind: "start", config: { ...DEFAULT_WATCH_CONFIG, allowAuthors: [] } };
 	}
 	const first = tokens[0].toLowerCase();
-	if (first === "help" || first === "--help" || first === "-h") return { kind: "help" };
+	if (first === "help" || tokens.some(t => t === "--help" || t === "-h")) return { kind: "help" };
 	if (first === "status") {
 		if (tokens.length > 1) throw new Error("Unexpected arguments to /watch status.");
 		return { kind: "status" };

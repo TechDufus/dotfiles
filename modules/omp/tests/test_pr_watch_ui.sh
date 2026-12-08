@@ -22,6 +22,7 @@ const extMod = await import(pathToFileURL(join(repoRoot, "modules/omp/extensions
 const {
   compactWatchRecord,
   formatWatchStatus,
+  renderWatchHelpOverlay,
   renderWatchOverlay,
   renderWatchRecordCall,
   renderWatchRecordResult,
@@ -197,6 +198,20 @@ assert.equal(overlayTree.type, "card");
 assert.equal(overlayTree.props.onKey({ id: "escape" }), true);
 assert.equal(closed, true);
 
+let helpCloses = 0;
+const helpTree = renderWatchHelpOverlay(() => { helpCloses++; }, mockRt);
+assert.equal(helpTree.type, "card");
+assert.equal(helpTree.props.role, "omp.app.pr_watch_help");
+assert.equal(findNodes(helpTree, n => n.type === "section").length, 3);
+assert.match(JSON.stringify(helpTree), /--auto/);
+assert.match(JSON.stringify(helpTree), /--quiet=/);
+assert.equal(helpTree.props.onKey({ id: "escape" }), true);
+assert.equal(helpTree.props.onKey({ raw: "q" }), true);
+assert.equal(helpTree.props.onKey({ id: "enter" }), true);
+helpTree.props.onAction("close");
+helpTree.props.onAction("dismiss");
+assert.equal(helpCloses, 5);
+
 // 5. Extension wiring: /watch command, /review-triage native skill routing, tools, presenter, message renderer.
 const hooks = new Map();
 const commands = new Map();
@@ -280,6 +295,30 @@ assert.equal(subErr.isError, true);
 const fetched = await tools.get("pr_feedback_fetch").execute("id", {}, undefined, undefined, fakeCtx);
 assert.match(fetched.content[0].text, /<untrusted-pr-feedback>/);
 assert.match(fetched.content[0].text, /team\/app#142/);
+
+// /watch --help falls back to notify when ctx.ui.custom is unavailable, and uses a modal overlay when available.
+const beforeNotices = notices.length;
+await commands.get("watch").handler("--help", fakeCtx);
+assert.equal(notices.length, beforeNotices + 1);
+assert.match(notices.at(-1).msg, /Usage:/);
+
+let customOverlayOpts;
+let customNode;
+const customCtx = {
+  ...fakeCtx,
+  ui: {
+    ...fakeCtx.ui,
+    custom: async (factory, opts) => {
+      customOverlayOpts = opts;
+      customNode = factory({ requestRender() {} }, {}, {}, () => {});
+    },
+  },
+};
+const beforeOverlayNotices = notices.length;
+await commands.get("watch").handler("--help", customCtx);
+assert.deepEqual(customOverlayOpts, { overlay: true });
+assert.ok(customNode !== undefined, "renders modal help UiNode");
+assert.equal(notices.length, beforeOverlayNotices, "must not show auto-dismissing toast when modal overlay opens");
 
 // Stop clears widget and status.
 await commands.get("watch").handler("stop", fakeCtx);

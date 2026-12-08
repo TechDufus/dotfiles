@@ -648,7 +648,7 @@ export function renderWatchOverlayLive(
 			return false;
 		},
 		onAction: (act: string) => {
-			if (act === "close") {
+			if (act === "close" || act === "dismiss") {
 				onClose();
 				return;
 			}
@@ -659,6 +659,113 @@ export function renderWatchOverlayLive(
 		},
 		children: el(rt, "col", { gap: "sm", children: buildChildren }),
 	}, "pr-watch-overlay");
+}
+
+export function renderWatchHelpOverlay(
+	onClose: () => void,
+	rt: JsxRuntime | undefined = hostRuntime,
+	keybindings?: KeybindingsLike,
+): unknown {
+	if (!rt) return undefined;
+	return el(rt, "card", {
+		role: "omp.app.pr_watch_help",
+		tone: "accent",
+		head: [{ t: "PR Watch · /watch Help", s: "toolTitle strong" }],
+		onKey: (ev: { id?: string; key?: string; raw?: string; kind?: string }) => {
+			if (ev?.kind === "release") return false;
+			if (
+				keybindings?.matches?.(ev, "tui.select.cancel")
+				|| ev?.id === "escape"
+				|| ev?.key === "escape"
+				|| ev?.raw === "\x1b"
+				|| ev?.id === "enter"
+				|| ev?.key === "enter"
+				|| ev?.raw === "\r"
+				|| ev?.raw === "\n"
+				|| ev?.raw === "q"
+			) {
+				onClose();
+				return true;
+			}
+			return false;
+		},
+		onAction: (act: string) => {
+			if (act === "close" || act === "dismiss") onClose();
+		},
+		children: el(rt, "col", {
+			gap: "sm",
+			children: [
+				el(rt, "col", {
+					role: "omp.report.body",
+					gap: "sm",
+					children: [
+						el(rt, "section", {
+							head: [{ t: "Commands", s: "strong" }],
+							children: el(rt, "kv", {
+								items: [
+									{ k: "/watch [pr] [options]", v: "Auto-detect current branch PR (or pr://N, pr://owner/repo/N, #N, URL)" },
+									{ k: "/watch status", v: "Show active watch status" },
+									{ k: "/watch now", v: "Poll immediately or flush the quiet window now" },
+									{ k: "/watch pause | resume", v: "Pause or resume polling" },
+									{ k: "/watch approve [all|push|replies]", v: "Execute staged gated actions for the latest wave" },
+									{ k: "/watch skip", v: "Discard staged actions and keep watching" },
+									{ k: "/watch mode <ask|auto>", v: "Switch remote-write gate without restarting" },
+									{ k: "/watch details", v: "Open the full dashboard overlay (Ctrl+Alt+W)" },
+									{ k: "/watch compact", v: "Toggle compact / expanded dock card" },
+									{ k: "/watch stop", v: "Stop watching and clear the dock card" },
+								],
+							}),
+						}),
+						el(rt, "section", {
+							head: [{ t: "Options (on start)", s: "strong" }],
+							children: el(rt, "kv", {
+								items: [
+									{ k: "--ask", v: "Require /watch approve before pushing or commenting (default)" },
+									{ k: "--auto", v: "Auto-push/reply/resolve verified valid-simple fixes from collaborators" },
+									{ k: "--quiet=<dur>", v: "Quiet window before waking agent (default: 60s, e.g. 45s, 2m)" },
+									{ k: "--poll=<dur>", v: "Idle polling interval (default: 30s)" },
+									{ k: "--max-wait=<dur>", v: "Maximum coalescing wait cap (default: 5m)" },
+									{ k: "--max-pushes=<N>", v: "Cap on automatic pushes per watch (default: 5)" },
+									{ k: "--allow=<u1,u2>", v: "Extra GitHub logins treated as trusted collaborators" },
+									{ k: "--from-now", v: "Ignore comments already posted before /watch starts" },
+								],
+							}),
+						}),
+						el(rt, "section", {
+							head: [{ t: "Standalone", s: "strong" }],
+							children: el(rt, "kv", {
+								items: [
+									{ k: "/review-triage [pr]", v: "Run one-shot PR feedback triage without starting a watcher" },
+								],
+							}),
+						}),
+					],
+				}),
+				el(rt, "row", {
+					role: "omp.actions",
+					gap: "sm",
+					align: "center",
+					children: [
+						el(rt, "text", { spans: [{ t: "Esc, q, or Enter to close", s: "dim" }] }),
+						el(rt, "spacer", { grow: 1 }),
+						el(rt, "buttons", {
+							variant: "toolbar",
+							children: [
+								el(rt, "button", {
+									role: "omp.btn",
+									size: "sm",
+									variant: "primary",
+									text: "Close",
+									keys: ["escape", "enter"],
+									actions: { click: "close" },
+								}, "btn-help-close"),
+							],
+						}),
+					],
+				}),
+			],
+		}),
+	}, "pr-watch-help-overlay");
 }
 
 function isWatchRecordDetails(value: unknown): value is WatchRecordDetails {

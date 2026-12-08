@@ -11,6 +11,7 @@ import {
 	createHostSignal,
 	formatWatchStatus,
 	preloadTui,
+	renderWatchHelpOverlay,
 	renderWatchOverlayLive,
 	renderWatchRecordCall,
 	renderWatchRecordResult,
@@ -91,6 +92,13 @@ function makeTimerApi(ctx: ExtensionContextLike): TimerApi {
 			clearInterval(timer);
 		},
 	};
+}
+
+function extractKeybindings(kb: unknown): KeybindingsLike | undefined {
+	if (typeof kb !== "object" || kb === null || !("matches" in kb)) return undefined;
+	const matchesFn = kb.matches;
+	if (typeof matchesFn !== "function") return undefined;
+	return { matches: (ev, id) => Boolean(matchesFn.call(kb, ev, id)) };
 }
 
 function persistSnapshot(pi: ExtensionAPI, state: WatchState): void {
@@ -177,13 +185,6 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						rev?.set(count);
 						tui.requestRender?.();
 					};
-					let keybindings: KeybindingsLike | undefined;
-					if (typeof kb === "object" && kb !== null && "matches" in kb) {
-						const matchesFn = kb.matches;
-						if (typeof matchesFn === "function") {
-							keybindings = { matches: (ev, id) => Boolean(matchesFn.call(kb, ev, id)) };
-						}
-					}
 					return renderWatchOverlayLive(
 						() => {
 							rev?.();
@@ -196,7 +197,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						action => void handleUiAction(action),
 						() => done(undefined),
 						undefined,
-						keybindings,
+						extractKeybindings(kb),
 					);
 				},
 				{ overlay: true },
@@ -204,6 +205,36 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		} finally {
 			overlayOpen = false;
 			overlayRerender = undefined;
+		}
+	};
+
+	const openHelpOverlay = async (ctx: ExtensionContextLike) => {
+		if (!ctx.ui?.custom) {
+			ctx.ui?.notify?.(WATCH_HELP_TEXT, "info");
+			return;
+		}
+		if (overlayOpen) return;
+		await preloadTui();
+		overlayOpen = true;
+		let fellBack = false;
+		try {
+			await ctx.ui.custom(
+				(_tui, _theme, kb, done) => {
+					const node = renderWatchHelpOverlay(() => done(undefined), undefined, extractKeybindings(kb));
+					if (!node) {
+						fellBack = true;
+						done(undefined);
+						return undefined;
+					}
+					return node;
+				},
+				{ overlay: true },
+			);
+		} finally {
+			overlayOpen = false;
+		}
+		if (fellBack) {
+			ctx.ui?.notify?.(WATCH_HELP_TEXT, "info");
 		}
 	};
 
@@ -308,7 +339,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			try {
 				switch (parsed.kind) {
 					case "help":
-						ctx.ui?.notify?.(WATCH_HELP_TEXT, "info");
+						await openHelpOverlay(ctx);
 						return;
 					case "status": {
 						const state = controller?.getState();

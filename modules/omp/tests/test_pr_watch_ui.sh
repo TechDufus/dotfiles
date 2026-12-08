@@ -106,11 +106,22 @@ const baseState = {
 };
 
 // 1. Coalescing widget renders card + progress bar + sanitized strings + Eval now primary button.
+// Spinner must stay unlabeled so long PR titles sit in a shrinking/truncating text sibling and never overflow the card.
 const actions = [];
 const coalesceTree = renderWatchWidget(baseState, 138_000, a => actions.push(a), mockRt);
 assert.equal(coalesceTree.type, "card");
 assert.equal(coalesceTree.props.tone, "warning");
 assert.doesNotMatch(JSON.stringify(coalesceTree), /\x1b/, "must strip ANSI escape codes from untrusted GitHub text");
+const spinners = findNodes(coalesceTree, n => n.type === "spinner");
+assert.equal(spinners.length, 1);
+assert.equal(spinners[0].props.label, undefined, "spinner must not carry variable-length label text (Tern spinner is flex: none)");
+const statusRow = findNodes(coalesceTree, n => n.type === "row")[0];
+const titleText = statusRow.props.children.find(c => c.type === "text");
+assert.equal(titleText.props.grow, 1);
+assert.equal(titleText.props.shrink, 1);
+assert.equal(titleText.props.basis, 0);
+assert.equal(titleText.props.truncate, "end");
+assert.equal(findNodes(coalesceTree, n => n.type === "spacer").length, 0, "must not place vertical spacer inside horizontal rows");
 const progressNodes = findNodes(coalesceTree, n => n.type === "progress");
 assert.equal(progressNodes.length, 1);
 assert.ok(progressNodes[0].props.value > 0.25 && progressNodes[0].props.value < 0.35);
@@ -118,6 +129,14 @@ const buttons = findNodes(coalesceTree, n => n.type === "button");
 assert.ok(buttons.some(b => b.props.text === "Eval now" && b.props.variant === "primary"));
 coalesceTree.props.onAction("now");
 assert.deepEqual(actions, ["now"]);
+
+// Compact active state also keeps spinner unlabeled and PR label in a shrinking/truncating text node.
+const compactActiveTree = renderWatchWidget({ ...baseState, collapsed: true }, 138_000, undefined, mockRt);
+const compactSpinners = findNodes(compactActiveTree, n => n.type === "spinner");
+assert.equal(compactSpinners.length, 1);
+assert.equal(compactSpinners[0].props.label, undefined);
+const compactTitle = findNodes(compactActiveTree, n => n.type === "text" && n.props.grow === 1 && n.props.shrink === 1 && n.props.basis === 0 && n.props.truncate === "end");
+assert.equal(compactTitle.length, 1);
 
 // 2. Awaiting approval widget renders Approve & Push primary CTA and pending preview rows.
 const approvalState = {

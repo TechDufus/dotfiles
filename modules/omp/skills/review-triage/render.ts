@@ -219,17 +219,24 @@ export function renderWatchWidget(
 		}
 		: undefined;
 
+	const isActive = state.phase === "polling" || state.phase === "coalescing" || state.phase === "evaluating";
+
 	if (state.collapsed) {
 		const compactChildren: unknown[] = [
-			state.phase === "polling" || state.phase === "coalescing" || state.phase === "evaluating"
-				? el(rt, "spinner", { style: "orbit", tone, label: [{ t: prLabel, s: "strong" }] })
-				: el(rt, "text", { spans: [{ t: `● ${prLabel}`, s: `${tone} strong` }] }),
-			el(rt, "badge", { text: phaseBadgeText(state, now), tone }),
+			isActive
+				? el(rt, "spinner", { style: "orbit", tone, aria: phaseBadgeText(state, now) })
+				: el(rt, "text", { spans: [{ t: "●", s: `${tone} strong` }] }),
 			el(rt, "text", {
-				spans: [{ t: `${state.unresolvedCount} open · ${counts.fixed} fixed`, s: "muted" }],
+				spans: [
+					{ t: prLabel, s: "strong" },
+					{ t: ` · ${state.unresolvedCount} open · ${counts.fixed} fixed`, s: "muted" },
+				],
 				grow: 1,
+				shrink: 1,
+				basis: 0,
 				truncate: "end",
 			}),
+			el(rt, "badge", { text: phaseBadgeText(state, now), tone }),
 			el(rt, "buttons", {
 				variant: "toolbar",
 				children: [
@@ -255,9 +262,14 @@ export function renderWatchWidget(
 	];
 
 	const statusRowChildren: unknown[] = [
-		state.phase === "polling" || state.phase === "coalescing" || state.phase === "evaluating"
-			? el(rt, "spinner", { style: "orbit", tone, label: [{ t: sanitizeLine(state.title, 72), s: "muted" }] })
-			: el(rt, "text", { spans: [{ t: sanitizeLine(state.title, 72), s: "muted" }], grow: 1, truncate: "end" }),
+		...(isActive ? [el(rt, "spinner", { style: "orbit", tone, aria: phaseBadgeText(state, now) })] : []),
+		el(rt, "text", {
+			spans: [{ t: sanitizeLine(state.title, 120), s: "muted" }],
+			grow: 1,
+			shrink: 1,
+			basis: 0,
+			truncate: "end",
+		}),
 		el(rt, "badge", { text: state.config.mode === "auto" ? "gate: auto" : "gate: ask", tone: state.config.mode === "auto" ? "info" : "muted" }),
 		el(rt, "badge", { text: phaseBadgeText(state, now), tone }),
 		el(rt, "elapsed", { age: Math.max(0, now - state.startedAt), format: "short" }),
@@ -399,9 +411,10 @@ export function renderWatchWidget(
 	bodyChildren.push(el(rt, "row", {
 		gap: "sm",
 		align: "center",
+		justify: "between",
+		wrap: true,
 		children: [
 			el(rt, "buttons", { variant: "toolbar", children: buttons }),
-			el(rt, "spacer", {}),
 			el(rt, "text", {
 				spans: [{ t: state.phase === "awaiting_approval" ? "/watch approve" : "/watch help", s: "dim" }],
 			}),
@@ -444,6 +457,7 @@ export function renderWaveCard(
 				{ t: `Wave #${wave.waveNumber}`, s: "toolTitle strong" },
 				{ t: ` · ${sanitizeLine(wave.target.name, 60)}#${wave.target.number}`, s: "muted" },
 			],
+			truncate: "end",
 		}),
 	];
 	if (fixed > 0) headerChildren.push(el(rt, "badge", { text: `${fixed} fixed`, tone: "success" }));
@@ -453,13 +467,12 @@ export function renderWaveCard(
 	if (failed > 0) headerChildren.push(el(rt, "badge", { text: `${failed} failed`, tone: "error" }));
 	if (wave.pushedOid) {
 		headerChildren.push(
-			el(rt, "spacer", {}),
 			el(rt, "text", { spans: [{ t: `pushed ${shortOid(wave.pushedOid)}`, s: "success dim" }] }),
 		);
 	}
 
 	const rows: unknown[] = [
-		el(rt, "row", { gap: "sm", align: "center", children: headerChildren }),
+		el(rt, "row", { gap: "sm", align: "center", wrap: true, children: headerChildren }),
 	];
 
 	if (wave.summary) {
@@ -756,9 +769,10 @@ export function renderWatchHelpOverlay(
 					role: "omp.actions",
 					gap: "sm",
 					align: "center",
+					justify: "between",
+					wrap: true,
 					children: [
 						el(rt, "text", { spans: [{ t: "Esc, q, or Enter to close", s: "dim" }] }),
-						el(rt, "spacer", { grow: 1 }),
 						el(rt, "buttons", {
 							variant: "toolbar",
 							children: [

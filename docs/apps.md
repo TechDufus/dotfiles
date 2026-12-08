@@ -64,6 +64,17 @@ PR reviews fetch the PR head and its merge base into a temporary repository. You
 
 The compact council card shows one line per reviewer in roster order: status icon, phase, and model once known. With Tern’s **Fold work** on, only the last step in a running batch shows its preview. The skill asks OMP to place council last; if another tool appears after it, click the council line to see the roster. Expand the card (`Ctrl+O` in the terminal) for activity, usage, and reports.
 
+### PR Watch & Review Triage
+
+`/watch` polls an open GitHub pull request with OMP managed timers (no background LLM polling), debounces incoming reviewer comments through a quiet window (default `60s`, capped at `5m`), and wakes the session into the standalone `review-triage` skill once activity settles.
+
+- `/watch` — auto-detect the current branch's open PR via `gh pr view` in gated (`ask`) mode. Pass `pr://N`, `pr://owner/repo/N`, `#N`, or a GitHub PR URL to target another PR.
+- `/watch --auto` — allow `pr_watch_record` to fast-forward push, reply, and resolve `valid-simple` threads from trusted collaborators (`OWNER`, `MEMBER`, `COLLABORATOR`, or `--allow=user1,user2`) up to `--max-pushes` (default `5`). `valid-complex`, `declined` replies, and non-collaborator feedback stay gated for `/watch approve`.
+- `/watch now | pause | resume | approve [all|push|replies] | skip | mode <ask|auto> | details | compact | stop` — control an active watch or execute staged remote actions.
+- `/review-triage` — invoke the standalone triage skill without starting a watcher (uses `pr_feedback_fetch` to inspect unresolved GraphQL threads).
+
+The live watch card pins above the composer (`aboveEditor` dock slot) so it stays visible across turns and is unaffected by Tern’s **Fold work**. Press `Ctrl+Alt+W` or click `Details` to open the full dashboard overlay; wave summaries stay in the transcript via `pr_watch_record`. Both render from native `@oh-my-pi/pi-tui` / TSP nodes across Tern and terminal OMP.
+
 ## Rex
 
 On macOS 15 or later, `bootstrap:rex` installs [Superlogical Rex](https://www.superlogical.com/rex/download) in `/Applications` from the signed vendor disk image. It preserves an existing `Rex.app` in `/Applications` or `~/Applications` and doesn't change your default terminal. Omarchy is unchanged; Superlogical does not yet ship a Linux desktop client.

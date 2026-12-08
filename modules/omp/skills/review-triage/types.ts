@@ -1,0 +1,245 @@
+export type WatchMode = "ask" | "auto";
+
+export type WatchPhase =
+	| "polling"
+	| "coalescing"
+	| "queued"
+	| "evaluating"
+	| "awaiting_approval"
+	| "paused"
+	| "stopped"
+	| "error";
+
+export type PrLifecycleState = "OPEN" | "CLOSED" | "MERGED";
+
+export type AuthorAssociation =
+	| "OWNER"
+	| "MEMBER"
+	| "COLLABORATOR"
+	| "CONTRIBUTOR"
+	| "FIRST_TIME_CONTRIBUTOR"
+	| "FIRST_TIMER"
+	| "MANNEQUIN"
+	| "NONE"
+	| (string & {});
+
+export interface PrTarget {
+	host: string;
+	owner: string;
+	repo: string;
+	/** Canonical owner/repo form. */
+	name: string;
+	number: number;
+	url: string;
+}
+
+export interface PrComment {
+	id: string;
+	databaseId?: number;
+	author: string;
+	authorAssociation: AuthorAssociation;
+	body: string;
+	createdAt: string;
+	updatedAt: string;
+	url?: string;
+}
+
+export interface ReviewThread {
+	id: string;
+	isResolved: boolean;
+	isOutdated: boolean;
+	path: string | null;
+	line: number | null;
+	originalLine: number | null;
+	diffSide: string | null;
+	comments: PrComment[];
+}
+
+export interface PrReview {
+	id: string;
+	author: string;
+	authorAssociation: AuthorAssociation;
+	state: string;
+	body: string;
+	submittedAt: string;
+	commitOid: string | null;
+}
+
+export interface PrSnapshot {
+	target: PrTarget;
+	title: string;
+	state: PrLifecycleState;
+	isDraft: boolean;
+	headRefName: string;
+	headRefOid: string;
+	baseRefName: string;
+	viewerLogin: string;
+	reviews: PrReview[];
+	conversationComments: PrComment[];
+	threads: ReviewThread[];
+	fetchedAt: number;
+}
+
+export type ActivityKind = "thread_comment" | "review" | "conversation_comment";
+
+export interface ActivityItem {
+	kind: ActivityKind;
+	id: string;
+	threadId?: string;
+	path?: string;
+	line?: number;
+	author: string;
+	authorAssociation: AuthorAssociation;
+	trusted: boolean;
+	body: string;
+	createdAt: string;
+	updatedAt: string;
+	isOutdated?: boolean;
+	reviewState?: string;
+	url?: string;
+}
+
+export type VerdictKind = "valid-simple" | "valid-complex" | "declined" | "question";
+
+export type VerdictStatus = "applied" | "pending_approval" | "skipped" | "failed";
+
+export interface ProposedVerdict {
+	itemId: string;
+	threadId?: string;
+	path?: string;
+	line?: number;
+	author?: string;
+	verdict: VerdictKind;
+	summary: string;
+	reasoning?: string;
+	reply?: string;
+	resolve?: boolean;
+	fixedCommit?: string;
+}
+
+export interface ThreadVerdict {
+	itemId: string;
+	threadId?: string;
+	path?: string;
+	line?: number;
+	author: string;
+	trusted: boolean;
+	isOutdated?: boolean;
+	verdict: VerdictKind;
+	summary: string;
+	reasoning?: string;
+	reply?: string;
+	resolveRequested: boolean;
+	resolveAllowed: boolean;
+	resolveDeniedReason?: string;
+	fixedCommit?: string;
+	status: VerdictStatus;
+	replied?: boolean;
+	resolved?: boolean;
+	error?: string;
+}
+
+export interface PendingActionPlan {
+	waveNumber: number;
+	createdAt: number;
+	expectedRemoteHead: string;
+	localHead?: string;
+	pushRequested: boolean;
+	pushStale?: boolean;
+	verdicts: ThreadVerdict[];
+	summary: string;
+}
+
+export interface WaveRecord {
+	waveNumber: number;
+	completedAt: number;
+	target: PrTarget;
+	headOid: string;
+	pushedOid?: string;
+	verdicts: ThreadVerdict[];
+	summary: string;
+}
+
+export interface WatchEvent {
+	at: number;
+	tone: "info" | "success" | "warning" | "error" | "muted";
+	text: string;
+}
+
+export interface WatchConfig {
+	mode: WatchMode;
+	quietMs: number;
+	maxWaitMs: number;
+	pollMs: number;
+	coalescePollMs: number;
+	maxAutoPushes: number;
+	allowAuthors: string[];
+	fromNow: boolean;
+}
+
+export interface WatchState {
+	target: PrTarget;
+	title: string;
+	branch: string;
+	baseBranch: string;
+	prState: PrLifecycleState;
+	knownHeadOid: string;
+	viewerLogin: string;
+	config: WatchConfig;
+	phase: WatchPhase;
+	startedAt: number;
+	lastPollAt?: number;
+	nextPollAt?: number;
+	coalesceStartedAt?: number;
+	lastActivityAt?: number;
+	quietDeadline?: number;
+	activityFingerprint?: string;
+	pendingItems: ActivityItem[];
+	activeBatch?: {
+		waveNumber: number;
+		dispatchedAt: number;
+		headOid: string;
+		items: ActivityItem[];
+	};
+	pendingPlan?: PendingActionPlan;
+	handledIds: string[];
+	waves: WaveRecord[];
+	unresolvedCount: number;
+	autoPushCount: number;
+	totalPushes: number;
+	waveSeq: number;
+	lastError?: string;
+	stopReason?: string;
+	collapsed: boolean;
+	events: WatchEvent[];
+}
+
+export interface LocalCheckout {
+	root: string;
+	branch: string;
+	head: string;
+	dirty: boolean;
+}
+
+export interface GitHubClient {
+	resolveTarget(raw: string | undefined, cwd: string, signal?: AbortSignal): Promise<PrTarget>;
+	fetchSnapshot(target: PrTarget, cwd: string, signal?: AbortSignal): Promise<PrSnapshot>;
+	replyToThread(target: PrTarget, threadId: string, body: string, cwd: string, signal?: AbortSignal): Promise<void>;
+	replyToConversation(target: PrTarget, body: string, cwd: string, signal?: AbortSignal): Promise<void>;
+	resolveThread(target: PrTarget, threadId: string, cwd: string, signal?: AbortSignal): Promise<void>;
+	inspectCheckout(cwd: string, signal?: AbortSignal): Promise<LocalCheckout>;
+	pushBranch(
+		cwd: string,
+		expectedBranch: string,
+		expectedLocalHead: string,
+		expectedRemoteHead: string,
+		target: PrTarget,
+		signal?: AbortSignal,
+	): Promise<string>;
+}
+
+export interface TimerApi {
+	setInterval(fn: () => void, ms: number): unknown;
+	setTimeout(fn: () => void, ms: number): unknown;
+	clearTimer(handle: unknown): void;
+}

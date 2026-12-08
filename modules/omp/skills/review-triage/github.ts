@@ -1,0 +1,739 @@
+import { spawn } from "node:child_process";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import type {
+	GitHubClient,
+	LocalCheckout,
+	PrComment,
+	PrLifecycleState,
+	PrReview,
+	PrSnapshot,
+	PrTarget,
+	ReviewThread,
+} from "./types";
+
+const EXEC_TIMEOUT_MS = 30_000;
+const MAX_THREAD_PAGES = 10;
+const GITHUB_REPO_RE = /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i;
+const HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$/i;
+const PR_NUM_RE = /^[1-9]\d*$/;
+const OID_RE = /^[0-9a-f]{40,64}$/i;
+
+const GIT_SAFE_ARGS = [
+	"--no-optional-locks",
+	"--no-replace-objects",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.fsmonitor=false",
+	"-c", "gc.auto=0",
+	"-c", "maintenance.auto=false",
+];
+
+function within(target: string, root: string): boolean {
+	const rel = relative(root, target);
+	return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+export function gitRoot(cwd: string): string | undefined {
+	for (let dir = cwd; ; dir = dirname(dir)) {
+		if (existsSync(join(dir, ".git"))) return dir;
+		if (dir === dirname(dir)) return undefined;
+	}
+}
+
+function trustedSearchPath(...roots: string[]): string[] {
+	const paths = new Set<string>();
+	for (const entry of (process.env.PATH ?? "").split(delimiter)) {
+		if (!isAbsolute(entry)) continue;
+		try {
+			const dir = realpathSync(entry);
+			if (!roots.some(root => within(dir, root))) paths.add(dir);
+		} catch {
+			// Skip stale PATH entries.
+		}
+	}
+	return [...paths];
+}
+
+function isExecutable(pathname: string): string | undefined {
+	try {
+		const target = realpathSync(pathname);
+		if (!statSync(target).isFile()) return undefined;
+		accessSync(target, constants.X_OK);
+		return target;
+	} catch {
+		return undefined;
+	}
+}
+
+function findTrustedExecutable(name: string, cwd: string): { exe: string; paths: string[] } {
+	const resolvedCwd = realpathSync(cwd);
+	const root = gitRoot(resolvedCwd);
+	const roots = root ? [root] : [resolvedCwd];
+	const paths = trustedSearchPath(...roots);
+	for (const dir of paths) {
+		const candidate = join(dir, name);
+		const target = isExecutable(candidate);
+		if (target && !roots.some(r => within(target, r))) {
+			return { exe: target, paths };
+		}
+	}
+	throw new Error(`Cannot locate a trusted '${name}' executable on PATH.`);
+}
+
+interface RunResult {
+	stdout: string;
+	stderr: string;
+	code: number;
+}
+
+function runCommand(
+	exe: string,
+	args: string[],
+	cwd: string,
+	env: NodeJS.ProcessEnv,
+	signal?: AbortSignal,
+	timeoutMs = EXEC_TIMEOUT_MS,
+): Promise<RunResult> {
+	signal?.throwIfAborted();
+	const { promise, resolve, reject } = Promise.withResolvers<RunResult>();
+	const child = spawn(exe, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+	const outChunks: Buffer[] = [];
+	const errChunks: Buffer[] = [];
+	let settled = false;
+	const killChild = () => {
+		if (child.pid !== undefined) {
+			try { process.kill(-child.pid, "SIGKILL"); } catch {}
+		}
+	};
+	const timer = setTimeout(() => {
+		if (settled) return;
+		settled = true;
+		killChild();
+		reject(new Error(`Command timed out after ${timeoutMs}ms: ${exe} ${args[0] ?? ""}`));
+	}, timeoutMs);
+	timer.unref?.();
+	const onAbort = () => {
+		if (settled) return;
+		settled = true;
+		clearTimeout(timer);
+		killChild();
+		reject(signal?.reason ?? new Error("Operation aborted."));
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
+	child.stdout?.on("data", (chunk: Buffer) => outChunks.push(chunk));
+	child.stderr?.on("data", (chunk: Buffer) => errChunks.push(chunk));
+	child.once("error", err => {
+		if (settled) return;
+		settled = true;
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", onAbort);
+		reject(err);
+	});
+	child.once("close", code => {
+		if (settled) return;
+		settled = true;
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", onAbort);
+		resolve({
+			stdout: Buffer.concat(outChunks).toString("utf8"),
+			stderr: Buffer.concat(errChunks).toString("utf8"),
+			code: code ?? 1,
+		});
+	});
+	return promise;
+}
+
+function ghBaseEnv(paths: string[], host?: string): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {
+		PATH: paths.join(delimiter),
+		HOME: process.env.HOME,
+		XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+		GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
+		GH_PROMPT_DISABLED: "1",
+		GH_NO_UPDATE_NOTIFIER: "1",
+		GH_NO_EXTENSION_UPDATE_NOTIFIER: "1",
+		LC_ALL: "C",
+	};
+	if (!host || host === "github.com") {
+		if (process.env.GH_TOKEN) env.GH_TOKEN = process.env.GH_TOKEN;
+		if (process.env.GITHUB_TOKEN) env.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+	}
+	return env;
+}
+
+function gitBaseEnv(paths: string[]): NodeJS.ProcessEnv {
+	return {
+		PATH: paths.join(delimiter),
+		HOME: process.env.HOME,
+		XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+		SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+		GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
+		GH_TOKEN: process.env.GH_TOKEN,
+		GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+		GIT_TERMINAL_PROMPT: "0",
+		LC_ALL: "C",
+	};
+}
+
+function isValidRepoName(name: string): boolean {
+	return GITHUB_REPO_RE.test(name) && !/\/\.{1,2}$/.test(name);
+}
+
+function parseRemoteIdentity(urlValue: string): { host: string; name: string } | undefined {
+	const scp = /^git@([^:]+):(.+)$/i.exec(urlValue.trim());
+	let host = "";
+	let rawPath = "";
+	if (scp) {
+		host = scp[1].toLowerCase();
+		rawPath = scp[2];
+	} else {
+		try {
+			const parsed = new URL(urlValue.trim());
+			if (!["https:", "http:", "ssh:", "git:"].includes(parsed.protocol)) return undefined;
+			host = parsed.hostname.toLowerCase();
+			if (host === "ssh.github.com") host = "github.com";
+			rawPath = parsed.pathname.replace(/^\/+/, "");
+		} catch {
+			return undefined;
+		}
+	}
+	if (!HOST_RE.test(host)) return undefined;
+	const name = rawPath.replace(/\/$/, "").replace(/\.git$/i, "");
+	if (!isValidRepoName(name)) return undefined;
+	return { host, name };
+}
+
+async function verifyConfiguredHost(ghExe: string, paths: string[], cwd: string, host: string, signal?: AbortSignal): Promise<void> {
+	if (host === "github.com") return;
+	const env = ghBaseEnv(paths, host);
+	const [hostUser, globalUser] = await Promise.all([
+		runCommand(ghExe, ["config", "get", "user", "--host", host], cwd, env, signal),
+		runCommand(ghExe, ["config", "get", "user"], cwd, env, signal),
+	]);
+	const h = hostUser.stdout.trim();
+	const g = globalUser.stdout.trim();
+	if (hostUser.code !== 0 || !h || h === g) {
+		throw new Error(`Host '${host}' is not a configured GitHub Enterprise host in gh.`);
+	}
+}
+
+async function detectLocalRepoIdentity(cwd: string, signal?: AbortSignal): Promise<{ host: string; name: string }> {
+	const root = gitRoot(realpathSync(cwd));
+	if (!root) throw new Error("A local Git repository is required when repository owner/name is omitted.");
+	const { exe: gitExe, paths } = findTrustedExecutable("git", root);
+	const res = await runCommand(
+		gitExe,
+		[...GIT_SAFE_ARGS, "config", "--null", "--get-regexp", "^remote\\..+\\.url$"],
+		root,
+		gitBaseEnv(paths),
+		signal,
+	);
+	if (res.code !== 0 && res.code !== 1) {
+		throw new Error(`Cannot inspect local Git remotes: ${res.stderr.trim() || "git config failed"}`);
+	}
+	const records = new Map<string, string>();
+	for (const entry of res.stdout.split("\0")) {
+		if (!entry) continue;
+		const nl = entry.indexOf("\n");
+		const key = nl < 0 ? entry : entry.slice(0, nl);
+		if (key.startsWith("remote.") && records.has(key)) continue;
+		records.set(key, nl < 0 ? "" : entry.slice(nl + 1));
+	}
+	const origin = parseRemoteIdentity(records.get("remote.origin.url") ?? "");
+	if (origin) return origin;
+	const unique = new Map<string, { host: string; name: string }>();
+	for (const url of records.values()) {
+		const id = parseRemoteIdentity(url);
+		if (id) unique.set(`${id.host}/${id.name.toLowerCase()}`, id);
+	}
+	if (unique.size === 1) return unique.values().next().value!;
+	throw new Error("Cannot unambiguously determine the GitHub repository from local remotes; pass pr://owner/repo/N or a PR URL.");
+}
+
+function makeTarget(host: string, name: string, number: number): PrTarget {
+	const [owner, repo] = name.split("/");
+	return {
+		host,
+		owner,
+		repo,
+		name,
+		number,
+		url: `https://${host}/${name}/pull/${number}`,
+	};
+}
+
+export async function parsePrSelector(raw: string | undefined, cwd: string, signal?: AbortSignal): Promise<PrTarget> {
+	const { exe: ghExe, paths } = findTrustedExecutable("gh", cwd);
+	const trimmed = raw?.trim() ?? "";
+
+	if (!trimmed) {
+		// Auto-detect current branch's PR via gh pr view.
+		const env = ghBaseEnv(paths);
+		const res = await runCommand(ghExe, ["pr", "view", "--json", "number,url"], cwd, env, signal);
+		if (res.code !== 0) {
+			const detail = res.stderr.trim() || res.stdout.trim() || "no open pull request found for current branch";
+			throw new Error(`Cannot auto-detect a PR for the current branch (${detail}). Pass pr://N or a GitHub PR URL.`);
+		}
+		let parsed: { number?: unknown; url?: unknown };
+		try {
+			parsed = JSON.parse(res.stdout);
+		} catch {
+			throw new Error("gh pr view returned malformed JSON.");
+		}
+		if (typeof parsed.url !== "string" || !parsed.url) {
+			throw new Error("gh pr view did not return a pull request URL.");
+		}
+		return parsePrSelector(parsed.url, cwd, signal);
+	}
+
+	if (trimmed.startsWith("pr://")) {
+		const body = trimmed.slice("pr://".length).replace(/^\/+|\/+$/g, "");
+		const parts = body.split("/");
+		if (parts.length === 1 && PR_NUM_RE.test(parts[0])) {
+			const num = Number(parts[0]);
+			if (!Number.isSafeInteger(num)) throw new Error("Invalid pull request number.");
+			const local = await detectLocalRepoIdentity(cwd, signal);
+			await verifyConfiguredHost(ghExe, paths, cwd, local.host, signal);
+			return makeTarget(local.host, local.name, num);
+		}
+		if (parts.length === 3 && PR_NUM_RE.test(parts[2])) {
+			const name = `${parts[0]}/${parts[1]}`;
+			const num = Number(parts[2]);
+			if (!isValidRepoName(name) || !Number.isSafeInteger(num)) {
+				throw new Error(`Invalid pr:// selector: ${trimmed}`);
+			}
+			return makeTarget("github.com", name, num);
+		}
+		throw new Error(`Invalid pr:// selector: ${trimmed}. Use pr://N or pr://owner/repo/N.`);
+	}
+
+	const bareNum = /^#?([1-9]\d*)$/.exec(trimmed);
+	if (bareNum) {
+		const num = Number(bareNum[1]);
+		if (!Number.isSafeInteger(num)) throw new Error("Invalid pull request number.");
+		const local = await detectLocalRepoIdentity(cwd, signal);
+		await verifyConfiguredHost(ghExe, paths, cwd, local.host, signal);
+		return makeTarget(local.host, local.name, num);
+	}
+
+	let url: URL;
+	try {
+		url = new URL(trimmed);
+	} catch {
+		throw new Error(`Expected a GitHub pull request URL, pr:// selector, or #number (got '${trimmed}').`);
+	}
+	const match = /^\/([^/]+\/[^/]+)\/pull\/([1-9]\d*)(?:\/(?:files|commits|checks))?\/?$/.exec(url.pathname);
+	const host = url.hostname.toLowerCase();
+	if (url.protocol !== "https:" || !HOST_RE.test(host) || url.port || url.username || url.password || !match) {
+		throw new Error(`Expected a valid HTTPS GitHub pull request URL (got '${trimmed}').`);
+	}
+	const name = match[1];
+	const num = Number(match[2]);
+	if (!isValidRepoName(name) || !Number.isSafeInteger(num)) {
+		throw new Error(`Invalid GitHub repository or PR number in URL '${trimmed}'.`);
+	}
+	await verifyConfiguredHost(ghExe, paths, cwd, host, signal);
+	return makeTarget(host, name, num);
+}
+
+const PR_SNAPSHOT_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      number
+      title
+      url
+      state
+      isDraft
+      headRefName
+      headRefOid
+      baseRefName
+      reviews(last: 50) {
+        nodes {
+          id
+          state
+          body
+          submittedAt
+          authorAssociation
+          author { login }
+          commit { oid }
+        }
+      }
+      comments(last: 50) {
+        nodes {
+          id
+          databaseId
+          body
+          createdAt
+          updatedAt
+          url
+          authorAssociation
+          author { login }
+        }
+      }
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          id
+          isResolved
+          isOutdated
+          path
+          line
+          originalLine
+          diffSide
+          comments(last: 30) {
+            nodes {
+              id
+              databaseId
+              body
+              createdAt
+              updatedAt
+              url
+              authorAssociation
+              author { login }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`.trim();
+
+const REPLY_THREAD_MUTATION = `
+mutation($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) {
+    comment { id }
+  }
+}
+`.trim();
+
+const RESOLVE_THREAD_MUTATION = `
+mutation($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) {
+    thread { id isResolved }
+  }
+}
+`.trim();
+
+async function ghGraphql(
+	target: PrTarget,
+	query: string,
+	variables: Record<string, string | number | undefined>,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+	const { exe: ghExe, paths } = findTrustedExecutable("gh", cwd);
+	const args = ["api", "--hostname", target.host, "graphql", "-f", `query=${query}`];
+	for (const [key, value] of Object.entries(variables)) {
+		if (value === undefined) continue;
+		if (typeof value === "number") {
+			args.push("-F", `${key}=${value}`);
+		} else {
+			args.push("-f", `${key}=${value}`);
+		}
+	}
+	const res = await runCommand(ghExe, args, cwd, ghBaseEnv(paths, target.host), signal);
+	if (res.code !== 0) {
+		throw new Error(`gh api graphql failed: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`}`);
+	}
+	let parsed: { data?: Record<string, unknown>; errors?: Array<{ message?: string }> };
+	try {
+		parsed = JSON.parse(res.stdout);
+	} catch {
+		throw new Error("GitHub GraphQL returned malformed JSON.");
+	}
+	if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+		const msg = parsed.errors.map(e => e.message ?? "GraphQL error").join("; ");
+		throw new Error(`GitHub GraphQL error: ${msg}`);
+	}
+	if (!parsed.data || typeof parsed.data !== "object") {
+		throw new Error("GitHub GraphQL response missing data.");
+	}
+	return parsed.data;
+}
+
+function normalizeComment(raw: any): PrComment | undefined {
+	if (!raw || typeof raw !== "object" || typeof raw.id !== "string") return undefined;
+	return {
+		id: raw.id,
+		databaseId: typeof raw.databaseId === "number" ? raw.databaseId : undefined,
+		author: typeof raw.author?.login === "string" && raw.author.login ? raw.author.login : "ghost",
+		authorAssociation: typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
+		body: typeof raw.body === "string" ? raw.body : "",
+		createdAt: typeof raw.createdAt === "string" ? raw.createdAt : "",
+		updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : (typeof raw.createdAt === "string" ? raw.createdAt : ""),
+		url: typeof raw.url === "string" ? raw.url : undefined,
+	};
+}
+
+function normalizeThread(raw: any): ReviewThread | undefined {
+	if (!raw || typeof raw !== "object" || typeof raw.id !== "string") return undefined;
+	const nodes = Array.isArray(raw.comments?.nodes) ? raw.comments.nodes : [];
+	const comments: PrComment[] = [];
+	for (const node of nodes) {
+		const c = normalizeComment(node);
+		if (c) comments.push(c);
+	}
+	return {
+		id: raw.id,
+		isResolved: raw.isResolved === true,
+		isOutdated: raw.isOutdated === true,
+		path: typeof raw.path === "string" ? raw.path : null,
+		line: typeof raw.line === "number" ? raw.line : null,
+		originalLine: typeof raw.originalLine === "number" ? raw.originalLine : null,
+		diffSide: typeof raw.diffSide === "string" ? raw.diffSide : null,
+		comments,
+	};
+}
+
+function normalizeReview(raw: any): PrReview | undefined {
+	if (!raw || typeof raw !== "object" || typeof raw.id !== "string") return undefined;
+	return {
+		id: raw.id,
+		author: typeof raw.author?.login === "string" && raw.author.login ? raw.author.login : "ghost",
+		authorAssociation: typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
+		state: typeof raw.state === "string" ? raw.state : "COMMENTED",
+		body: typeof raw.body === "string" ? raw.body : "",
+		submittedAt: typeof raw.submittedAt === "string" ? raw.submittedAt : "",
+		commitOid: typeof raw.commit?.oid === "string" ? raw.commit.oid : null,
+	};
+}
+
+export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: AbortSignal): Promise<PrSnapshot> {
+	let cursor: string | undefined;
+	let viewerLogin = "";
+	let prMeta: any;
+	const threads: ReviewThread[] = [];
+	const reviews: PrReview[] = [];
+	const conversationComments: PrComment[] = [];
+
+	for (let page = 0; page < MAX_THREAD_PAGES; page++) {
+		const data = await ghGraphql(
+			target,
+			PR_SNAPSHOT_QUERY,
+			{ owner: target.owner, repo: target.repo, number: target.number, cursor },
+			cwd,
+			signal,
+		);
+		const pr = (data.repository as any)?.pullRequest;
+		if (!pr || typeof pr !== "object") {
+			throw new Error(`Pull request ${target.name}#${target.number} was not found.`);
+		}
+		if (page === 0) {
+			viewerLogin = typeof (data.viewer as any)?.login === "string" ? (data.viewer as any).login : "";
+			prMeta = pr;
+			for (const node of Array.isArray(pr.reviews?.nodes) ? pr.reviews.nodes : []) {
+				const r = normalizeReview(node);
+				if (r) reviews.push(r);
+			}
+			for (const node of Array.isArray(pr.comments?.nodes) ? pr.comments.nodes : []) {
+				const c = normalizeComment(node);
+				if (c) conversationComments.push(c);
+			}
+		}
+		for (const node of Array.isArray(pr.reviewThreads?.nodes) ? pr.reviewThreads.nodes : []) {
+			const t = normalizeThread(node);
+			if (t) threads.push(t);
+		}
+		const pageInfo = pr.reviewThreads?.pageInfo;
+		if (pageInfo?.hasNextPage && typeof pageInfo.endCursor === "string" && pageInfo.endCursor) {
+			cursor = pageInfo.endCursor;
+		} else {
+			break;
+		}
+	}
+
+	const rawState = typeof prMeta.state === "string" ? prMeta.state.toUpperCase() : "OPEN";
+	const state: PrLifecycleState = rawState === "MERGED" || rawState === "CLOSED" ? rawState : "OPEN";
+
+	return {
+		target: {
+			...target,
+			url: typeof prMeta.url === "string" && prMeta.url ? prMeta.url : target.url,
+		},
+		title: typeof prMeta.title === "string" ? prMeta.title : `${target.name}#${target.number}`,
+		state,
+		isDraft: prMeta.isDraft === true,
+		headRefName: typeof prMeta.headRefName === "string" ? prMeta.headRefName : "",
+		headRefOid: typeof prMeta.headRefOid === "string" ? prMeta.headRefOid : "",
+		baseRefName: typeof prMeta.baseRefName === "string" ? prMeta.baseRefName : "",
+		viewerLogin,
+		reviews,
+		conversationComments,
+		threads,
+		fetchedAt: Date.now(),
+	};
+}
+
+export async function replyToReviewThread(
+	target: PrTarget,
+	threadId: string,
+	body: string,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (!threadId.trim()) throw new Error("Missing review thread ID.");
+	if (!body.trim()) throw new Error("Reply body must not be empty.");
+	await ghGraphql(target, REPLY_THREAD_MUTATION, { threadId, body }, cwd, signal);
+}
+
+export async function replyToPrConversation(
+	target: PrTarget,
+	body: string,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (!body.trim()) throw new Error("Reply body must not be empty.");
+	const { exe: ghExe, paths } = findTrustedExecutable("gh", cwd);
+	const endpoint = `repos/${target.owner}/${target.repo}/issues/${target.number}/comments`;
+	const res = await runCommand(
+		ghExe,
+		["api", "--hostname", target.host, "--method", "POST", endpoint, "-f", `body=${body}`],
+		cwd,
+		ghBaseEnv(paths, target.host),
+		signal,
+	);
+	if (res.code !== 0) {
+		throw new Error(`Failed to post PR conversation comment: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`}`);
+	}
+}
+
+export async function resolveReviewThread(
+	target: PrTarget,
+	threadId: string,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (!threadId.trim()) throw new Error("Missing review thread ID.");
+	await ghGraphql(target, RESOLVE_THREAD_MUTATION, { threadId }, cwd, signal);
+}
+
+export async function inspectLocalCheckout(cwd: string, signal?: AbortSignal): Promise<LocalCheckout> {
+	const resolved = realpathSync(cwd);
+	const root = gitRoot(resolved);
+	if (!root) throw new Error("Not inside a local Git repository.");
+	const { exe: gitExe, paths } = findTrustedExecutable("git", root);
+	const env = gitBaseEnv(paths);
+	const [branchRes, headRes, statusRes] = await Promise.all([
+		runCommand(gitExe, [...GIT_SAFE_ARGS, "branch", "--show-current"], root, env, signal),
+		runCommand(gitExe, [...GIT_SAFE_ARGS, "rev-parse", "--verify", "HEAD"], root, env, signal),
+		runCommand(gitExe, [...GIT_SAFE_ARGS, "status", "--porcelain=v1", "--untracked-files=normal"], root, env, signal),
+	]);
+	if (headRes.code !== 0 || !OID_RE.test(headRes.stdout.trim())) {
+		throw new Error(`Cannot determine local Git HEAD: ${headRes.stderr.trim() || "git rev-parse failed"}`);
+	}
+	return {
+		root,
+		branch: branchRes.stdout.trim(),
+		head: headRes.stdout.trim(),
+		dirty: statusRes.stdout.trim().length > 0,
+	};
+}
+
+export async function pushPrBranch(
+	cwd: string,
+	expectedBranch: string,
+	expectedLocalHead: string,
+	expectedRemoteHead: string,
+	target: PrTarget,
+	signal?: AbortSignal,
+): Promise<string> {
+	const checkout = await inspectLocalCheckout(cwd, signal);
+	if (checkout.dirty) {
+		throw new Error("Refusing to push: local working tree has uncommitted changes.");
+	}
+	if (!expectedBranch || checkout.branch !== expectedBranch) {
+		throw new Error(`Refusing to push: checked out on '${checkout.branch || "detached HEAD"}', expected PR branch '${expectedBranch}'.`);
+	}
+	if (expectedLocalHead && checkout.head !== expectedLocalHead) {
+		throw new Error(`Refusing to push: local HEAD (${checkout.head.slice(0, 7)}) changed from expected (${expectedLocalHead.slice(0, 7)}).`);
+	}
+	if (checkout.head === expectedRemoteHead) {
+		throw new Error("Nothing new to push: local HEAD already matches remote PR head.");
+	}
+	const { exe: gitExe, paths } = findTrustedExecutable("git", checkout.root);
+	const env = gitBaseEnv(paths);
+
+	// Ensure fast-forward over the last observed remote head (never force-push).
+	if (expectedRemoteHead && OID_RE.test(expectedRemoteHead)) {
+		const ancestor = await runCommand(
+			gitExe,
+			[...GIT_SAFE_ARGS, "merge-base", "--is-ancestor", expectedRemoteHead, checkout.head],
+			checkout.root,
+			env,
+			signal,
+		);
+		if (ancestor.code !== 0) {
+			throw new Error(
+				`Refusing to push: remote PR head ${expectedRemoteHead.slice(0, 7)} is not an ancestor of local HEAD ${checkout.head.slice(0, 7)}.`,
+			);
+		}
+	}
+
+	// Determine target remote: configured branch remote, else matching target remote, else origin.
+	let remote = "origin";
+	const branchRemote = await runCommand(
+		gitExe,
+		[...GIT_SAFE_ARGS, "config", "--get", `branch.${expectedBranch}.remote`],
+		checkout.root,
+		env,
+		signal,
+	);
+	if (branchRemote.code === 0 && branchRemote.stdout.trim()) {
+		remote = branchRemote.stdout.trim();
+	} else {
+		const remotes = await runCommand(
+			gitExe,
+			[...GIT_SAFE_ARGS, "config", "--null", "--get-regexp", "^remote\\..+\\.url$"],
+			checkout.root,
+			env,
+			signal,
+		);
+		if (remotes.code === 0) {
+			for (const entry of remotes.stdout.split("\0")) {
+				if (!entry) continue;
+				const nl = entry.indexOf("\n");
+				const key = nl < 0 ? entry : entry.slice(0, nl);
+				const val = nl < 0 ? "" : entry.slice(nl + 1);
+				const id = parseRemoteIdentity(val);
+				if (id && id.host === target.host && id.name.toLowerCase() === target.name.toLowerCase()) {
+					const m = /^remote\.(.+)\.url$/.exec(key);
+					if (m?.[1]) {
+						remote = m[1];
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	const push = await runCommand(
+		gitExe,
+		["--no-optional-locks", "push", remote, `refs/heads/${expectedBranch}:refs/heads/${expectedBranch}`],
+		checkout.root,
+		env,
+		signal,
+		60_000,
+	);
+	if (push.code !== 0) {
+		throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim() || `exit ${push.code}`}`);
+	}
+	return checkout.head;
+}
+
+export function createGitHubClient(): GitHubClient {
+	return {
+		resolveTarget: parsePrSelector,
+		fetchSnapshot: fetchPrSnapshot,
+		replyToThread: replyToReviewThread,
+		replyToConversation: replyToPrConversation,
+		resolveThread: resolveReviewThread,
+		inspectCheckout: inspectLocalCheckout,
+		pushBranch: pushPrBranch,
+	};
+}

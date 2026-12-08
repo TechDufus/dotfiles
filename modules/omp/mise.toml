@@ -30,6 +30,7 @@
 "~/.omp/agent/skills/verification" = { source = "skills/verification" }
 "~/.omp/agent/skills/commit" = { source = "skills/commit" }
 "~/.omp/agent/skills/council" = { source = "skills/council" }
+"~/.omp/agent/skills/review-triage" = { source = "skills/review-triage" }
 
 "~/.local/bin/omp-cursor" = { source = "bin/omp-cursor" }
 "~/.local/bin/omp-claude" = { source = "bin/omp-claude" }
@@ -58,4 +59,4 @@ run = "./bootstrap.sh"
 
 [tasks."test:omp"]
 description = "Run the omp extension tests"
-run = ["bash tests/test_herd_extension.sh", "bash tests/test_commit_ui_extension.sh", "bash tests/test_council_command.sh", "bash tests/test_council_targets.sh", "bash tests/test_council_workspace.sh", "bash tests/test_council_tool.sh", "bash tests/test_council_dispatch.sh"]
+run = ["bash tests/test_herd_extension.sh", "bash tests/test_commit_ui_extension.sh", "bash tests/test_council_command.sh", "bash tests/test_council_targets.sh", "bash tests/test_council_workspace.sh", "bash tests/test_council_tool.sh", "bash tests/test_council_dispatch.sh", "bash tests/test_pr_watch_engine.sh", "bash tests/test_pr_watch_github.sh", "bash tests/test_pr_watch_ui.sh"]

@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+bun_bin="$(command -v bun)"
+
+"$bun_bin" - "$repo_root" <<'TS'
+import { mock } from "bun:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const icons = { "status.done": "✓", "status.warning": "!", "status.error": "×", "status.pending": "–" };
+mock.module("@oh-my-pi/pi-tui/theme/runtime", () => ({
+  currentTheme: () => ({ symbols: { preset: "unicode", symbol: key => icons[key] ?? "•" } }),
+}));
+
+const repoRoot = process.argv[2];
+const renderMod = await import(pathToFileURL(join(repoRoot, "modules/omp/skills/review-triage/render.ts")).href);
+const extMod = await import(pathToFileURL(join(repoRoot, "modules/omp/extensions/pr-watch/index.ts")).href);
+
+const {
+  compactWatchRecord,
+  formatWatchStatus,
+  renderWatchOverlay,
+  renderWatchRecordCall,
+  renderWatchRecordResult,
+  renderWatchWidget,
+  renderWaveCard,
+} = renderMod;
+const { registerPrWatch } = extMod;
+
+const make = (type, props, key) => ({ type, props, key });
+const mockRt = { jsx: make, jsxs: make };
+
+function findNodes(node, pred, acc = []) {
+  if (!node || typeof node !== "object") return acc;
+  if (pred(node)) acc.push(node);
+  const children = node.props?.children;
+  if (Array.isArray(children)) {
+    for (const c of children) findNodes(c, pred, acc);
+  } else if (children && typeof children === "object") {
+    findNodes(children, pred, acc);
+  }
+  return acc;
+}
+
+const target = {
+  host: "github.com",
+  owner: "team",
+  repo: "app",
+  name: "team/app",
+  number: 142,
+  url: "https://github.com/team/app/pull/142",
+};
+
+const baseState = {
+  target,
+  title: "Add\x1b[31m watch\tcard",
+  branch: "feat/watch-card",
+  baseBranch: "main",
+  prState: "OPEN",
+  knownHeadOid: "8a3f1c2000000000000000000000000000000000",
+  viewerLogin: "me",
+  config: {
+    mode: "ask",
+    quietMs: 60_000,
+    maxWaitMs: 300_000,
+    pollMs: 30_000,
+    coalescePollMs: 15_000,
+    maxAutoPushes: 5,
+    allowAuthors: [],
+    fromNow: false,
+  },
+  phase: "coalescing",
+  startedAt: 100_000,
+  lastPollAt: 138_000,
+  nextPollAt: 153_000,
+  coalesceStartedAt: 120_000,
+  lastActivityAt: 120_000,
+  quietDeadline: 180_000,
+  pendingItems: [
+    {
+      kind: "thread_comment",
+      id: "c1",
+      threadId: "t1",
+      path: "src/poller.ts",
+      line: 84,
+      author: "alex",
+      authorAssociation: "MEMBER",
+      trusted: true,
+      body: "Guard\x1b[31m 304 empty body",
+      createdAt: "2026-12-08T10:00:00Z",
+      updatedAt: "2026-12-08T10:00:00Z",
+    },
+  ],
+  handledIds: [],
+  waves: [],
+  unresolvedCount: 2,
+  autoPushCount: 0,
+  totalPushes: 0,
+  waveSeq: 1,
+  collapsed: false,
+  events: [{ at: 135_000, tone: "warning", text: "1 new item detected" }],
+};
+
+// 1. Coalescing widget renders card + progress bar + sanitized strings + Eval now primary button.
+const actions = [];
+const coalesceTree = renderWatchWidget(baseState, 138_000, a => actions.push(a), mockRt);
+assert.equal(coalesceTree.type, "card");
+assert.equal(coalesceTree.props.tone, "warning");
+assert.doesNotMatch(JSON.stringify(coalesceTree), /\x1b/, "must strip ANSI escape codes from untrusted GitHub text");
+const progressNodes = findNodes(coalesceTree, n => n.type === "progress");
+assert.equal(progressNodes.length, 1);
+assert.ok(progressNodes[0].props.value > 0.25 && progressNodes[0].props.value < 0.35);
+const buttons = findNodes(coalesceTree, n => n.type === "button");
+assert.ok(buttons.some(b => b.props.text === "Eval now" && b.props.variant === "primary"));
+coalesceTree.props.onAction("now");
+assert.deepEqual(actions, ["now"]);
+
+// 2. Awaiting approval widget renders Approve & Push primary CTA and pending preview rows.
+const approvalState = {
+  ...baseState,
+  phase: "awaiting_approval",
+  pendingItems: [],
+  pendingPlan: {
+    waveNumber: 2,
+    createdAt: 140_000,
+    expectedRemoteHead: baseState.knownHeadOid,
+    localHead: "9c41b0e000000000000000000000000000000000",
+    pushRequested: true,
+    summary: "Fixed guard; escalated refactor",
+    verdicts: [
+      {
+        itemId: "c1", threadId: "t1", path: "src/poller.ts", line: 84, author: "alex", trusted: true,
+        verdict: "valid-simple", summary: "Guard 304 body", reply: "Fixed in 9c41b0e",
+        resolveRequested: true, resolveAllowed: true, fixedCommit: "9c41b0e", status: "pending_approval",
+      },
+    ],
+  },
+};
+const approvalTree = renderWatchWidget(approvalState, 145_000, a => actions.push(a), mockRt);
+const approvalButtons = findNodes(approvalTree, n => n.type === "button");
+assert.ok(approvalButtons.some(b => b.props.text === "Approve & Push" && b.props.variant === "primary"));
+assert.match(formatWatchStatus(approvalState, 145_000), /2 awaiting \/watch approve/);
+
+// 3. Compact mode renders bare single-row card with Expand + Approve buttons.
+const compactTree = renderWatchWidget({ ...approvalState, collapsed: true }, 145_000, undefined, mockRt);
+assert.equal(compactTree.props.variant, "bare");
+assert.ok(findNodes(compactTree, n => n.type === "button" && n.props.text === "Expand").length === 1);
+
+// 4. Wave card collapsed & expanded + transcript presenter + overlay Escape handling.
+const wave = {
+  waveNumber: 2,
+  completedAt: 145_000,
+  target,
+  headOid: "8a3f1c2000000000000000000000000000000000",
+  pushedOid: "9c41b0e000000000000000000000000000000000",
+  summary: "Fixed guard; kept disputed thread open",
+  verdicts: [
+    {
+      itemId: "c1", threadId: "t1", path: "src/poller.ts", line: 84, author: "alex", trusted: true,
+      verdict: "valid-simple", summary: "Guard 304 body", reasoning: "Verified with unit test",
+      reply: "Fixed in 9c41b0e", resolveRequested: true, resolveAllowed: true,
+      fixedCommit: "9c41b0e", status: "applied", replied: true, resolved: true,
+    },
+    {
+      itemId: "c2", threadId: "t2", path: "src/render.ts", line: 19, author: "sam", trusted: true,
+      verdict: "declined", summary: "Keep managed timers", reasoning: "Raw timers leak on shutdown",
+      reply: "Managed timers auto-clear on shutdown", resolveRequested: true, resolveAllowed: false,
+      resolveDeniedReason: "Policy forbids resolving 'declined' threads automatically.", status: "skipped",
+    },
+  ],
+};
+const waveCollapsed = renderWaveCard(wave, { expanded: false }, mockRt);
+assert.equal(waveCollapsed.type, "card");
+assert.equal(waveCollapsed.props.collapsed, true);
+assert.equal(findNodes(waveCollapsed, n => n.type === "section").length, 0);
+
+const waveExpanded = renderWaveCard(wave, { expanded: true }, mockRt);
+assert.equal(waveExpanded.props.collapsed, false);
+assert.equal(findNodes(waveExpanded, n => n.type === "section").length, 2);
+
+const callNode = renderWatchRecordCall({ summary: "Wave 2", verdicts: wave.verdicts }, mockRt);
+assert.match(JSON.stringify(callNode), /2 verdicts/);
+
+const resultNode = renderWatchRecordResult({ details: { wave, appliedCount: 1, pendingApprovalCount: 0, skippedCount: 1, failedCount: 0 } }, { expanded: false }, mockRt);
+assert.equal(resultNode.type, "card");
+
+const compact = compactWatchRecord({ wave, appliedCount: 1, pendingApprovalCount: 0, skippedCount: 1, failedCount: 0 });
+assert.match(compact.compact.label, /Wave #2.*team\/app#142/);
+assert.equal(compact.compact.rows.length, 2);
+
+let closed = false;
+const overlayTree = renderWatchOverlay({ ...approvalState, waves: [wave] }, 145_000, a => actions.push(a), () => { closed = true; }, mockRt);
+assert.equal(overlayTree.type, "card");
+assert.equal(overlayTree.props.onKey({ id: "escape" }), true);
+assert.equal(closed, true);
+
+// 5. Extension wiring: /watch command, /review-triage native skill routing, tools, presenter, message renderer.
+const hooks = new Map();
+const commands = new Map();
+const tools = new Map();
+const renderers = new Map();
+const widgets = new Map();
+const statuses = new Map();
+const notices = [];
+const sentMessages = [];
+const persisted = [];
+let presenter;
+const schema = new Proxy(() => schema, { get: () => schema });
+
+const mockGithub = {
+  async resolveTarget() { return target; },
+  async fetchSnapshot() {
+    return {
+      target, title: "Add watch card", state: "OPEN", isDraft: false,
+      headRefName: "feat/watch-card", headRefOid: "8a3f1c2000000000000000000000000000000000",
+      baseRefName: "main", viewerLogin: "me", reviews: [], conversationComments: [], threads: [],
+      fetchedAt: Date.now(),
+    };
+  },
+  async replyToThread() {},
+  async replyToConversation() {},
+  async resolveThread() {},
+  async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/watch-card", head: "8a3f1c2000000000000000000000000000000000", dirty: false }; },
+  async pushBranch(_cwd, _b, h) { return h; },
+};
+
+registerPrWatch({
+  zod: schema,
+  on: (name, fn) => hooks.set(name, fn),
+  registerCommand: (name, def) => commands.set(name, def),
+  registerTool: def => tools.set(def.name, def),
+  registerTranscriptPresenter: fn => { presenter = fn; },
+  registerMessageRenderer: (type, fn) => renderers.set(type, fn),
+  registerShortcut() {},
+  sendMessage: (msg, opts) => sentMessages.push({ msg, opts }),
+  appendEntry: (type, data) => persisted.push({ type, data }),
+}, { github: mockGithub });
+
+assert.ok(commands.has("watch"), "registers /watch command");
+assert.ok(tools.has("pr_feedback_fetch"), "registers pr_feedback_fetch tool");
+assert.ok(tools.has("pr_watch_record"), "registers pr_watch_record tool");
+assert.equal(tools.get("pr_watch_record").loadMode, "essential");
+assert.equal(tools.get("pr_watch_record").mergeCallAndResult, true);
+assert.ok(renderers.has("pr-watch-wave"), "registers pr-watch-wave message renderer");
+assert.equal(typeof presenter, "function");
+
+// Native skill rewrite for /review-triage (matching /council convention).
+assert.deepEqual(hooks.get("input")({ text: "/review-triage pr://142" }), { text: "/skill:review-triage pr://142" });
+assert.deepEqual(hooks.get("input")({ text: "/review-triage" }), { text: "/skill:review-triage" });
+assert.equal(hooks.get("input")({ text: "/review-triager" }), undefined);
+
+const fakeCtx = {
+  cwd: "/tmp/repo",
+  agent: { kind: "main" },
+  isIdle: () => true,
+  setInterval: () => 1,
+  setTimeout: () => 2,
+  clearTimer: () => {},
+  ui: {
+    notify: (msg, level) => notices.push({ msg, level }),
+    setWidget: (key, val, opts) => widgets.set(key, { val, opts }),
+    setStatus: (key, val) => statuses.set(key, val),
+  },
+};
+
+await commands.get("watch").handler("", fakeCtx);
+assert.ok(widgets.has("pr-watch"), "mounts pinned dock widget");
+assert.equal(widgets.get("pr-watch").opts.placement, "aboveEditor");
+assert.match(statuses.get("pr-watch"), /team\/app#142/);
+assert.ok(persisted.some(p => p.type === "pr-watch-state"));
+
+// Subagents cannot call pr_watch_record.
+const subErr = await tools.get("pr_watch_record").execute("id", { summary: "x", verdicts: [] }, undefined, undefined, { ...fakeCtx, agent: { kind: "sub" } });
+assert.equal(subErr.isError, true);
+
+// Standalone pr_feedback_fetch returns untrusted-delimited snapshot.
+const fetched = await tools.get("pr_feedback_fetch").execute("id", {}, undefined, undefined, fakeCtx);
+assert.match(fetched.content[0].text, /<untrusted-pr-feedback>/);
+assert.match(fetched.content[0].text, /team\/app#142/);
+
+// Stop clears widget and status.
+await commands.get("watch").handler("stop", fakeCtx);
+assert.equal(widgets.get("pr-watch").val, undefined);
+assert.equal(statuses.get("pr-watch"), undefined);
+
+console.log("pr-watch ui and extension tests passed");
+TS

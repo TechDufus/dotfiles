@@ -179,8 +179,19 @@ function isValidRepoName(name: string): boolean {
 	return GITHUB_REPO_RE.test(name) && !/\/\.{1,2}$/.test(name);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
+function readAuthorLogin(raw: object): string {
+	if ("author" in raw && typeof raw.author === "object" && raw.author !== null && "login" in raw.author) {
+		const login = raw.author.login;
+		if (typeof login === "string" && login) return login;
+	}
+	return "ghost";
+}
+
+function readGraphqlNodes(parent: object, field: string): unknown[] {
+	if (!(field in parent)) return [];
+	const conn: unknown = Reflect.get(parent, field);
+	if (typeof conn !== "object" || conn === null || !("nodes" in conn)) return [];
+	return Array.isArray(conn.nodes) ? conn.nodes : [];
 }
 
 function parseRemoteIdentity(urlValue: string): { host: string; name: string } | undefined {
@@ -284,7 +295,7 @@ export async function parsePrSelector(raw: string | undefined, cwd: string, sign
 		} catch {
 			throw new Error("gh pr view returned malformed JSON.");
 		}
-		if (!isRecord(parsed) || typeof parsed.url !== "string" || !parsed.url) {
+		if (typeof parsed !== "object" || parsed === null || !("url" in parsed) || typeof parsed.url !== "string" || !parsed.url) {
 			throw new Error("gh pr view did not return a pull request URL.");
 		}
 		return parsePrSelector(parsed.url, cwd, signal);
@@ -430,7 +441,7 @@ async function ghGraphql(
 	variables: Record<string, string | number | undefined>,
 	cwd: string,
 	signal?: AbortSignal,
-): Promise<Record<string, unknown>> {
+): Promise<object> {
 	const { exe: ghExe, paths } = findTrustedExecutable("gh", cwd);
 	const args = ["api", "--hostname", target.host, "graphql", "-f", `query=${query}`];
 	for (const [key, value] of Object.entries(variables)) {
@@ -451,80 +462,86 @@ async function ghGraphql(
 	} catch {
 		throw new Error("GitHub GraphQL returned malformed JSON.");
 	}
-	if (!isRecord(parsed)) {
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		throw new Error("GitHub GraphQL response was not an object.");
 	}
-	if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+	if ("errors" in parsed && Array.isArray(parsed.errors) && parsed.errors.length > 0) {
 		const msg = parsed.errors
-			.map(e => (isRecord(e) && typeof e.message === "string" ? e.message : "GraphQL error"))
+			.map(e => (typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : "GraphQL error"))
 			.join("; ");
 		throw new Error(`GitHub GraphQL error: ${msg}`);
 	}
-	if (!isRecord(parsed.data)) {
+	if (!("data" in parsed) || typeof parsed.data !== "object" || parsed.data === null || Array.isArray(parsed.data)) {
 		throw new Error("GitHub GraphQL response missing data.");
 	}
 	return parsed.data;
 }
 
 function normalizeComment(raw: unknown): PrComment | undefined {
-	if (!isRecord(raw) || typeof raw.id !== "string") return undefined;
-	const author = isRecord(raw.author) && typeof raw.author.login === "string" && raw.author.login
-		? raw.author.login
-		: "ghost";
-	const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : "";
+	if (typeof raw !== "object" || raw === null || !("id" in raw) || typeof raw.id !== "string") return undefined;
+	const createdAt = "createdAt" in raw && typeof raw.createdAt === "string" ? raw.createdAt : "";
 	return {
 		id: raw.id,
-		databaseId: typeof raw.databaseId === "number" ? raw.databaseId : undefined,
-		author,
-		authorAssociation: typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
-		body: typeof raw.body === "string" ? raw.body : "",
+		databaseId: "databaseId" in raw && typeof raw.databaseId === "number" ? raw.databaseId : undefined,
+		author: readAuthorLogin(raw),
+		authorAssociation: "authorAssociation" in raw && typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
+		body: "body" in raw && typeof raw.body === "string" ? raw.body : "",
 		createdAt,
-		updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : createdAt,
-		url: typeof raw.url === "string" ? raw.url : undefined,
+		updatedAt: "updatedAt" in raw && typeof raw.updatedAt === "string" ? raw.updatedAt : createdAt,
+		url: "url" in raw && typeof raw.url === "string" ? raw.url : undefined,
 	};
 }
 
 function normalizeThread(raw: unknown): ReviewThread | undefined {
-	if (!isRecord(raw) || typeof raw.id !== "string") return undefined;
-	const nodes = isRecord(raw.comments) && Array.isArray(raw.comments.nodes) ? raw.comments.nodes : [];
+	if (typeof raw !== "object" || raw === null || !("id" in raw) || typeof raw.id !== "string") return undefined;
 	const comments: PrComment[] = [];
-	for (const node of nodes) {
+	for (const node of readGraphqlNodes(raw, "comments")) {
 		const c = normalizeComment(node);
 		if (c) comments.push(c);
 	}
 	return {
 		id: raw.id,
-		isResolved: raw.isResolved === true,
-		isOutdated: raw.isOutdated === true,
-		path: typeof raw.path === "string" ? raw.path : null,
-		line: typeof raw.line === "number" ? raw.line : null,
-		originalLine: typeof raw.originalLine === "number" ? raw.originalLine : null,
-		diffSide: typeof raw.diffSide === "string" ? raw.diffSide : null,
+		isResolved: "isResolved" in raw && raw.isResolved === true,
+		isOutdated: "isOutdated" in raw && raw.isOutdated === true,
+		path: "path" in raw && typeof raw.path === "string" ? raw.path : null,
+		line: "line" in raw && typeof raw.line === "number" ? raw.line : null,
+		originalLine: "originalLine" in raw && typeof raw.originalLine === "number" ? raw.originalLine : null,
+		diffSide: "diffSide" in raw && typeof raw.diffSide === "string" ? raw.diffSide : null,
 		comments,
 	};
 }
 
 function normalizeReview(raw: unknown): PrReview | undefined {
-	if (!isRecord(raw) || typeof raw.id !== "string") return undefined;
-	const author = isRecord(raw.author) && typeof raw.author.login === "string" && raw.author.login
-		? raw.author.login
-		: "ghost";
-	const commitOid = isRecord(raw.commit) && typeof raw.commit.oid === "string" ? raw.commit.oid : null;
+	if (typeof raw !== "object" || raw === null || !("id" in raw) || typeof raw.id !== "string") return undefined;
+	let commitOid: string | null = null;
+	if ("commit" in raw && typeof raw.commit === "object" && raw.commit !== null && "oid" in raw.commit && typeof raw.commit.oid === "string") {
+		commitOid = raw.commit.oid;
+	}
 	return {
 		id: raw.id,
-		author,
-		authorAssociation: typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
-		state: typeof raw.state === "string" ? raw.state : "COMMENTED",
-		body: typeof raw.body === "string" ? raw.body : "",
-		submittedAt: typeof raw.submittedAt === "string" ? raw.submittedAt : "",
+		author: readAuthorLogin(raw),
+		authorAssociation: "authorAssociation" in raw && typeof raw.authorAssociation === "string" ? raw.authorAssociation : "NONE",
+		state: "state" in raw && typeof raw.state === "string" ? raw.state : "COMMENTED",
+		body: "body" in raw && typeof raw.body === "string" ? raw.body : "",
+		submittedAt: "submittedAt" in raw && typeof raw.submittedAt === "string" ? raw.submittedAt : "",
 		commitOid,
 	};
+}
+
+interface PrHeaderMeta {
+	url: string;
+	title: string;
+	state: PrLifecycleState;
+	isDraft: boolean;
+	headRefName: string;
+	headRefOid: string;
+	baseRefName: string;
 }
 
 export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: AbortSignal): Promise<PrSnapshot> {
 	let cursor: string | undefined;
 	let viewerLogin = "";
-	let prMeta: Record<string, unknown> | undefined;
+	let prMeta: PrHeaderMeta | undefined;
 	const threads: ReviewThread[] = [];
 	const reviews: PrReview[] = [];
 	const conversationComments: PrComment[] = [];
@@ -537,33 +554,47 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 			cwd,
 			signal,
 		);
-		const repoData = isRecord(data.repository) ? data.repository : undefined;
-		const pr = repoData && isRecord(repoData.pullRequest) ? repoData.pullRequest : undefined;
+		const repo = "repository" in data && typeof data.repository === "object" && data.repository !== null ? data.repository : undefined;
+		const pr = repo && "pullRequest" in repo && typeof repo.pullRequest === "object" && repo.pullRequest !== null ? repo.pullRequest : undefined;
 		if (!pr) {
 			throw new Error(`Pull request ${target.name}#${target.number} was not found.`);
 		}
 		if (page === 0) {
-			viewerLogin = isRecord(data.viewer) && typeof data.viewer.login === "string" ? data.viewer.login : "";
-			prMeta = pr;
-			const reviewNodes = isRecord(pr.reviews) && Array.isArray(pr.reviews.nodes) ? pr.reviews.nodes : [];
-			for (const node of reviewNodes) {
+			if ("viewer" in data && typeof data.viewer === "object" && data.viewer !== null && "login" in data.viewer && typeof data.viewer.login === "string") {
+				viewerLogin = data.viewer.login;
+			}
+			const rawState = "state" in pr && typeof pr.state === "string" ? pr.state.toUpperCase() : "OPEN";
+			prMeta = {
+				url: "url" in pr && typeof pr.url === "string" && pr.url ? pr.url : target.url,
+				title: "title" in pr && typeof pr.title === "string" ? pr.title : `${target.name}#${target.number}`,
+				state: rawState === "MERGED" || rawState === "CLOSED" ? rawState : "OPEN",
+				isDraft: "isDraft" in pr && pr.isDraft === true,
+				headRefName: "headRefName" in pr && typeof pr.headRefName === "string" ? pr.headRefName : "",
+				headRefOid: "headRefOid" in pr && typeof pr.headRefOid === "string" ? pr.headRefOid : "",
+				baseRefName: "baseRefName" in pr && typeof pr.baseRefName === "string" ? pr.baseRefName : "",
+			};
+			for (const node of readGraphqlNodes(pr, "reviews")) {
 				const r = normalizeReview(node);
 				if (r) reviews.push(r);
 			}
-			const commentNodes = isRecord(pr.comments) && Array.isArray(pr.comments.nodes) ? pr.comments.nodes : [];
-			for (const node of commentNodes) {
+			for (const node of readGraphqlNodes(pr, "comments")) {
 				const c = normalizeComment(node);
 				if (c) conversationComments.push(c);
 			}
 		}
-		const reviewThreads = isRecord(pr.reviewThreads) ? pr.reviewThreads : undefined;
-		const threadNodes = reviewThreads && Array.isArray(reviewThreads.nodes) ? reviewThreads.nodes : [];
-		for (const node of threadNodes) {
+		for (const node of readGraphqlNodes(pr, "reviewThreads")) {
 			const t = normalizeThread(node);
 			if (t) threads.push(t);
 		}
-		const pageInfo = reviewThreads && isRecord(reviewThreads.pageInfo) ? reviewThreads.pageInfo : undefined;
-		if (pageInfo?.hasNextPage === true && typeof pageInfo.endCursor === "string" && pageInfo.endCursor) {
+		const reviewThreads = "reviewThreads" in pr && typeof pr.reviewThreads === "object" && pr.reviewThreads !== null ? pr.reviewThreads : undefined;
+		const pageInfo = reviewThreads && "pageInfo" in reviewThreads && typeof reviewThreads.pageInfo === "object" && reviewThreads.pageInfo !== null
+			? reviewThreads.pageInfo
+			: undefined;
+		if (
+			pageInfo
+			&& "hasNextPage" in pageInfo && pageInfo.hasNextPage === true
+			&& "endCursor" in pageInfo && typeof pageInfo.endCursor === "string" && pageInfo.endCursor
+		) {
 			cursor = pageInfo.endCursor;
 		} else {
 			break;
@@ -574,20 +605,17 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 		throw new Error(`Pull request ${target.name}#${target.number} was not found.`);
 	}
 
-	const rawState = typeof prMeta.state === "string" ? prMeta.state.toUpperCase() : "OPEN";
-	const state: PrLifecycleState = rawState === "MERGED" || rawState === "CLOSED" ? rawState : "OPEN";
-
 	return {
 		target: {
 			...target,
-			url: typeof prMeta.url === "string" && prMeta.url ? prMeta.url : target.url,
+			url: prMeta.url,
 		},
-		title: typeof prMeta.title === "string" ? prMeta.title : `${target.name}#${target.number}`,
-		state,
-		isDraft: prMeta.isDraft === true,
-		headRefName: typeof prMeta.headRefName === "string" ? prMeta.headRefName : "",
-		headRefOid: typeof prMeta.headRefOid === "string" ? prMeta.headRefOid : "",
-		baseRefName: typeof prMeta.baseRefName === "string" ? prMeta.baseRefName : "",
+		title: prMeta.title,
+		state: prMeta.state,
+		isDraft: prMeta.isDraft,
+		headRefName: prMeta.headRefName,
+		headRefOid: prMeta.headRefOid,
+		baseRefName: prMeta.baseRefName,
 		viewerLogin,
 		reviews,
 		conversationComments,

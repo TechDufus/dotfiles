@@ -1,0 +1,5 @@
+#!/bin/sh
+exec omp \
+  --config "${HOME}/.omp/agent/overlays/reset-roles.yml" \
+  --config "${HOME}/.omp/agent/overlays/gemini.yml" \
+  "$@"

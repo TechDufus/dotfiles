@@ -19,6 +19,7 @@
 "~/.omp/agent/overlays/google.yml" = { source = "overlays/google.yml" }
 "~/.omp/agent/overlays/grok.yml" = { source = "overlays/grok.yml" }
 "~/.omp/agent/overlays/muse.yml" = { source = "overlays/muse.yml" }
+"~/.omp/agent/overlays/gemini.yml" = { source = "overlays/gemini.yml" }
 
 "~/.omp/agent/extensions" = { source = "extensions", mode = "symlink-each" }
 
@@ -40,6 +41,7 @@
 "~/.local/bin/omp-google" = { source = "bin/omp-google" }
 "~/.local/bin/omp-grok" = { source = "bin/omp-grok" }
 "~/.local/bin/omp-muse" = { source = "bin/omp-muse" }
+"~/.local/bin/omp-gemini" = { source = "bin/omp-gemini" }
 
 "~/.omp/agent/AGENTS.md" = { source = "AGENTS.md" }
 

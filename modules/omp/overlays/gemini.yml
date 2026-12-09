@@ -1,0 +1,9 @@
+---
+modelRoles:
+  default: google-ai-ultra/gemini-4-neon:xhigh
+  smol: google-ai-ultra/gemini-3.5-flash-lite:low
+  task: google-ai-ultra/gemini-4-hydrogen:high
+  slow: google-ai-ultra/gemini-4-carbon:high
+  advisor: "@default:medium"
+enabledModels:
+  - google-ai-ultra/*

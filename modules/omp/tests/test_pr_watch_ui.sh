@@ -430,7 +430,8 @@ const customCtx = {
 };
 const beforeOverlayNotices = notices.length;
 await commands.get("watch").handler("--help", customCtx);
-assert.deepEqual(customOverlayOpts, { overlay: true });
+assert.equal(customOverlayOpts.overlay, true);
+assert.ok(!customOverlayOpts.fullscreen, "help stays in the dashboard overlay");
 assert.ok(customNode !== undefined, "renders modal help UiNode");
 assert.equal(notices.length, beforeOverlayNotices, "must not show auto-dismissing toast when modal overlay opens");
 
@@ -990,7 +991,8 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(openOverlays.length, 1);
-  assert.deepEqual(openOverlays[0].opts, { overlay: true });
+  assert.equal(openOverlays[0].opts.overlay, true);
+  assert.equal(openOverlays[0].opts.fullscreen, true, "mount prefs as a native sheet, not inside a bottom overlay");
   assert.equal(openOverlays[0].node.kind, "prefs");
 
   // Flip mode to auto & quietMs to 30s directly in the popup -> immediately re-renders the dock card with gate: auto!

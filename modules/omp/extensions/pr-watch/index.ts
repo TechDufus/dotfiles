@@ -43,7 +43,7 @@ interface ExtensionUiLike {
 			keybindings: unknown,
 			done: (value: T) => void,
 		) => unknown,
-		options?: { overlay?: boolean },
+		options?: { overlay?: boolean; fullscreen?: boolean },
 	): Promise<T>;
 }
 
@@ -419,7 +419,8 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					}
 					return node;
 				},
-				{ overlay: true },
+				// Tern promotes a fullscreen prefs root to its own native sheet.
+				{ overlay: true, fullscreen: target.kind === "config" },
 			);
 		} finally {
 			activeOverlay = undefined;

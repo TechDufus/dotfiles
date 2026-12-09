@@ -72,7 +72,7 @@ JSON
 JSON
     elif printf '%s' "$args" | grep -q 'cursor=PAGE2'; then
       cat <<'JSON'
-{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":77,"title":"Fix widget","author":{"login":"dev"},"url":"https://github.com/acme/widget/pull/77","state":"OPEN","isDraft":false,"headRefName":"feat/fix","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","reviewDecision":"APPROVED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_2","isResolved":false,"isOutdated":true,"path":"b.ts","line":null,"originalLine":9,"diffSide":"RIGHT","comments":{"nodes":[{"id":"PRRC_2","databaseId":2,"body":"Second page note","createdAt":"2026-12-08T10:05:00Z","updatedAt":"2026-12-08T10:05:00Z","authorAssociation":"NONE","author":{"__typename":"Bot","login":"copilot-pull-request-reviewer"}}]}}]}}}}}
+{"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":77,"title":"Fix widget","author":{"login":"dev"},"url":"https://github.com/acme/widget/pull/77","state":"OPEN","isDraft":false,"headRefName":"feat/fix","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main","reviewDecision":"APPROVED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_2","isResolved":false,"isOutdated":true,"path":"b.ts","line":null,"originalLine":9,"diffSide":"RIGHT","comments":{"totalCount":31,"nodes":[{"id":"PRRC_2","databaseId":2,"body":"Second page note","createdAt":"2026-12-08T10:05:00Z","updatedAt":"2026-12-08T10:05:00Z","authorAssociation":"NONE","author":{"__typename":"Bot","login":"copilot-pull-request-reviewer"}}]}}]}}}}}
 JSON
     else
       cat <<'JSON'
@@ -150,6 +150,7 @@ assert.equal(snap.threads.length, 2);
 assert.deepEqual(snap.threads.map(t => t.id), ["PRRT_1", "PRRT_2"]);
 assert.equal(snap.threads[0].comments[0].authorIsBot, false);
 assert.equal(snap.threads[1].isOutdated, true);
+assert.equal(snap.threads[1].totalComments, 31, "the fetched comment page is not the whole thread");
 assert.equal(snap.threads[1].comments[0].authorIsBot, true);
 assert.equal(snap.reviews.length, 1);
 assert.equal(snap.conversationComments.length, 1);

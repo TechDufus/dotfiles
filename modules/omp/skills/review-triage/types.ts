@@ -67,6 +67,8 @@ export interface ReviewThread {
 	originalLine: number | null;
 	diffSide: string | null;
 	comments: PrComment[];
+	/** GitHub's connection size, including comments outside the fetched page. */
+	totalComments?: number;
 }
 
 export interface PrReview {

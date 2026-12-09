@@ -912,6 +912,41 @@ for (const mode of ["ask", "auto"]) {
 }
 publishPush = true;
 
+// A thread has one Resolve button even when its comments have different verdicts or trust levels.
+for (const peerKind of ["declined", "untrusted question"]) {
+  const comment = (id, authorAssociation = "MEMBER") => ({
+    id, author: id, authorAssociation, body: "Check this case",
+    createdAt: "2026-12-08T11:00:00Z", updatedAt: "2026-12-08T11:00:00Z",
+  });
+  const thread = (id, comments) => ({ id, isResolved: false, isOutdated: false, path: "src/check.ts", line: 1, comments });
+  currentSnapshot = makeSnapshot({ threads: [
+    thread("mixed", [comment("fix"), comment("peer", peerKind === "declined" ? "MEMBER" : "NONE")]),
+    thread("independent", [comment("other")]),
+    { ...thread("partial", [comment("tail")]), totalComments: 31 },
+  ] });
+  await controller.start(undefined, { ...DEFAULT_WATCH_CONFIG, mode: "auto" });
+  await controller.pollNow(true);
+  const fix = itemId => ({ itemId, verdict: "valid-simple", summary: "Verified fix", fixedCommit: currentSnapshot.headRefOid, reply: "Fixed at the current head", resolve: true });
+  const before = resolved.length;
+  const beforeReply = replies.length;
+  const recorded = await controller.recordWave({ summary: "Mixed thread review", verdicts: [
+    fix("fix"), fix("other"), fix("tail"),
+    { itemId: "peer", verdict: peerKind === "declined" ? "declined" : "question", summary: peerKind, reply: "See the caller contract." },
+  ] });
+  assert.deepEqual(resolved.slice(before), ["independent"], "a fixed sibling cannot close over disputed, unapproved, or unseen feedback");
+  assert.equal(recorded.wave.verdicts[0].replied, true, "a held closure does not suppress the authorized fix reply");
+  if (peerKind === "declined") {
+    assert.match(recorded.wave.verdicts[0].resolveDeniedReason, /peer.*declined/);
+    assert.equal(controller.getState().phase, "polling", "disagreement leaves the thread open without wedging the watch");
+  } else {
+    assert.equal(recorded.pendingApprovalCount, 2, "both the untrusted answer and the dependent resolution wait");
+    await controller.approvePending("replies");
+    assert.deepEqual(resolved.slice(before), ["independent", "mixed"], "the thread can close after the approved answer posts");
+    assert.equal(replies.slice(beforeReply).filter(r => r.threadId === "mixed").length, 2, "one fix reply and one approved answer");
+  }
+  controller.stop();
+}
+
 // --- 3. Merge-on-approval + green CI (ask, auto, live config toggle, failure latch, & auto-stop) ---
 {
   const mClock = createFakeTimers();

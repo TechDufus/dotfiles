@@ -473,6 +473,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
           originalLine
           diffSide
           comments(last: 30) {
+            totalCount
             nodes {
               id
               databaseId
@@ -572,6 +573,7 @@ function normalizeThread(raw: unknown): ReviewThread | undefined {
 		const c = normalizeComment(node);
 		if (c) comments.push(c);
 	}
+	const connection = "comments" in raw ? raw.comments : undefined;
 	return {
 		id: raw.id,
 		isResolved: "isResolved" in raw && raw.isResolved === true,
@@ -581,6 +583,8 @@ function normalizeThread(raw: unknown): ReviewThread | undefined {
 		originalLine: "originalLine" in raw && typeof raw.originalLine === "number" ? raw.originalLine : null,
 		diffSide: "diffSide" in raw && typeof raw.diffSide === "string" ? raw.diffSide : null,
 		comments,
+		...(connection && typeof connection === "object" && "totalCount" in connection && typeof connection.totalCount === "number"
+			? { totalComments: connection.totalCount } : {}),
 	};
 }
 

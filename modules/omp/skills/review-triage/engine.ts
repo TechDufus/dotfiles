@@ -569,6 +569,10 @@ function matchesHeadCommit(commit: string, head: string): boolean {
 	return COMMIT_REFERENCE.test(commit) && FULL_COMMIT_OID.test(head) && head.toLowerCase().startsWith(commit.toLowerCase());
 }
 
+function resolutionsLast(a: ThreadVerdict, b: ThreadVerdict): number {
+	return Number(a.resolveAllowed) - Number(b.resolveAllowed);
+}
+
 export function evaluateActionPolicy(params: {
 	mode: WatchMode;
 	maxAutoPushes: number;
@@ -653,6 +657,13 @@ export function evaluateActionPolicy(params: {
 			}
 			requiresApproval.push(verdict);
 		}
+	}
+
+	const closing = new Set<string>();
+	for (const v of verdicts) {
+		if (!v.resolveAllowed || !v.threadId) continue;
+		if (closing.has(v.threadId)) throw new Error(`Request resolution only once for thread ${v.threadId}.`);
+		closing.add(v.threadId);
 	}
 
 	let autoPushEligible = false;
@@ -1474,7 +1485,7 @@ export class WatchController {
 		const pendingApproval: ThreadVerdict[] = [...policy.requiresApproval];
 		const evidence = pushFailed ? undefined : await this.fetchActionEvidence(policy.autoExecutable);
 		if (!this.state) throw new Error("Watch stopped while recording the wave.");
-		for (const verdict of policy.autoExecutable) {
+		for (const verdict of policy.autoExecutable.sort(resolutionsLast)) {
 			const reason = pushFailed
 				? checkoutError ?? "The requested push failed; reconcile or approve the push before retrying."
 				: this.remoteActionHold(verdict, evidence);
@@ -1483,8 +1494,8 @@ export class WatchController {
 				pendingApproval.push(verdict);
 				continue;
 			}
-			await this.executeRemoteVerdict(verdict);
-			if (verdict.status === "failed") pendingApproval.push(verdict);
+			await this.executeRemoteVerdict(verdict, evidence, policy.verdicts, false);
+			if (verdict.status === "failed" || verdict.status === "pending_approval") pendingApproval.push(verdict);
 		}
 
 		for (const reason of new Set(pendingApproval.map(v => v.gateReason).filter((r): r is string => Boolean(r)))) {
@@ -1574,9 +1585,11 @@ export class WatchController {
 		return undefined;
 	}
 
-	private async executeRemoteVerdict(verdict: ThreadVerdict): Promise<void> {
-		if (!this.state) return;
+	private async executeRemoteVerdict(verdict: ThreadVerdict, evidence: PrSnapshot | string | undefined, wave: ThreadVerdict[], approved: boolean): Promise<void> {
+		const state = this.state;
+		if (!state) return;
 		const signal = this.abortController?.signal;
+		verdict.error = undefined;
 		verdict.gateReason = undefined;
 		try {
 			if (verdict.reply && !verdict.replied) {
@@ -1588,15 +1601,50 @@ export class WatchController {
 				verdict.replied = true;
 			}
 			if (verdict.resolveAllowed && verdict.threadId && !verdict.resolved) {
-				await this.host.github.resolveThread(this.state.target, verdict.threadId, this.host.cwd, signal);
-				verdict.resolved = true;
+				if (typeof evidence !== "object") throw new Error("Missing review thread snapshot.");
+				const thread = evidence.threads.find(t => t.id === verdict.threadId);
+				const block = thread?.isResolved ? undefined : this.threadResolutionBlock(verdict, evidence, thread, state.waves, wave, approved);
+				if (block?.pending) {
+					verdict.status = "pending_approval";
+					verdict.gateReason = block.reason;
+					return;
+				}
+				if (block) {
+					verdict.resolveAllowed = false;
+					verdict.resolveDeniedReason = block.reason;
+				} else {
+					if (!thread?.isResolved) await this.host.github.resolveThread(this.state.target, verdict.threadId, this.host.cwd, signal);
+					verdict.resolved = true;
+				}
 			}
-			verdict.status = "applied";
-			verdict.error = undefined;
+			verdict.status = verdict.replied || verdict.resolved ? "applied" : "skipped";
 		} catch (err) {
 			verdict.status = "failed";
 			verdict.error = err instanceof Error ? err.message : String(err);
 			this.log("error", `GitHub action failed for ${verdict.itemId}: ${verdict.error}`);
+		}
+	}
+
+	private threadResolutionBlock(verdict: ThreadVerdict, snapshot: PrSnapshot, thread: PrSnapshot["threads"][number] | undefined,
+		history: WaveRecord[], wave: ThreadVerdict[], approved: boolean): { reason: string; pending?: boolean } | undefined {
+		if (!thread || (thread.totalComments ?? thread.comments.length) > thread.comments.length) {
+			return { reason: "Cannot verify the whole review conversation; left open." };
+		}
+		for (const c of thread.comments) {
+			if (c.id === verdict.itemId || !c.body.trim() || c.author.toLowerCase() === snapshot.viewerLogin.toLowerCase()) continue;
+			let peer = wave.find(v => v.itemId === c.id && v.threadId === thread.id);
+			for (let i = history.length - 1; !peer && i >= 0; i--) {
+				peer = history[i].verdicts.find(v => v.itemId === c.id && v.threadId === thread.id);
+			}
+			if (!peer || peer.verdict === "declined" || peer.verdict === "valid-complex" || peer.verdict === "reviewed") {
+				return { reason: `Thread left open: ${c.id} is ${peer?.verdict ?? "not evaluated"}.` };
+			}
+			if (peer.status === "pending_approval" || peer.status === "failed" || (!approved && !peer.trusted && peer.status !== "applied")) {
+				return { reason: `Thread resolution awaits settlement of ${c.id}.`, pending: true };
+			}
+			const settled = peer.verdict === "question" ? peer.replied : peer.fixedCommit
+				? matchesHeadCommit(peer.fixedCommit, snapshot.headRefOid) : thread.isOutdated && peer.isOutdated && peer.reasoning;
+			if (!settled) return { reason: `Thread left open: ${c.id} has no confirmed answer or verified fix at this head.` };
 		}
 	}
 
@@ -1678,7 +1726,7 @@ export class WatchController {
 			const remaining: ThreadVerdict[] = [];
 			if (scope === "all" || scope === "replies") {
 				const evidence = await this.fetchActionEvidence(eligibleVerdicts);
-				for (const verdict of plan.verdicts) {
+				for (const verdict of plan.verdicts.sort(resolutionsLast)) {
 					if (!this.state || !this.state.pendingPlan) break;
 					if (verdict.status === "applied") continue;
 					const waitingForPush = plan.pushRequested && Boolean(verdict.fixedCommit);
@@ -1692,9 +1740,14 @@ export class WatchController {
 						holdReasons.add(reason);
 						remaining.push(verdict);
 					} else {
-						await this.executeRemoteVerdict(verdict);
+						await this.executeRemoteVerdict(verdict, evidence, [], true);
 						if (verdict.status === "applied") applied++;
-						else {
+						if (verdict.resolveDeniedReason) holdReasons.add(verdict.resolveDeniedReason);
+						if (verdict.status === "pending_approval") {
+							held++;
+							if (verdict.gateReason) holdReasons.add(verdict.gateReason);
+							remaining.push(verdict);
+						} else if (verdict.status === "failed") {
 							failed++;
 							remaining.push(verdict);
 						}
@@ -1734,6 +1787,7 @@ export class WatchController {
 			if (pushedOid) parts.push(`pushed ${pushedOid.slice(0, 7)}`);
 			if (applied > 0) parts.push(`${applied} thread action${applied === 1 ? "" : "s"} applied`);
 			if (held > 0) parts.push(`${held} held: ${[...holdReasons].join("; ")}`);
+			else if (holdReasons.size) parts.push([...holdReasons].join("; "));
 			if (failed > 0) parts.push(`${failed} failed`);
 			return { pushedOid, applied, failed, summary: parts.join(", ") || "Nothing remaining." };
 		} finally {

@@ -20,6 +20,7 @@ const bin = join(root, "bin");
 const work = join(root, "work");
 const remote = join(root, "remote.git");
 const logFile = join(root, "gh-calls.log");
+const resolveResponse = join(root, "gh-resolve-response.json");
 await writeFile(logFile, "");
 
 // Fake gh CLI supporting pr view, config get, graphql pagination, and mutations.
@@ -44,7 +45,7 @@ case "$1" in
     if printf '%s' "$args" | grep -q 'addPullRequestReviewThreadReply'; then
       printf '{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"reply-1"}}}}\\n'
     elif printf '%s' "$args" | grep -q 'resolveReviewThread'; then
-      printf '{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_1","isResolved":true}}}}\\n'
+      cat "${resolveResponse}"
     elif printf '%s' "$args" | grep -q 'pulls/77/merge'; then
       if printf '%s' "$args" | grep -q 'sha=ffffffffffffffffffffffffffffffffffffffff'; then
         printf '{"message":"Head branch was modified. Review and try the merge again."}\\n'
@@ -192,7 +193,25 @@ assert.equal(clearedReqSnap.viewerLatestReview?.state, "APPROVED");
 
 // 3. Mutations call expected GraphQL/REST endpoints (including atomic head-OID PR merge).
 await replyToReviewThread(autoTarget, "PRRT_1", "Fixed in abc1234", work);
+const resolutionReceipt = { thread: { id: "PRRT_1", isResolved: true } };
+await writeFile(resolveResponse, JSON.stringify({ data: { resolveReviewThread: resolutionReceipt } }));
 await resolveReviewThread(autoTarget, "PRRT_1", work);
+for (const [label, data] of [
+  ["missing mutation payload", {}],
+  ["missing thread", { resolveReviewThread: { thread: null } }],
+  ["missing thread ID", { resolveReviewThread: { thread: { isResolved: true } } }],
+  ["wrong thread", { resolveReviewThread: { thread: { id: "PRRT_2", isResolved: true } } }],
+  ["unresolved thread", { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: false } } }],
+  ["non-boolean resolution", { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: "true" } } }],
+]) {
+  await writeFile(resolveResponse, JSON.stringify({ data }));
+  await assert.rejects(() => resolveReviewThread(autoTarget, "PRRT_1", work), Error, label);
+}
+await writeFile(resolveResponse, JSON.stringify({
+  data: { resolveReviewThread: resolutionReceipt },
+  errors: [{ message: "Mutation failed" }],
+}));
+await assert.rejects(() => resolveReviewThread(autoTarget, "PRRT_1", work), /Mutation failed/);
 await replyToPrConversation(autoTarget, "Answered!", work);
 const merged = await mergePullRequest(autoTarget, "1111111111111111111111111111111111111111", "squash", work);
 assert.equal(merged.sha, "9999999999999999999999999999999999999999");

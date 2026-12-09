@@ -14,4 +14,4 @@ Call `council_review` once with the target and a neutral brief reflecting the us
 
 For a re-review, focus the brief on changes since the last reviewed revision and prior unresolved findings. Treat unrelated bugs as separate follow-ups, not blockers. If three consecutive fix-and-review rounds still leave the change blocked, recommend reassessing the approach with the author rather than requesting another pass.
 
-Verify material findings against the reviewed target. Group findings with the same root cause, listing affected locations together. Report impact and fix in severity order; note disagreements and coverage gaps, or say no findings. Don't edit or post the review.
+Read [PR findings and GitHub conversations](../review-triage/PR-REVIEW.md) before reporting findings. Verify them against the reviewed target, put blockers first in severity order, and note disagreements or coverage gaps. If none survive, say so. Draft only: don't edit, post, approve, or resolve.

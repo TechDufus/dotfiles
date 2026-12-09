@@ -777,9 +777,9 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 				verdict: z.enum(["valid-simple", "valid-complex", "declined", "question", "reviewed"]),
 				summary: z.string().min(1).describe("Concise one-line verdict summary."),
 				reasoning: z.string().optional().describe("Evidence backing the verdict (code paths, test results, simplify check)."),
-				reply: z.string().optional().describe("Concise reply to post on the thread or PR conversation."),
-				resolve: z.boolean().optional().describe("Request resolving the inline thread. Only permitted for fixed valid-simple or outdated threads."),
-				fixedCommit: z.string().optional().describe("Short or full commit SHA addressing this item."),
+				reply: z.string().optional().describe("Draft for the originating thread, or the PR conversation for non-inline feedback. For a fix, cite the SHA and verification."),
+				resolve: z.boolean().optional().describe("Request resolution of the fetched inline thread for a verified valid-simple finding. Supply fixedCommit, or reasoning showing why the outdated finding no longer applies."),
+				fixedCommit: z.string().optional().describe("Verified PR revision containing this fix; use the tested tip when publishing multiple fixes together."),
 			}).strict()),
 		}).strict(),
 		renderCall: (args: { summary?: string; verdicts?: unknown[] }) => renderWatchRecordCall(args),
@@ -832,6 +832,13 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					`Applied: ${out.appliedCount} · Pending approval: ${out.pendingApprovalCount} · Skipped: ${out.skippedCount}${out.failedCount ? ` · Failed: ${out.failedCount}` : ""}`,
 				];
 				if (out.pushedOid) lines.push(`Pushed: ${out.pushedOid}`);
+				for (const v of out.wave.verdicts) {
+					if (!v.reply && !v.resolveRequested) continue;
+					const actions: string[] = [];
+					if (v.reply) actions.push(v.replied ? "reply posted" : "reply not posted");
+					if (v.resolveRequested) actions.push(v.resolved ? "resolved on GitHub" : "resolution not confirmed");
+					lines.push(`${v.itemId} (${v.status}): ${actions.join("; ")}${v.resolveDeniedReason || v.error ? ` — ${v.resolveDeniedReason || v.error}` : ""}`);
+				}
 				if (out.notes.length > 0) lines.push(`Notes:\n${out.notes.map(n => `- ${n}`).join("\n")}`);
 				return {
 					content: [{ type: "text" as const, text: lines.join("\n") }],

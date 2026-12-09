@@ -277,6 +277,11 @@ async function probeInstalledAcpx(workspace: { cwd: string; mcpConfig: string })
     assert.equal(results.length, 2);
     assert.match(results[0], /needle\.\* pinned/);
     assert.match(results[1], /src\/caller\.ts.*needle\.\* pinned/);
+    const rules = readFileSync(join(council, "../review-triage/PR-REVIEW.md"), "utf8").trim();
+    assert.ok(requests[0].messages.some(({ role, content }) =>
+      (role === "system" || role === "developer")
+      && (Array.isArray(content) ? content.map(part => part.text).join("") : String(content)).includes(rules)),
+    "skill-disabled council reviewer did not receive the shared rules as instructions");
     console.log("native acpx / OMP ACP: only the two confined tools advertised and executed offline");
   } finally {
     server.stop(true);

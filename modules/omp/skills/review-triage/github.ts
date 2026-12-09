@@ -960,7 +960,16 @@ export async function resolveReviewThread(
 	signal?: AbortSignal,
 ): Promise<void> {
 	if (!threadId.trim()) throw new Error("Missing review thread ID.");
-	await ghGraphql(target, RESOLVE_THREAD_MUTATION, { threadId }, cwd, signal);
+	const data = await ghGraphql(target, RESOLVE_THREAD_MUTATION, { threadId }, cwd, signal);
+	const result = "resolveReviewThread" in data ? data.resolveReviewThread : undefined;
+	const thread = typeof result === "object" && result !== null && "thread" in result ? result.thread : undefined;
+	if (
+		typeof thread !== "object" || thread === null ||
+		!("id" in thread) || thread.id !== threadId ||
+		!("isResolved" in thread) || thread.isResolved !== true
+	) {
+		throw new Error("GitHub did not confirm resolution of the requested review thread.");
+	}
 }
 
 export async function mergePullRequest(

@@ -12,4 +12,6 @@ Ask what requirement made the complexity necessary. If it still applies, preserv
 
 For each proposal, cite `file:symbol`, name what replaces it, and say what disappears: a round trip, an invalid state, two paths that must agree. Identify affected callers and the guarantees they rely on. Fewer lines alone aren't a payoff.
 
+For PR feedback, read [PR findings and GitHub conversations](../review-triage/PR-REVIEW.md). A simpler design is a suggestion unless the current one breaks a requirement. Hand the finding or verified fix to triage; simplification is not permission to post or resolve a thread.
+
 On cutover, migrate affected callers. Remove obsolete paths, switches, and tests of retired internals; retain coverage for the behavior they protected. Follow project rules and verify the result at the boundary callers use, including any failure case that justified the old complexity.

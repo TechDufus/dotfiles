@@ -510,6 +510,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/watch-card", head: localHead, dirty: false }; },
     async pushBranch(_cwd, _b, h) {
       if (pushGate) await pushGate.promise;
+      snapHead = h;
       return h;
     },
   };
@@ -561,7 +562,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   await aCommands.get("watch").handler("now", uiCtx); // flush coalescing -> evaluating
   assert.equal(activeHolds, 0, "evaluating does not block for human input");
 
-  await aTools.get("pr_watch_record").execute("t1", {
+  const staged = await aTools.get("pr_watch_record").execute("t1", {
     summary: "Fix and reply",
     push: true,
     localCommit: localHead,
@@ -571,6 +572,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     ],
   }, undefined, undefined, uiCtx);
 
+  assert.match(staged.content[0].text, /ca-1 \(pending_approval\): reply not posted; resolution not confirmed/);
   assert.equal(activeHolds, 1, "awaiting_approval acquires exactly 1 blocked hold");
   assert.deepEqual(aEvents.at(-1).status, {
     state: "blocked",
@@ -650,18 +652,13 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   await aCommands.get("watch").handler("resume", uiCtx);
   assert.equal(activeHolds, 0, "resuming auto-paused watch releases blocked status");
 
-  // Session shutdown releases any held blocked status even without explicit /watch stop.
-  snapThreads = [{
-    id: "t-c", isResolved: false, isOutdated: false, path: "src/c.ts", line: 3, originalLine: 3, diffSide: "RIGHT",
-    comments: [{ id: "cc-1", author: "alex", authorAssociation: "MEMBER", body: "Check c", createdAt: "2026-12-08T10:06:00Z", updatedAt: "2026-12-08T10:06:00Z" }],
-  }];
-  await aCommands.get("watch").handler("now", uiCtx);
+  // Resume polled the still-open B thread. Flush and record that fetched wave.
   await aCommands.get("watch").handler("now", uiCtx);
   await aTools.get("pr_watch_record").execute("t2", {
-    summary: "Reply c",
+    summary: "Fix B",
     push: true,
     localCommit: localHead,
-    verdicts: [{ itemId: "cc-1", threadId: "t-c", verdict: "valid-simple", summary: "Fix c", reply: "Fixed", fixedCommit: localHead }],
+    verdicts: [{ itemId: "cb-1", threadId: "t-b", verdict: "valid-simple", summary: "Fix B", reply: "Fixed", fixedCommit: localHead }],
   }, undefined, undefined, uiCtx);
   assert.equal(activeHolds, 1);
 
@@ -700,10 +697,11 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   await aCommands.get("watch").handler("", headlessCtx);
   await aCommands.get("watch").handler("now", headlessCtx);
   await aCommands.get("watch").handler("now", headlessCtx);
-  await aTools.get("pr_watch_record").execute("t3", {
+  const headlessReply = await aTools.get("pr_watch_record").execute("t3", {
     summary: "Headless reply",
-    verdicts: [{ itemId: "cc-1", threadId: "t-c", verdict: "question", summary: "Q", reply: "Answer" }],
+    verdicts: [{ itemId: "cd-1", threadId: "t-d", verdict: "question", summary: "Q", reply: "Answer" }],
   }, undefined, undefined, headlessCtx);
+  assert.equal(headlessReply.details.pendingApprovalCount, 1);
   assert.equal(aEvents.length, eventsBeforeHeadless);
   assert.equal(aNotifies.length, notifiesBeforeHeadless);
   await aCommands.get("watch").handler("stop", headlessCtx);

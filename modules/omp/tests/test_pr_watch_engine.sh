@@ -338,7 +338,7 @@ const askPolicy = evaluateActionPolicy({
   expectedRemoteHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   proposed: [
     { itemId: "c-1", verdict: "valid-simple", summary: "Fix guard", reply: "Fixed in bbbbbbb", resolve: true, fixedCommit: "bbbbbbb" },
-    { itemId: "r-body", verdict: "declined", summary: "Already guarded", reply: "Handled at L12", resolve: true },
+    { itemId: "r-body", verdict: "declined", summary: "Already guarded", reply: "Handled at L12" },
   ],
 });
 assert.equal(askPolicy.autoExecutable.length, 0);
@@ -346,7 +346,6 @@ assert.equal(askPolicy.autoPushEligible, false);
 assert.equal(askPolicy.pushRequiresApproval, true);
 assert.equal(askPolicy.requiresApproval.length, 2);
 assert.equal(askPolicy.verdicts[0].resolveAllowed, true);
-assert.equal(askPolicy.verdicts[1].resolveAllowed, false, "declined threads must never be auto-resolved");
 
 // 4b. auto mode auto-posts replies for ALL trusted verdicts (valid-simple, question, declined, valid-complex without commit),
 // never auto-resolves declined/complex threads, and gates untrusted external public-PR authors + complex code changes with gateReason.
@@ -361,12 +360,11 @@ const autoPolicy = evaluateActionPolicy({
   proposed: [
     { itemId: "c-1", verdict: "valid-simple", summary: "Fix guard", reply: "Fixed in bbbbbbb", resolve: true, fixedCommit: "bbbbbbb" },
     { itemId: "c-2", verdict: "valid-simple", summary: "Untrusted comment", reply: "Ack", resolve: true },
-    { itemId: "r-body", verdict: "declined", summary: "Not needed", reply: "Explained", resolve: true },
+    { itemId: "r-body", verdict: "declined", summary: "Not needed", reply: "Explained" },
   ],
 });
 assert.equal(autoPolicy.autoPushEligible, true);
 assert.deepEqual(autoPolicy.autoExecutable.map(v => v.itemId), ["c-1", "r-body"]);
-assert.equal(autoPolicy.verdicts[2].resolveAllowed, false, "declined replies auto-post in auto mode but never auto-resolve");
 assert.deepEqual(autoPolicy.requiresApproval.map(v => v.itemId), ["c-2"]);
 assert.match(autoPolicy.requiresApproval[0].gateReason ?? "", /External reviewer on public PR/);
 
@@ -387,33 +385,54 @@ const complexPolicy = evaluateActionPolicy({
   expectedRemoteHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   proposed: [
     { itemId: "c-1", verdict: "valid-complex", summary: "Refactor API", reply: "Proposed refactor in bbbbbbb", fixedCommit: "bbbbbbb" },
-    { itemId: "r-body", verdict: "valid-complex", summary: "Discuss tradeoff", reply: "Two options: A or B", resolve: true },
+    { itemId: "r-body", verdict: "valid-complex", summary: "Discuss tradeoff", reply: "Two options: A or B" },
   ],
 });
 assert.equal(complexPolicy.autoPushEligible, false);
 assert.equal(complexPolicy.pushRequiresApproval, true);
 assert.deepEqual(complexPolicy.autoExecutable.map(v => v.itemId), ["r-body"], "reply-only valid-complex auto-posts without resolving");
-assert.equal(complexPolicy.verdicts[1].resolveAllowed, false);
 assert.deepEqual(complexPolicy.requiresApproval.map(v => v.itemId), ["c-1"]);
 assert.match(complexPolicy.requiresApproval[0].gateReason ?? "", /Complex code change/);
 
-// 4c. auto push cap gates push and holds commit-dependent replies.
-const cappedPolicy = evaluateActionPolicy({
+// The auto push cap and a mismatch with the outgoing head both require approval.
+const pushPolicy = (autoPushCount, localHead) => evaluateActionPolicy({
   mode: "auto",
   maxAutoPushes: 2,
-  autoPushCount: 2,
+  autoPushCount,
   itemsById,
   pushRequested: true,
-  localHead: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  localHead,
   expectedRemoteHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   proposed: [
     { itemId: "c-1", verdict: "valid-simple", summary: "Fix guard", reply: "Fixed in bbbbbbb", resolve: true, fixedCommit: "bbbbbbb" },
   ],
 });
+const cappedPolicy = pushPolicy(2, "b".repeat(40));
 assert.equal(cappedPolicy.autoPushEligible, false);
 assert.equal(cappedPolicy.pushRequiresApproval, true);
 assert.equal(cappedPolicy.autoExecutable.length, 0, "commit reply must wait when push is gated");
 assert.equal(cappedPolicy.requiresApproval.length, 1);
+const unrelatedPush = pushPolicy(0, "c".repeat(40));
+assert.equal(unrelatedPush.autoPushEligible, false);
+assert.equal(unrelatedPush.pushRequiresApproval, true);
+
+// GitHub's outdated flag is not evidence that a thread is settled.
+const outdatedPolicy = (verdict, opts = {}) => evaluateActionPolicy({
+  mode: "auto",
+  maxAutoPushes: 5,
+  autoPushCount: 0,
+  itemsById: new Map([["c-1", { ...itemsById.get("c-1"), isOutdated: true }]]),
+  pushRequested: false,
+  expectedRemoteHead: makeSnapshot().headRefOid,
+  proposed: [{ itemId: "c-1", verdict, summary: "Triage outdated feedback", resolve: true, ...opts }],
+}).verdicts[0];
+const noLongerApplies = { reasoning: "The implicated branch and its caller were removed." };
+for (const verdict of ["question", "declined", "valid-complex", "reviewed"]) {
+  assert.equal(outdatedPolicy(verdict, noLongerApplies).resolveAllowed, false, `${verdict} remains non-resolvable even when outdated`);
+}
+assert.equal(outdatedPolicy("valid-simple").resolveAllowed, false);
+assert.equal(outdatedPolicy("valid-simple", { ...noLongerApplies, resolve: undefined }).resolveAllowed, false);
+assert.equal(outdatedPolicy("valid-simple", noLongerApplies).resolveAllowed, true);
 
 // --- 5. Full WatchController lifecycle: debounce reset, max-wait, busy queue, ask approval, auto push, merged stop ---
 const clock = createFakeTimers();
@@ -425,15 +444,27 @@ const resolved = [];
 const pushes = [];
 const notifications = [];
 let checkoutHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+let publishPush = true;
+let failNextResolution = false;
 
 const github = {
   async resolveTarget() { return target; },
   async fetchSnapshot() { return { ...currentSnapshot, fetchedAt: clock.now() }; },
   async replyToThread(_t, threadId, body) { replies.push({ kind: "thread", threadId, body }); },
   async replyToConversation(_t, body) { replies.push({ kind: "pr", body }); },
-  async resolveThread(_t, threadId) { resolved.push(threadId); },
+  async resolveThread(_t, threadId) {
+    if (failNextResolution) {
+      failNextResolution = false;
+      throw new Error("GitHub did not confirm resolution");
+    }
+    resolved.push(threadId);
+  },
   async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/watch", head: checkoutHead, dirty: false }; },
-  async pushBranch(_cwd, _b, localHead) { pushes.push(localHead); return localHead; },
+  async pushBranch(_cwd, _b, localHead) {
+    pushes.push(localHead);
+    if (publishPush) currentSnapshot = { ...currentSnapshot, headRefOid: localHead };
+    return localHead;
+  },
 };
 
 const controller = new WatchController({
@@ -538,6 +569,7 @@ assert.deepEqual(attentionPending, {
 // Partial approval (replies only) must hold commit-citing c-10 while posting non-commit c-11!
 const partial = await controller.approvePending("replies");
 assert.equal(partial.applied, 1);
+assert.match(partial.summary, /1 held.*pending push/);
 assert.equal(replies.length, 1);
 assert.equal(resolved.length, 0);
 assert.equal(controller.getState().phase, "awaiting_approval");
@@ -607,6 +639,7 @@ assert.equal(controller.getState().phase, "evaluating");
 assert.equal(wakes.length, 2);
 
 checkoutHead = "cccccccccccccccccccccccccccccccccccccccc";
+failNextResolution = true;
 const rec2 = await controller.recordWave({
   summary: "Fixed typo",
   push: true,
@@ -616,10 +649,20 @@ const rec2 = await controller.recordWave({
   ],
 });
 assert.equal(rec2.pushedOid, checkoutHead);
-assert.equal(rec2.appliedCount, 1);
-assert.equal(rec2.pendingApprovalCount, 0);
-assert.equal(pushes.length, 2);
+assert.equal(rec2.appliedCount, 0);
+assert.equal(rec2.failedCount, 1);
+assert.equal(rec2.pendingApprovalCount, 1);
+assert.equal(rec2.wave.verdicts[0].replied, true);
+assert.equal(rec2.wave.verdicts[0].resolved, undefined);
+assert.equal(controller.getState().phase, "awaiting_approval");
+assert.deepEqual(resolved, ["t-1"]);
+assert.equal(replies.length, 3);
+
+const retry2 = await controller.approvePending("replies");
+assert.equal(retry2.applied, 1);
+assert.equal(replies.length, 3, "retry the unconfirmed resolution without re-posting the confirmed reply");
 assert.deepEqual(resolved, ["t-1", "t-2"]);
+assert.equal(pushes.length, 2, "retry does not push again");
 assert.equal(controller.getState().phase, "polling");
 assert.equal(controller.getState().autoPushCount, 1);
 
@@ -804,6 +847,70 @@ assert.equal(describeWatchAttention(controller.getState()), undefined);
   assert.ok(notifications.some(n => /merged/i.test(n.msg)));
   controller.host.onStateChange = savedCb;
 }
+
+// A push receipt is not PR publication, and approval cannot override missing evidence.
+for (const mode of ["ask", "auto"]) {
+  const comment = {
+    author: "sam", authorAssociation: "MEMBER", body: "Fix corner case",
+    createdAt: "2026-12-08T11:00:00Z", updatedAt: "2026-12-08T11:00:00Z",
+  };
+  currentSnapshot = makeSnapshot({
+    threads: ["current", "unrelated"].map((name, line) => ({
+      id: `t-${name}`, isResolved: false, isOutdated: false, path: "src/check.ts", line: line + 1, diffSide: "RIGHT",
+      comments: [{ ...comment, id: `c-${name}` }],
+    })),
+    conversationComments: [{ ...comment, id: "pr-note" }],
+  });
+  await controller.start(undefined, { ...DEFAULT_WATCH_CONFIG, mode });
+  await controller.pollNow(true);
+  assert.equal(controller.getState().phase, "evaluating");
+
+  publishPush = false;
+  checkoutHead = "e".repeat(40);
+  const pushedBefore = pushes.length;
+  const repliedBefore = replies.length;
+  const resolvedBefore = resolved.length;
+  const current = {
+    itemId: "c-current", verdict: "valid-simple", summary: "Fix current case",
+    reply: "Verified at eeeeeee", resolve: true, fixedCommit: "eeeeeee",
+  };
+  const unrelated = { ...current, itemId: "c-unrelated", threadId: "t-unrelated", fixedCommit: "fffffff", reply: "Verified at fffffff" };
+  const wave = { summary: "Verify recorded fixes", push: true, localCommit: checkoutHead };
+  if (mode === "auto") {
+    for (const [bad, error] of [
+      [{ ...current, threadId: "t-unrelated" }, /Thread ID does not match/],
+      [{ ...current, itemId: "unknown" }, /Unknown feedback item/],
+      [{ ...current, itemId: "pr-note", threadId: "t-current" }, /Thread ID does not match/],
+      [{ ...current, itemId: "pr-note" }, /no inline review thread/],
+      [{ ...current, fixedCommit: "e" }, /Invalid fix commit/],
+    ]) {
+      await assert.rejects(() => controller.recordWave({ ...wave, verdicts: [current, bad] }), error);
+    }
+    assert.equal(controller.getState().phase, "evaluating", "invalid input leaves the wave available for correction");
+    assert.equal(pushes.length, pushedBefore);
+    assert.equal(replies.length, repliedBefore);
+    assert.equal(resolved.length, resolvedBefore);
+  }
+
+  const recorded = await controller.recordWave({ ...wave, verdicts: [current, unrelated] });
+  assert.equal(recorded.appliedCount, 0);
+  assert.equal(pushes.length, pushedBefore + (mode === "auto" ? 1 : 0));
+  const blocked = await controller.approvePending();
+  assert.equal(blocked.applied, 0);
+  assert.match(blocked.summary, /2 held.*verified PR head/);
+  assert.equal(pushes.length, pushedBefore + 1);
+  assert.equal(replies.length, repliedBefore);
+  assert.equal(resolved.length, resolvedBefore);
+
+  currentSnapshot = { ...currentSnapshot, headRefOid: checkoutHead };
+  const approved = await controller.approvePending();
+  assert.equal(approved.applied, 1);
+  assert.match(approved.summary, /1 held.*fffffff/);
+  assert.deepEqual(replies.slice(repliedBefore), [{ kind: "thread", threadId: "t-current", body: current.reply }]);
+  assert.deepEqual(resolved.slice(resolvedBefore), ["t-current"]);
+  controller.stop();
+}
+publishPush = true;
 
 // --- 3. Merge-on-approval + green CI (ask, auto, live config toggle, failure latch, & auto-stop) ---
 {
@@ -1095,11 +1202,9 @@ assert.equal(describeWatchAttention(controller.getState()), undefined);
     itemsById: reqMap,
     proposed: [{
       itemId: "RRE_2",
-      threadId: "T_mine",
       verdict: "reviewed",
       summary: "Found one missing nil check",
       reply: "One small edge case left in src/api.ts:18",
-      resolve: true,
       fixedCommit: "ddd4444",
     }],
     pushRequested: true,

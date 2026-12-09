@@ -46,8 +46,13 @@ keymap(normal_mode, "<leader>fj", ":%!jq .<CR>", opts)
 
 
 -- keymap(normal_mode, "<leader>b", ":Telescope buffers<cr>", opts)
--- Unhilight search --
-keymap(normal_mode, "<leader>chl", ":nohl<cr>", opts)
+-- Keep <C-l> for pane navigation; clear searches and multicursors here.
+local clear_highlights = "<Cmd>nohlsearch<CR>"
+if vim.fn.has("nvim-0.13") == 1 then
+  clear_highlights = clear_highlights ..
+    "<Cmd>call nvim_buf_clear_namespace(0, nvim_create_namespace('nvim.multicursor'), 0, -1)<CR>"
+end
+keymap(normal_mode, "<leader>chl", clear_highlights, opts)
 
 -- Insert blank line above and below current line
 keymap(normal_mode, "<leader>o", "m`o<Esc>``", opts)
@@ -91,9 +96,6 @@ keymap(normal_mode, "N", "Nzzzv", opts)
 -- Keep current buffer when pasting over text
 keymap(normal_mode, "<leader>p", '"_dP', opts)
 
--- Worst place in the universe
-keymap(normal_mode, "Q", "<nop>", opts)
-
 -- Make current file executable
 keymap(normal_mode, "<leader>x", ":w !chmod +x %<CR>", opts)
 
@@ -112,9 +114,9 @@ keymap(normal_mode, "<leader>k", "ddkP", opts)
 keymap(normal_mode, "<C-u>", "<C-u>zz", opts)
 keymap(normal_mode, "<C-d>", "<C-d>zz", opts)
 
--- MACROS
-keymap(normal_mode, "Q", "@qj", opts)
-keymap(visual_block_mode, "Q", ":norm @q<CR>gv", opts)
+-- Replay register q without shadowing Neovim's native Q.
+keymap(normal_mode, "<leader>mq", "@qj", opts)
+keymap(visual_block_mode, "<leader>mq", ":norm @q<CR>gv", opts)
 
 
 -- Visual Block --

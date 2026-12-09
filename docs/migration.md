@@ -15,6 +15,7 @@ What changed for machines that ran the Ansible version of this repo (tagged [`an
 - Yazi's Mac profile owns its config and theme; its current built-in keymap replaces the empty legacy keymap. Obsolete Plasma, rofimoji, and OpenCode companion links are retired only on macOS.
 - Neovim generates a new ignored `lazy-lock.json` from its configured plugins instead of carrying forward the old role's lock. macOS declares Ruby for Mason's Solargraph and selects it inside Neovim without changing the shell's Ruby. Go-tool builds report installation failures rather than completing before their installers.
 - Neovim's shared theme explicitly selects Catppuccin Mocha, with transparent editing areas and ordinary floating windows rather than near-black overrides. It inherits the terminal background; window opacity remains a terminal setting, and selections/statuslines retain their own contrast.
+- Neovim's register-`q` replay shortcut moves from `Q` to `<leader>mq` in Normal and Visual modes. On 0.13+, `Q` places multicursors, `<leader>chl` clears them along with search highlighting, and `gQ` restores them. `<C-l>` still navigates right. Unmodified buffers pick up external writes through native file watching on 0.13+; older versions keep the `:checktime` fallback.
 - The global TypeScript compiler remains on `latest`. TypeScript language-server 6 carries a private compatible SDK 6 through its mise postinstall hook, without adding competing compiler executables.
 
 ## Migration ownership and rollback

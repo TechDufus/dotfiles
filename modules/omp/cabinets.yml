@@ -2,4 +2,4 @@ default: deep
 cabinets:
   deep: [omp, omp-codex, omp-google, omp-muse, omp-grok]
   quick: [omp-codex, omp-muse, omp-grok]
-  personal: [omp-claude]
+  personal: [omp-claude, omp-gemini]

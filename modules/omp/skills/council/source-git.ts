@@ -28,7 +28,7 @@ export interface PinnedSource {
   git: string;
   repo: string;
   head: string;
-  patch: string;
+  patch?: string;
   discussion?: string;
 }
 
@@ -69,7 +69,7 @@ async function git(source: PinnedSource, args: string[], limit: number) {
 export async function readReviewSource(source: PinnedSource, args: Record<string, unknown>) {
   if (args.input === "patch" || args.input === "discussion") {
     const path = source[args.input];
-    if (!path) throw new Error("There is no PR discussion for this target.");
+    if (!path) throw new Error(args.input === "patch" ? "There is no diff patch for this target." : "There is no PR discussion for this target.");
     const offset = args.offset ?? 0;
     if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || args.path !== undefined || args.start !== undefined || args.end !== undefined) {
       throw new Error("For a frozen review input, supply only its name and an optional integer byte offset.");

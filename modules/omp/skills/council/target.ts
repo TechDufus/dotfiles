@@ -6,10 +6,11 @@ import { findOnPath, gitRoot, searchPath } from "./executables";
 export type CouncilTarget =
   | { kind: "working"; repo?: string }
   | { kind: "branch"; branch: string; base: string; repo?: string }
-  | { kind: "pr"; pr: string };
+  | { kind: "pr"; pr: string }
+  | { kind: "topic"; repo?: string };
 
 export type ResolvedTarget = {
-  repo: string; base: string; head: string; label: string; git: string; roots: [string, ...string[]];
+  repo: string; base?: string; head: string; label: string; git: string; roots: [string, ...string[]];
   discussion?: string;
 };
 
@@ -326,7 +327,7 @@ export async function resolveTarget(
     throw new Error("Cannot locate the requested council repository directory");
   });
   const root = gitRoot(requested);
-  if (target.kind !== "pr" && !root) throw new Error("Council review needs a local Git worktree");
+  if (target.kind !== "pr" && !root) throw new Error("Council needs a local Git worktree for this target");
   const pathRoot = root ?? requested;
   const others = new Set([gitRoot(session) ?? session, gitRoot(launch) ?? launch]);
   others.delete(pathRoot);
@@ -367,7 +368,7 @@ export async function resolveTarget(
   // Alternate objects are read-only inputs during construction, not persistent
   // repository configuration. Materialize the bounded comparison below.
   const alternate = { GIT_ALTERNATE_OBJECT_DIRECTORIES: `"${objects.replace(/["\\]/g, "\\$&")}"` };
-  let base: string;
+  let base: string | undefined;
   let head: string;
   let label: string;
   if (target.kind === "branch") {
@@ -387,22 +388,34 @@ export async function resolveTarget(
     const headError = "Cannot resolve HEAD for the tracked council comparison";
     const refs = await git(source, ["show-ref", "--head", "HEAD"], headError, {}, true);
     const tip = /^([0-9a-f]+) HEAD$/m.exec(refs)?.[1];
+    let pinnedHead: string;
     if (tip) {
-      base = await commit(git, source, tip, headError);
+      pinnedHead = await commit(git, source, tip, headError);
     } else {
       await git(source, ["symbolic-ref", "--quiet", "HEAD"], headError);
       const empty = (await git(repo, ["mktree"], "Cannot create the empty comparison tree")).trim();
-      base = await snapshotCommit(git, repo, empty, "Empty council comparison", {});
+      pinnedHead = await snapshotCommit(git, repo, empty, "Empty council comparison", {});
     }
-    head = await workingHead(git, gitBytes, source, repo, base, alternate);
-    label = "Working tree";
+    if (target.kind === "topic") {
+      head = pinnedHead;
+      label = "Topic";
+    } else {
+      base = pinnedHead;
+      head = await workingHead(git, gitBytes, source, repo, base, alternate);
+      label = "Working tree";
+    }
   }
   await git(repo, ["update-ref", "--no-deref", "HEAD", head], "Cannot pin the private council repository HEAD", alternate);
   // A local review only needs these exact commits and their trees. Git's
   // shallow boundary retains those IDs without scanning or packing unrelated
   // history. Preserve the working snapshot's synthetic parent relationship.
-  await git(repo, ["update-ref", "refs/council/base", base], "Cannot pin the private council comparison base", alternate);
-  await writeFile(join(repo, ".git", "shallow"), `${base}\n${target.kind === "branch" && head !== base ? `${head}\n` : ""}`, { mode: 0o600 });
+  if (base !== undefined) {
+    await git(repo, ["update-ref", "refs/council/base", base], "Cannot pin the private council comparison base", alternate);
+  }
+  const shallow = base !== undefined
+    ? `${base}\n${target.kind === "branch" && head !== base ? `${head}\n` : ""}`
+    : `${head}\n`;
+  await writeFile(join(repo, ".git", "shallow"), shallow, { mode: 0o600 });
   await git(repo, ["repack", "-a", "-d"], "Cannot make the private council repository independent of the source", alternate);
-  return { repo, base, head, label, git: executable, roots };
+  return { repo, ...(base !== undefined ? { base } : {}), head, label, git: executable, roots };
 }

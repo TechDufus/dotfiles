@@ -3,17 +3,27 @@ import { createInterface } from "node:readline";
 import { OBJECT_ID, readReviewSource, searchReviewSource } from "./source-git";
 
 const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
-const [git, repo, head, patch, discussion] = process.argv.slice(2);
-if (![git, repo, patch].every(value => value && isAbsolute(value)) || !OBJECT_ID.test(head) || (discussion !== undefined && !isAbsolute(discussion))) process.exit(1);
+const [git, repo, head, rawPatch, rawDiscussion] = process.argv.slice(2);
+const patch = rawPatch || undefined;
+const discussion = rawDiscussion || undefined;
+if (![git, repo].every(value => value && isAbsolute(value)) || !OBJECT_ID.test(head)
+    || (patch !== undefined && !isAbsolute(patch))
+    || (discussion !== undefined && !isAbsolute(discussion))) process.exit(1);
 const source = { git, repo, head, patch, discussion };
+const inputs = [...(patch ? ["patch"] : []), ...(discussion ? ["discussion"] : [])];
+const readProperties: Record<string, unknown> = {
+  path: { type: "string" },
+  start: { type: "integer", minimum: 1 },
+  end: { type: "integer", minimum: 1 },
+  ...(inputs.length ? { input: { type: "string", enum: inputs }, offset: { type: "integer", minimum: 0 } } : {}),
+};
 const tools = [
   {
     name: "read_review_source",
-    description: "Read a tracked file by repo-relative path and inclusive line range, or a frozen review input by name and byte offset (default 0; use nextOffset to continue).",
-    inputSchema: { type: "object", properties: {
-      path: { type: "string" }, start: { type: "integer", minimum: 1 }, end: { type: "integer", minimum: 1 },
-      input: { type: "string", enum: discussion ? ["patch", "discussion"] : ["patch"] }, offset: { type: "integer", minimum: 0 },
-    }, additionalProperties: false },
+    description: inputs.length
+      ? "Read a tracked file by repo-relative path and inclusive line range, or a frozen review input by name and byte offset (default 0; use nextOffset to continue)."
+      : "Read a tracked file at the pinned head by repo-relative path and inclusive line range.",
+    inputSchema: { type: "object", properties: readProperties, additionalProperties: false },
     annotations,
   },
   {

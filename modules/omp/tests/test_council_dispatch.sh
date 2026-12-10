@@ -249,6 +249,8 @@ if (member === "omp-cancel") {
   assert.equal(codexDone?.cost, 0.05);
   assert.equal(codexDone?.outputLines, 1);
 
+  const prRules = readFileSync(new URL("../review-triage/PR-REVIEW.md", entry), "utf8").trim();
+  const simplifyRules = readFileSync(new URL("../simplify/SIMPLIFY.md", entry), "utf8").trim();
   const record = (member: string) => JSON.parse(readFileSync(join(fixture, `${member}.json`), "utf8"));
   const expectedBytes = Buffer.from(packet, "utf8");
   for (const member of ["omp-codex", "omp-muse", "omp"]) {
@@ -266,6 +268,8 @@ if (member === "omp-cancel") {
     for (const flag of ["--no-tools", "--no-extensions", "--no-context-files", "--no-rules", "--no-skills", "--no-title", "--offline"]) {
       assert.ok(agent.includes(`"${flag}"`), `missing agent restriction ${flag}`);
     }
+    assert.ok(agent.includes(prRules), `${member} review mode missing shared PR review rules`);
+    assert.ok(agent.includes(simplifyRules), `${member} review mode missing shared simplification principles`);
     assert.equal(value("--format"), "json");
     assert.ok(args.includes("--json-strict"));
     for (const flag of ["--deny-all", "--no-fs", "--no-terminal"]) assert.ok(args.includes(flag));
@@ -281,6 +285,13 @@ if (member === "omp-cancel") {
     assert.equal(Object.hasOwn(settings, "defaultThinkingLevel"), false, "council must preserve configured reviewer effort");
     assert.doesNotMatch(agent, /"--thinking(?:=|")/, "council must not pin reviewer effort on the command line");
   }
+
+  // Topic mode always injects simplification principles and omits PR review rules.
+  const [topicResult] = await runCouncil(["omp-codex"], "Brainstorm a simpler caching design", undefined, undefined, undefined, [], "topic");
+  assert.equal(topicResult.report, "omp-codex completed independent review 雪", topicResult.error);
+  const topicAgent = record("omp-codex").args[record("omp-codex").args.indexOf("--agent") + 1];
+  assert.ok(topicAgent.includes(simplifyRules), "topic mode missing shared simplification principles");
+  assert.equal(topicAgent.includes(prRules), false, "topic mode must not inject PR review rules");
 
   // A >1 MiB review packet echoed in outbound session/prompt must not trip the 1 MiB report limit.
   const largePacket = "z".repeat(1_300_000);

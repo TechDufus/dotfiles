@@ -14,7 +14,7 @@ env -i HOME="$home" TMPDIR="$root" PATH="$root/bin:/usr/bin:/bin" \
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$bun_bin" - "$root" <<'TS'
 import { mock } from "bun:test";
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -45,6 +45,7 @@ case "$2" in
 esac
 dir="$(dirname "$0")"
 printf '%s\\n' "$member" >> "$dir/calls"
+printf '%s' "$2" > "$dir/agent-$member"
 cat > "$dir/input-$member"
 printf '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s-%s","configOptions":[{"id":"model","category":"model","currentValue":"%s"},{"id":"thinking","category":"thought_level","currentValue":"%s"}]}}\\n' "$member" "$model" "$thinking"
 printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"tracing lock order"}}}}\\n' "$member"
@@ -252,5 +253,59 @@ await assert.rejects(() => invoke({}, undefined, { ...params, target: { kind: "b
 assert.deepEqual(await calls(), [], "an unresolved branch never dispatches a working-tree review");
 await assert.rejects(() => invoke({}, undefined, { ...params, access: "source" }), /ovnfs/);
 assert.deepEqual(await calls(), [], "unavailable source access must not fall back to packet-only dispatch");
+
+// Topic mode works without a Git repository (packet-only) and injects simplification principles without PR review rules.
+const plainDir = join(root, "plain");
+await mkdir(plainDir, { recursive: true });
+await writeFile(join(plainDir, "acpx"), "#!/bin/sh\nexit 97\n", { mode: 0o700 });
+const prevPath = process.env.PATH;
+process.env.PATH = `${plainDir}:${prevPath}`;
+try {
+  await writeFile(ledger, "");
+  const emptyTopic = await invoke({ cwd: plainDir }, undefined, { target: { kind: "topic" }, access: "packet", brief: "   " });
+  assert.match(emptyTopic.content[0].text, /Provide a brief/i);
+  assert.deepEqual(await calls(), []);
+  await assert.rejects(
+    () => invoke({ cwd: plainDir }, undefined, { target: { kind: "topic" }, access: "packet", brief: "x".repeat(2 * 1024 * 1024 + 1) }),
+    /2 MiB packet limit/i,
+  );
+  assert.deepEqual(await calls(), []);
+  const topicBrief = "Compare event-driven vs polling designs; keep the simplest primitive.";
+  const topicResult = await invoke({ cwd: plainDir }, undefined, { target: { kind: "topic" }, access: "packet", brief: topicBrief, members: ["omp-codex"] });
+  assert.deepEqual(await calls(), ["omp-codex"], "topic council works outside Git and excludes session cwd executables from PATH");
+  assert.equal(await readFile(join(bin, "input-omp-codex"), "utf8"), topicBrief);
+  assert.equal(topicResult.details?.scope?.kind, "topic");
+  assert.equal(topicResult.details?.scope?.head, undefined);
+  assert.match(topicResult.content[1].text, /Topic council\nAccess: packet/);
+  const topicAgent = await readFile(join(bin, "agent-omp-codex"), "utf8");
+  assert.match(topicAgent, /Simplification principles/);
+  assert.doesNotMatch(topicAgent, /PR findings and GitHub conversations/);
+} finally {
+  process.env.PATH = prevPath;
+}
+
+// Repo-grounded topic pins HEAD (ignoring dirty edits) and refuses fallback when source access needs ovnfs.
+await writeFile(ledger, "");
+const groundedTopic = await invoke({}, undefined, {
+  target: { kind: "topic" },
+  access: "packet",
+  brief: "Brainstorm simplifying caller handling",
+  context: [{ path: "caller.txt", start: 2, end: 2 }],
+  members: ["omp-codex"],
+});
+assert.deepEqual(await calls(), ["omp-codex"]);
+const groundedInput = await readFile(join(bin, "input-omp-codex"), "utf8");
+assert.match(groundedInput, /Council target: Topic/);
+assert.match(groundedInput, /^base-only excerpt$/m, "topic excerpt comes from committed HEAD, not dirty index/worktree");
+assert.doesNotMatch(groundedInput, /unrelated staged|unrelated unstaged|Tracked Git diff/);
+assert.match(groundedTopic.content[1].text, /Topic council \(Topic\)\nHead: /);
+await writeFile(ledger, "");
+await assert.rejects(() => invoke({}, undefined, { target: { kind: "topic" }, access: "source", brief: "Inspect repo architecture" }), /ovnfs/);
+assert.deepEqual(await calls(), []);
+
+const topicCallTree = renderCouncilCall({ target: { kind: "topic" }, brief: "Brainstorm" }, mockRt);
+assert.match(JSON.stringify(topicCallTree), /default cabinet.*topic/);
+const topicRepoCallTree = renderCouncilCall({ target: { kind: "topic", repo: "sub" } }, mockRt);
+assert.match(JSON.stringify(topicRepoCallTree), /topic in sub/);
 console.log("council tool tests passed");
 TS

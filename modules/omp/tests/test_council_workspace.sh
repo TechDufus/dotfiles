@@ -207,6 +207,30 @@ try {
     }
   });
   assert.ok(!existsSync(opened!) && !existsSync(config!), "cleanup after cancelled reviewers");
+
+  // Topic source workspace omits patch/discussion inputs from read_review_source while keeping tracked source browsing.
+  await withReviewWorkspace({ repo, head, roots: [repo] as [string] }, undefined, undefined, async workspace => {
+    const { mcpServers } = JSON.parse(readFileSync(workspace.mcpConfig, "utf8"));
+    const [{ command, args }] = mcpServers;
+    const client = protocol(command, args, workspace.cwd, env);
+    try {
+      await client.send("initialize", { protocolVersion: "2025-11-25" });
+      const listed = (await client.send("tools/list", {})).result.tools;
+      const readTool = listed.find((t: { name: string }) => t.name === "read_review_source");
+      assert.equal("input" in readTool.inputSchema.properties, false, "topic source reader must not advertise diff/discussion inputs");
+      assert.equal("offset" in readTool.inputSchema.properties, false);
+      const sourceRes = (await client.send("tools/call", { name: "read_review_source", arguments: { path: "src/caller.ts", start: 2, end: 2 } })).result;
+      assert.notEqual(sourceRes.isError, true);
+      assert.deepEqual(JSON.parse(sourceRes.content[0].text).lines, ["needle.* pinned"]);
+      const searchRes = (await client.send("tools/call", { name: "search_review_source", arguments: { query: "needle.*", path: "src" } })).result;
+      assert.notEqual(searchRes.isError, true);
+      assert.deepEqual(JSON.parse(searchRes.content[0].text).matches, [{ path: "src/caller.ts", line: 2, text: "needle.* pinned" }]);
+      const badInput = (await client.send("tools/call", { name: "read_review_source", arguments: { input: "patch" } })).result;
+      assert.equal(badInput.isError, true, "topic source reader rejects patch input requests");
+    } finally {
+      await client.close();
+    }
+  });
   await assert.rejects(withReviewWorkspace(target, patch, undefined, async () => { throw new Error("fixture failure"); }), /fixture failure/);
   assert.ok(!existsSync(readFileSync(latestCwd, "utf8")), "cleanup after owner failure");
 
@@ -253,9 +277,12 @@ async function probeInstalledAcpx(workspace: { cwd: string; mcpConfig: string })
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (request.method !== "POST") return new Response(null, { status: 404 });
     if (new URL(request.url).pathname !== "/v1/chat/completions") return new Response(null, { status: 404 });
-    requests.push(await request.json());
+    const body = await request.json();
+    requests.push(body);
     const nth = requests.length;
-    const tool = nth === 1 ? { name: readName, arguments: JSON.stringify({ path: "src/caller.ts", start: 2, end: 2 }) }
+    const hasTools = Boolean(body.tools?.length);
+    const tool = !hasTools ? undefined
+      : nth === 1 ? { name: readName, arguments: JSON.stringify({ path: "src/caller.ts", start: 2, end: 2 }) }
       : nth === 2 ? { name: searchName, arguments: JSON.stringify({ query: "needle.*", path: "src" }) } : undefined;
     const chunk = (delta: unknown, finish_reason: string | null) => JSON.stringify({ id: `fixture-${nth}`, object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta, finish_reason }] });
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `call_${nth}`, type: "function", function: tool }] } : { role: "assistant", content: "fixture-done" };
@@ -278,10 +305,18 @@ async function probeInstalledAcpx(workspace: { cwd: string; mcpConfig: string })
     assert.match(results[0], /needle\.\* pinned/);
     assert.match(results[1], /src\/caller\.ts.*needle\.\* pinned/);
     const rules = readFileSync(join(council, "../review-triage/PR-REVIEW.md"), "utf8").trim();
-    assert.ok(requests[0].messages.some(({ role, content }) =>
-      (role === "system" || role === "developer")
-      && (Array.isArray(content) ? content.map(part => part.text).join("") : String(content)).includes(rules)),
-    "skill-disabled council reviewer did not receive the shared rules as instructions");
+    const simplifyRules = readFileSync(join(council, "../simplify/SIMPLIFY.md"), "utf8").trim();
+    const hasSystemText = (req: typeof requests[number], needle: string) =>
+      req.messages.some(({ role, content }) =>
+        (role === "system" || role === "developer")
+        && (Array.isArray(content) ? content.map(part => part.text).join("") : String(content)).includes(needle));
+    assert.ok(hasSystemText(requests[0], rules), "skill-disabled council reviewer did not receive the shared PR rules as instructions");
+    assert.ok(hasSystemText(requests[0], simplifyRules), "skill-disabled council reviewer did not receive the shared simplification principles as instructions");
+    requests.length = 0;
+    const [topic] = await runCouncil(["omp"], "Exercise offline topic fixture.", AbortSignal.timeout(8000), undefined, undefined, [repo], "topic");
+    assert.equal(topic.report, "fixture-done", topic.error);
+    assert.ok(hasSystemText(requests[0], simplifyRules), "skill-disabled topic council reviewer did not receive simplification principles");
+    assert.equal(hasSystemText(requests[0], rules), false, "skill-disabled topic council reviewer must not receive PR review rules");
     console.log("native acpx / OMP ACP: only the two confined tools advertised and executed offline");
   } finally {
     server.stop(true);

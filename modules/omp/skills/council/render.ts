@@ -170,6 +170,7 @@ function memberStats(member: ReviewProgress, updatedAt: number): Record<string, 
 function requestedScope(target?: CouncilTarget): string {
 	if (target?.kind === "pr") return sanitizeLine(target.pr ?? "", 120);
 	if (target?.kind === "branch") return sanitizeLine(`${target.branch ?? ""} against ${target.base ?? ""}`, 120);
+	if (target?.kind === "topic") return target.repo ? sanitizeLine(`topic in ${target.repo}`, 120) : "topic";
 	return target?.repo ? sanitizeLine(`working changes in ${target.repo}`, 120) : "working changes";
 }
 

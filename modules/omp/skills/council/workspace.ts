@@ -25,12 +25,12 @@ function command(file: string, args: string[], cwd: string, env: NodeJS.ProcessE
 }
 
 export async function withReviewWorkspace<T>(
-  { repo, head, discussion, roots }: Pick<ResolvedTarget, "repo" | "head" | "discussion" | "roots">, patchPath: string, signal: AbortSignal | undefined,
+  { repo, head, discussion, roots }: Pick<ResolvedTarget, "repo" | "head" | "discussion" | "roots">, patchPath: string | undefined, signal: AbortSignal | undefined,
   run: (workspace: ReviewWorkspace) => Promise<T>,
 ): Promise<T> {
   signal?.throwIfAborted();
-  if (!isAbsolute(repo) || !isAbsolute(patchPath) || !OBJECT_ID.test(head)) {
-    throw new Error("Council source browsing requires a private repository, an exact commit, and a frozen patch.");
+  if (!isAbsolute(repo) || (patchPath !== undefined && !isAbsolute(patchPath)) || !OBJECT_ID.test(head)) {
+    throw new Error("Council source browsing requires a private repository, an exact commit, and a valid frozen patch if supplied.");
   }
   const tempParent = realpathSync("/tmp");
   if (gitRoot(tempParent)) throw new Error("Cannot isolate the council checkout inside another Git working tree.");
@@ -83,7 +83,15 @@ export async function withReviewWorkspace<T>(
     await writeFile(mcpConfig, JSON.stringify({ mcpServers: [{
       name: "council_source",
       command: bun,
-      args: ["--no-env-file", `--config=${bunConfig}`, fileURLToPath(new URL("./source-mcp.ts", import.meta.url)), git, repo, head, patchPath, ...(discussion ? [discussion] : [])],
+      args: [
+        "--no-env-file",
+        `--config=${bunConfig}`,
+        fileURLToPath(new URL("./source-mcp.ts", import.meta.url)),
+        git,
+        repo,
+        head,
+        ...(patchPath || discussion ? [patchPath ?? "", ...(discussion ? [discussion] : [])] : []),
+      ],
       env: [],
     }] }), { mode: 0o600 });
     signal?.throwIfAborted();

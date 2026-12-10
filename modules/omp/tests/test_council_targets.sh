@@ -187,6 +187,27 @@ await put(unborn, "other", "never staged");
 const initial = await resolveTarget(unborn, { kind: "working" }, snapshots);
 assert.equal(git(initial.repo, "ls-tree", initial.base), "");
 assert.equal(git(initial.repo, "ls-tree", "--name-only", initial.head), "first");
+const unbornTopic = await resolveTarget(unborn, { kind: "topic" }, snapshots);
+assert.equal(unbornTopic.base, undefined);
+assert.equal(git(unbornTopic.repo, "ls-tree", unbornTopic.head), "");
+
+// Topic target pins HEAD shallowly without parent history or dirty worktree edits.
+const topic = await resolveTarget(source, { kind: "topic" }, snapshots);
+await seed(topic);
+assert.equal(topic.base, undefined);
+assert.equal(topic.label, "Topic");
+assert.equal(topic.head, workingBase);
+assert.equal(git(topic.repo, "rev-list", "--count", topic.head), "1");
+assert.equal(git(topic.repo, "show", `${topic.head}:mixed`), "base version");
+const topicPacket = await capturePacket(topic, [{ path: "mixed", start: 1, end: 1 }], "Evaluate architecture");
+assert.ok(topicPacket.startsWith("Evaluate architecture\n"));
+assert.match(topicPacket, /Council target: Topic\nHead: /);
+assert.match(topicPacket, /Context "mixed":1-1 \(head\):\nbase version/);
+assert.doesNotMatch(topicPacket, /Tracked Git diff|input=patch/);
+const topicSourcePacket = await capturePacket(topic, [], "Evaluate architecture", undefined, undefined, true);
+assert.match(topicSourcePacket, /council source reader/);
+assert.doesNotMatch(topicSourcePacket, /input=patch/);
+await assert.rejects(resolveTarget(snapshots, { kind: "topic" }, snapshots), /local Git worktree/);
 
 // The explicit branch and its merge base, not HEAD, the base tip, or local changes.
 git(source, "switch", "-qc", "feature");

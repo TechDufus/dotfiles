@@ -1,5 +1,5 @@
 modelRoles:
-  default: openai-codex/gpt-6.2-astra
+  default: openai-codex/gpt-6.3-astra
   smol: openai-codex/gpt-6-luna:low
   tiny: "@smol"
   task: openai-codex/gpt-6.2-sol

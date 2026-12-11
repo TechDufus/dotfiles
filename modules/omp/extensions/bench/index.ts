@@ -160,11 +160,16 @@ export default function bench(pi: ExtensionAPI) {
 	pi.events.on("bench:record", async payload => {
 		const ctx = active;
 		if (!ctx) return;
+		const { measurement, revision, acknowledge } = payload as {
+			measurement: Measurement; revision: string; acknowledge?: (id?: string) => void;
+		};
+		let id: string | undefined;
 		try {
-			const { measurement, revision } = payload as { measurement: Measurement; revision: string };
 			const model = await record(ctx, measurement, revision);
+			id = model.selected.at(-1)!.id;
 			if (active === ctx) await present(ctx, model, false);
 		} catch (e) { ctx.ui.notify(explain(e), "error"); }
+		finally { acknowledge?.(id); }
 	});
 	pi.on("before_agent_start", async (_event, ctx) => {
 		if (ctx.agent.kind !== "main" || pending) return;

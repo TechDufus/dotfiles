@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { measurement } from "./evidence";
@@ -60,9 +60,36 @@ export async function snapshot(repo: Repo, spec: Recipe): Promise<Snapshot> {
 	return { files, revision: exact ? head : `${head}+${digest}`, digest };
 }
 
+// The runner is trusted, but the inputs may contain code from a different branch.
+// Grant access to the runner and system runtimes, never to the checkout or host network.
+const profile = `(version 1)
+(deny default)
+(allow process-exec process-fork sysctl-read file-read-metadata file-map-executable)
+(allow file-read* (literal "/") (subpath "/System") (subpath "/bin") (subpath "/usr")
+  (subpath "/opt/homebrew") (literal "/dev/urandom") (literal "/dev/random")
+  (literal (param "RUNNER")))
+(allow file-read* file-write* (literal "/dev/null") (subpath (param "WORK")))`;
+
+function sandbox(runner: string, cwd: string): [string, string[]] {
+	if (process.platform === "darwin") return ["/usr/bin/sandbox-exec", [
+		"-D", `WORK=${cwd}`, "-D", `RUNNER=${runner}`, "-p", profile, runner,
+	]];
+	if (process.platform === "linux") return ["/usr/bin/bwrap", [
+		"--unshare-all", "--die-with-parent", "--cap-drop", "ALL",
+		"--ro-bind", "/usr", "/usr", "--ro-bind-try", "/bin", "/bin",
+		"--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+		"--ro-bind", runner, "/measure", "--bind", cwd, cwd, "--chdir", cwd, "/measure",
+	]];
+	throw new Error("No supported benchmark sandbox on this system.");
+}
+
 async function execute(runner: string, cwd: string): Promise<string> {
+	const [program, args] = sandbox(await realpath(runner), cwd);
+	const unavailable = () => new Error(`Cannot start ${program}; no unsandboxed measurements allowed.`);
+	await access(program).catch(() => { throw unavailable(); });
 	const { promise, resolve, reject } = Promise.withResolvers<string>();
-	const child = spawn(runner, [], { cwd, detached: true, stdio: ["ignore", "pipe", "ignore"], env: {
+	const child = spawn(program, args, { cwd, detached: true, stdio: ["ignore", "pipe", "ignore"], env: {
 		PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME: cwd, TMPDIR: cwd, LANG: "C", CI: "1",
 		XDG_CONFIG_HOME: join(cwd, ".config"), XDG_DATA_HOME: join(cwd, ".data"), XDG_STATE_HOME: join(cwd, ".state"),
 		XDG_CACHE_HOME: join(cwd, ".cache"), MISE_DATA_DIR: join(cwd, ".mise"),
@@ -80,11 +107,11 @@ async function execute(runner: string, cwd: string): Promise<string> {
 		text += chunk;
 		if (text.length > 512 * 1024) stop("Benchmark result exceeded 512 KiB.");
 	});
-	child.once("error", () => { clearTimeout(timer); reject(new Error("Unable to start local measure executable.")); });
-	child.once("close", code => {
+	child.once("error", () => { clearTimeout(timer); reject(unavailable()); });
+	child.once("close", (code, signal) => {
 		clearTimeout(timer);
 		if (code === 0) resolve(text);
-		else reject(new Error(`Local benchmark failed (exit ${code}); no result retained.`));
+		else reject(new Error(`Benchmark sandbox or measure failed (${signal ?? `exit ${code}`}); no result retained.`));
 	});
 	return promise;
 }
@@ -97,7 +124,7 @@ export async function measure(spec: Recipe, source: Snapshot) {
 			await mkdir(dirname(target), { recursive: true });
 			await writeFile(target, bytes, { mode: 0o600 });
 		}
-		const result = await execute(spec.runner, dir);
+		const result = await execute(spec.runner, await realpath(dir));
 		let data;
 		try { data = JSON.parse(result); } catch { throw new Error("Local measure must print only measurement JSON."); }
 		return measurement(data);

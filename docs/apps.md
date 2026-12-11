@@ -74,7 +74,7 @@ Keep the workload and environment fixed. Partition different scenarios; don't po
 
 **Automatic checks:** `/bench setup` shows the private, per-repository setup directory. To opt in, put a reviewed executable named `measure` there and add `inputs.json` containing a list of relative, non-sensitive source paths, e.g. `["src/lookup.ts","fixtures/queries.json"]`. `/bench run` runs this harness once. For subsequent agent edits, Bench snapshots those inputs before work and measures both snapshots if the bytes changed. The harness runs from a temporary directory containing only the specified inputs, with a clean environment and a three-second limit per run. Print one JSON object as above to stdout. Include fixtures and dependencies in the input list; change dataset or environment labels when the experiment changes.
 
-This is process isolation, **not a security sandbox**. Use only trusted offline harnesses, never an unreviewed checkout script. Keep paid evaluation, live deployments and shared writes out of the harness. Remove `inputs.json` to turn off automatic checks.
+Automatic checks and `/bench run` require `sandbox-exec` on macOS or `bubblewrap` (`/usr/bin/bwrap`) with working namespaces on Linux. The harness has no host network and can write only to disposable storage. There is no unsandboxed fallback. Use a reviewed offline harness with system-installed runtimes; keep paid evaluation, deployments and shared writes separate. Remove `inputs.json` to turn off automatic checks.
 
 ### Council
 

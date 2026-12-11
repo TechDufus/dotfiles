@@ -16,6 +16,7 @@ bun - "$root/modules/omp/extensions/bench" "$scratch" <<'TS'
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir, stat, symlink, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 const [, , directory, tmp] = process.argv;
 const { compare, measurement } = await import(join(directory, 'evidence.ts'));
 const { table } = await import(join(directory, 'table.ts'));
@@ -89,6 +90,8 @@ process.env.BENCH_PARENT_ONLY = 'do-not-inherit';
 await writeFile(join(repo.dir,'measure'),`#!/bin/sh
 set -eu
 test -z "\${BENCH_PARENT_ONLY-}" && test ! -f unrelated && test ! -d .git || exit 7
+printf 'allowed' > local-write
+if (printf 'escaped' > '${tmp}/outside') 2>/dev/null; then exit 8; fi
 n=$(wc -c < input)
 printf '{"suite":"bytes","dataset":"input","environment":"local","metrics":[{"name":"size","unit":"bytes","direction":"lower","samples":[%s]}]}' "$n"
 `,{mode:0o700});
@@ -99,15 +102,22 @@ assert.equal((await history(repo)).length,2,'no repeated checks when input is id
 await start();
 await writeFile(join(cwd,'input'),'abc');
 await stop();
-assert.deepEqual(notices,[]);
+assert.equal(existsSync(join(tmp,'outside')), false, 'runner wrote outside the scratch directory');
+const unavailable = process.platform === 'linux' && !existsSync('/usr/bin/bwrap');
 const pair = (await history(repo)).filter(r=>r.suite==='bytes');
-assert.equal(pair.length,2);
-assert.deepEqual(pair.find(r=>r.revision===revision).metrics[0].samples,[8]);
-assert.deepEqual(pair.find(r=>r.revision.startsWith(revision+'+')).metrics[0].samples,[3]);
+if (unavailable) {
+  assert.match(notices.pop(), /bwrap/, 'missing isolation must stop automatic runs');
+  assert.deepEqual(pair, []);
+} else {
+  assert.deepEqual(notices,[]);
+  assert.equal(pair.length,2);
+  assert.deepEqual(pair.find(r=>r.revision===revision).metrics[0].samples,[8]);
+  assert.deepEqual(pair.find(r=>r.revision.startsWith(revision+'+')).metrics[0].samples,[3]);
+}
 await unlink(join(cwd,'input'));
 await symlink('unrelated',join(cwd,'input'));
 await start();
 assert.match(notices.at(-1),/symlinks/);
-assert.equal((await history(repo)).length,4);
+assert.equal((await history(repo)).length,unavailable ? 2 : 4);
 console.log('Bench imports, comparison, private history, export, repository event and isolated checks passed');
 TS

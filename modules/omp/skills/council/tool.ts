@@ -222,9 +222,7 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 					: await runCouncil(recipients, packet, signal, onProgress, undefined, excludedRoots, mode);
 				clearFlushTimer();
 
-				const saveArtifact = typeof ctx.sessionManager?.saveArtifact === "function"
-					? (content: string) => ctx.sessionManager.saveArtifact(content)
-					: undefined;
+				const sessionManager = ctx.sessionManager;
 				const reportMap: Record<string, string> = {};
 				const delivered: DeliveredReport[] = [];
 				for (const entry of reports) {
@@ -233,7 +231,10 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 						reportMap[entry.member] = entry.report;
 						const bytes = Buffer.byteLength(entry.report, "utf8");
 						const lines = countLines(entry.report);
-						const id = saveArtifact ? await saveArtifact(entry.report).catch(() => undefined) : undefined;
+						let id: string | undefined;
+						if (typeof sessionManager?.saveArtifact === "function") {
+							try { id = await sessionManager.saveArtifact(entry.report); } catch {}
+						}
 						if (typeof id === "string" && id.length > 0) {
 							delivered.push({ member: entry.member, status: "done", artifact: `local://${id}.log`, lines, bytes });
 						} else {

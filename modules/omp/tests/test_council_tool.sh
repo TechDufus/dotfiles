@@ -129,11 +129,12 @@ assert.ok(codexInput.startsWith(brief), "packet begins with the brief");
 assert.match(codexInput, /^\+frozen diff fixture$/m);
 assert.match(codexInput, /^selected caller marker$/m);
 
-const reports = JSON.parse(result.content[0].text);
-assert.deepEqual(reports[0], { member: "omp-codex", report: "Independent report from omp-codex" });
-assert.equal(reports[1].member, "omp-google");
-assert.equal(reports[1].report, undefined);
-assert.match(reports[1].error, /\S/);
+const reportText = result.content[0].text;
+assert.match(reportText, /^Council reports \(1\/2 done\):/m);
+assert.match(reportText, /^- omp-codex: inline \(1 line, 33 B\)$/m);
+assert.match(reportText, /^- omp-google: failed — /m);
+assert.match(reportText, /^## Report: omp-codex\n\nIndependent report from omp-codex$/m);
+assert.deepEqual(result.details?.reports, { "omp-codex": "Independent report from omp-codex" });
 assert.doesNotMatch(JSON.stringify(result), /selected caller marker|frozen diff fixture/);
 assert.equal(updates[0]?.details?.stage, "running", "dispatch emits live running progress immediately");
 assert.ok(updates.some(u => u.details?.members?.some(m => m.phase === "waiting")), "captures waiting phase after session/new");
@@ -222,6 +223,20 @@ assert.match(failedAgent.props.task, /exit 37/);
 const expandedTree = renderCouncilResult(result, { expanded: true, isPartial: false }, mockRt);
 assert.equal(expandedTree.props.children[1].props.collapsed, false);
 
+// TUI expansion reads from details.reports even if content[0].text was truncated/elided,
+// and still falls back to legacy JSON content[0].text for older transcripts without details.reports.
+const truncatedContentResult = { ...result, content: [{ type: "text", text: "[truncated middle elision]" }] };
+const resilientTree = renderCouncilResult(truncatedContentResult, { expanded: true, isPartial: false }, mockRt);
+assert.equal(resilientTree.props.children[1].props.children.props.text, "Independent report from omp-codex");
+
+const { reports: _droppedReports, ...legacyDetails } = result.details;
+const legacyResult = {
+  content: [{ type: "text", text: JSON.stringify([{ member: "omp-codex", report: "Legacy JSON report" }]) }],
+  details: legacyDetails,
+};
+const legacyTree = renderCouncilResult(legacyResult, { expanded: true, isPartial: false }, mockRt);
+assert.equal(legacyTree.props.children[1].props.children.props.text, "Legacy JSON report");
+
 const plainTree = renderCouncilResult({ content: [{ type: "text", text: "Council review cancelled. Nothing was sent." }] }, { expanded: false, isPartial: false }, mockRt);
 assert.equal(plainTree.type, "text");
 
@@ -307,5 +322,79 @@ const topicCallTree = renderCouncilCall({ target: { kind: "topic" }, brief: "Bra
 assert.match(JSON.stringify(topicCallTree), /default cabinet.*topic/);
 const topicRepoCallTree = renderCouncilCall({ target: { kind: "topic", repo: "sub" } }, mockRt);
 assert.match(JSON.stringify(topicRepoCallTree), /topic in sub/);
+
+// Large multi-member reports (>50 KB combined) persist each member's report to its own local://<id>.log
+// artifact so council_review stays tiny and never triggers OMP's 50 KB spill or Spotlight truncation.
+const bigLine = "Finding detail line with concrete file path and rationale — 0123456789abcdef.";
+const codexBigReport = Array.from({ length: 400 }, (_, i) => `${i + 1}. omp-codex: ${bigLine}`).join("\n");
+const googleBigReport = Array.from({ length: 420 }, (_, i) => `${i + 1}. omp-google: ${bigLine}`).join("\n");
+assert.ok(Buffer.byteLength(codexBigReport) + Buffer.byteLength(googleBigReport) > 60 * 1024);
+await writeFile(join(bin, "report-omp-codex.txt"), codexBigReport);
+await writeFile(join(bin, "report-omp-google.txt"), googleBigReport);
+await writeFile(join(bin, "acpx"), `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ] && [ "$1" != '--agent' ]; do shift; done
+case "$2" in
+  *'/omp-codex"'*) member=omp-codex; model='openai-codex/gpt-6.2-sol'; thinking='max' ;;
+  *'/omp-google"'*) member=omp-google; model='cursor/gemini-4-neon'; thinking='xhigh' ;;
+  *) exit 98 ;;
+esac
+dir="$(dirname "$0")"
+cat > /dev/null
+printf '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s-%s","configOptions":[{"id":"model","category":"model","currentValue":"%s"},{"id":"thinking","category":"thought_level","currentValue":"%s"}]}}\\n' "$member" "$model" "$thinking"
+"${process.execPath}" -e '
+  const text = await Bun.file(process.argv[1]).text();
+  const member = process.argv[2];
+  console.log(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s-" + member, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } }));
+' "$dir/report-$member.txt" "$member"
+printf '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn","usage":{"totalTokens":1200},"cost":{"amount":0.04}}}\\n'
+`, { mode: 0o700 });
+
+const storedArtifacts = new Map();
+let nextArtifactId = 10;
+const artifactResult = await invoke({
+  sessionManager: {
+    async saveArtifact(content) {
+      const id = String(nextArtifactId++);
+      storedArtifacts.set(id, content);
+      return id;
+    },
+  },
+}, undefined, { target: { kind: "topic" }, access: "packet", brief: "Architecture review", cabinet: "deep" });
+
+assert.equal(storedArtifacts.size, 2, "each completed member report is saved as its own artifact");
+assert.equal(storedArtifacts.get("10"), codexBigReport);
+assert.equal(storedArtifacts.get("11"), googleBigReport);
+const artifactText = artifactResult.content[0].text;
+assert.ok(Buffer.byteLength(artifactText, "utf8") < 1024, "artifact-backed tool output stays tiny (<1 KB)");
+assert.match(artifactText, /^Council reports \(2\/2 done\):/m);
+assert.match(artifactText, /^- omp-codex: local:\/\/10\.log \(400 lines, /m);
+assert.match(artifactText, /^- omp-google: local:\/\/11\.log \(420 lines, /m);
+assert.match(artifactText, /Read every saved `local:\/\/<id>\.log` report in parallel before synthesizing\./);
+assert.doesNotMatch(artifactText, /Finding detail line/, "saved report bodies are not duplicated inline");
+
+const artifactTree = renderCouncilResult(artifactResult, { expanded: true, isPartial: false }, mockRt);
+assert.equal(artifactTree.props.children[1].props.children.props.text, codexBigReport);
+assert.equal(artifactTree.props.children[2].props.children.props.text, googleBigReport);
+
+// Partial saveArtifact failure falls back cleanly to multi-line inline for the unsaved member only.
+let saveCalls = 0;
+const partialSaveResult = await invoke({
+  sessionManager: {
+    async saveArtifact(content) {
+      saveCalls++;
+      if (saveCalls === 1) return "20";
+      throw new Error("disk full");
+    },
+  },
+}, undefined, { target: { kind: "topic" }, access: "packet", brief: "Partial save test", cabinet: "deep" });
+const partialText = partialSaveResult.content[0].text;
+assert.match(partialText, /^- omp-codex: local:\/\/20\.log \(400 lines, /m);
+assert.match(partialText, /^- omp-google: inline \(420 lines, /m);
+assert.match(partialText, /^## Report: omp-google\n\n1\. omp-google: /m);
+assert.doesNotMatch(partialText, /## Report: omp-codex/);
+assert.equal(partialSaveResult.details?.reports?.["omp-codex"], codexBigReport);
+assert.equal(partialSaveResult.details?.reports?.["omp-google"], googleBigReport);
+
 console.log("council tool tests passed");
 TS

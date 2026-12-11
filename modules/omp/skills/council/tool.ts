@@ -4,16 +4,67 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { gitRoot } from "./executables";
 import { capturePacket, PACKET_LIMIT } from "./packet";
-import { compactCouncil, type CouncilDetails, type CouncilScope, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
-import { type CouncilMode, type ReviewProgress, runCouncil } from "./review";
+import { compactCouncil, type CouncilDetails, type CouncilScope, formatBytes, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
+import { type CouncilMode, type ReviewMemberStatus, type ReviewProgress, runCouncil } from "./review";
 import { nonEmpty, nonEmptyList, selectMembers } from "./roster";
 import { type ResolvedTarget, resolveTarget } from "./target";
 import { withReviewWorkspace } from "./workspace";
 
 const PROGRESS_COALESCE_MS = 150;
 
+type DeliveredReport = {
+	member: string;
+	status: ReviewMemberStatus;
+	artifact?: string;
+	report?: string;
+	lines?: number;
+	bytes?: number;
+	error?: string;
+};
+
 function text(message: string) {
 	return { content: [{ type: "text" as const, text: message }] };
+}
+
+function countLines(value: string): number {
+	if (!value) return 0;
+	let newlines = 0;
+	for (let i = 0; i < value.length; i++) {
+		if (value.charCodeAt(i) === 10) newlines++;
+	}
+	return newlines + (value.charCodeAt(value.length - 1) === 10 ? 0 : 1);
+}
+
+function formatDeliveredReports(delivered: DeliveredReport[]): string {
+	const done = delivered.filter(entry => entry.artifact !== undefined || entry.report !== undefined).length;
+	const lines = [`Council reports (${done}/${delivered.length} done):`];
+	const inline: Array<{ member: string; report: string }> = [];
+	let hasArtifacts = false;
+
+	for (const entry of delivered) {
+		if (entry.artifact !== undefined) {
+			hasArtifacts = true;
+			const lineCount = entry.lines ?? 0;
+			const size = formatBytes(entry.bytes ?? 0);
+			lines.push(`- ${entry.member}: ${entry.artifact} (${lineCount} ${lineCount === 1 ? "line" : "lines"}, ${size})`);
+		} else if (entry.report !== undefined) {
+			const lineCount = entry.lines ?? 0;
+			const size = formatBytes(entry.bytes ?? 0);
+			lines.push(`- ${entry.member}: inline (${lineCount} ${lineCount === 1 ? "line" : "lines"}, ${size})`);
+			inline.push({ member: entry.member, report: entry.report });
+		} else {
+			const label = entry.status === "aborted" ? "cancelled" : "failed";
+			lines.push(`- ${entry.member}: ${label} — ${entry.error ?? "Reviewer failed."}`);
+		}
+	}
+
+	if (hasArtifacts) {
+		lines.push("", "Read every saved `local://<id>.log` report in parallel before synthesizing.");
+	}
+	for (const entry of inline) {
+		lines.push("", `## Report: ${entry.member}`, "", entry.report);
+	}
+	return lines.join("\n");
 }
 
 function statusSummary(members: ReviewProgress[]): string {
@@ -123,12 +174,13 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 				const cabinetLabel = normMembers === undefined ? normCabinet : undefined;
 				const states: ReviewProgress[] = recipients.map(member => ({ member, status: "pending" }));
 				const byMember = new Map(states.map(entry => [entry.member, entry]));
-				const snapshot = (stage: CouncilDetails["stage"]): CouncilDetails => ({
+				const snapshot = (stage: CouncilDetails["stage"], reportMap?: Record<string, string>): CouncilDetails => ({
 					stage,
 					scope,
 					...(cabinetLabel ? { cabinet: cabinetLabel } : {}),
 					updatedAt: Date.now(),
 					members: states.map(entry => ({ ...entry })),
+					...(reportMap && Object.keys(reportMap).length > 0 ? { reports: reportMap } : {}),
 				});
 				let lastEmit = 0;
 				const emitNow = () => {
@@ -169,12 +221,35 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 						ws => runCouncil(recipients, packet, signal, onProgress, ws, excludedRoots, mode))
 					: await runCouncil(recipients, packet, signal, onProgress, undefined, excludedRoots, mode);
 				clearFlushTimer();
+
+				const saveArtifact = typeof ctx.sessionManager?.saveArtifact === "function"
+					? (content: string) => ctx.sessionManager.saveArtifact(content)
+					: undefined;
+				const reportMap: Record<string, string> = {};
+				const delivered: DeliveredReport[] = [];
+				for (const entry of reports) {
+					const status = byMember.get(entry.member)?.status ?? (entry.report !== undefined ? "done" : "failed");
+					if (entry.report !== undefined) {
+						reportMap[entry.member] = entry.report;
+						const bytes = Buffer.byteLength(entry.report, "utf8");
+						const lines = countLines(entry.report);
+						const id = saveArtifact ? await saveArtifact(entry.report).catch(() => undefined) : undefined;
+						if (typeof id === "string" && id.length > 0) {
+							delivered.push({ member: entry.member, status: "done", artifact: `local://${id}.log`, lines, bytes });
+						} else {
+							delivered.push({ member: entry.member, status: "done", report: entry.report, lines, bytes });
+						}
+					} else {
+						delivered.push({ member: entry.member, status, error: entry.error });
+					}
+				}
+
 				return {
 					content: [
-						{ type: "text" as const, text: JSON.stringify(reports) },
+						{ type: "text" as const, text: formatDeliveredReports(delivered) },
 						{ type: "text" as const, text: summaryFooter },
 					],
-					details: snapshot("done"),
+					details: snapshot("done", reportMap),
 				};
 			} finally {
 				clearFlushTimer();

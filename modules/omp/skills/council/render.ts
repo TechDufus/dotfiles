@@ -23,6 +23,7 @@ export interface CouncilDetails {
 	cabinet?: string;
 	updatedAt: number;
 	members: ReviewProgress[];
+	reports?: Record<string, string>;
 }
 
 interface CouncilCallArgs {
@@ -78,7 +79,7 @@ function formatScope(scope: CouncilScope): string {
 	return "working tree";
 }
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -97,8 +98,15 @@ function isCouncilDetails(value: unknown): value is CouncilDetails {
 		&& "scope" in value && typeof value.scope === "object" && value.scope !== null;
 }
 
-function parseReports(result: CouncilToolResultLike): Map<string, string> {
+function parseReports(result: CouncilToolResultLike, details: CouncilDetails): Map<string, string> {
 	const map = new Map<string, string>();
+	if (details.reports && typeof details.reports === "object" && !Array.isArray(details.reports)) {
+		for (const [member, report] of Object.entries(details.reports)) {
+			if (typeof report === "string" && report.length > 0) map.set(member, report);
+		}
+		if (map.size > 0) return map;
+	}
+	// Fallback for older transcripts persisted before reports moved into details.
 	const text = result.content?.[0]?.text;
 	if (typeof text !== "string" || !text.startsWith("[")) return map;
 	try {
@@ -111,7 +119,7 @@ function parseReports(result: CouncilToolResultLike): Map<string, string> {
 			}
 		}
 	} catch {
-		// Partial status string or plain text message.
+		// Partial status string, plain text, or truncated JSON.
 	}
 	return map;
 }
@@ -239,7 +247,7 @@ export function renderCouncilResult(
 	}
 	const details = result.details;
 	const expanded = options?.expanded === true;
-	const reports = details.stage === "done" && !options?.isPartial ? parseReports(result) : new Map<string, string>();
+	const reports = details.stage === "done" && !options?.isPartial ? parseReports(result, details) : new Map<string, string>();
 
 	const headerSpans: Array<{ t: string; s?: string }> = [{ t: "Council", s: "toolTitle strong" }];
 	if (details.cabinet) headerSpans.push({ t: ` ${details.cabinet}`, s: "muted" });

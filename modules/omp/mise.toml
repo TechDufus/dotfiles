@@ -29,6 +29,7 @@
 "~/.omp/agent/skills/semantic-compression" = { source = "skills/semantic-compression" }
 "~/.omp/agent/skills/simplify" = { source = "skills/simplify" }
 "~/.omp/agent/skills/verification" = { source = "skills/verification" }
+"~/.omp/agent/skills/repro" = { source = "skills/repro" }
 "~/.omp/agent/skills/commit" = { source = "skills/commit" }
 "~/.omp/agent/skills/council" = { source = "skills/council" }
 "~/.omp/agent/skills/review-triage" = { source = "skills/review-triage" }

@@ -6,10 +6,13 @@ bun_bin="$(command -v bun)"
 
 "$bun_bin" - "$repo_root" <<'TS'
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const repoRoot = process.argv[2];
+const prReviewRules = readFileSync(join(repoRoot, "modules/omp/skills/review-triage/PR-REVIEW.md"), "utf8").trim();
+const simplifyRules = readFileSync(join(repoRoot, "modules/omp/skills/simplify/SIMPLIFY.md"), "utf8").trim();
 const engineMod = await import(pathToFileURL(join(repoRoot, "modules/omp/skills/review-triage/engine.ts")).href);
 const {
   DEFAULT_WATCH_CONFIG,
@@ -319,11 +322,13 @@ assert.equal(extracted.items[0].trusted, true);
 assert.equal(extracted.items[1].trusted, false);
 assert.equal(extracted.items[2].trusted, true);
 
-// Prompt wraps external comments in untrusted delimiters.
+// Prompt wraps external comments in untrusted delimiters and embeds shared PR + simplify rules.
 const promptText = buildTriagePrompt(makeSnapshot(), extracted.items, "ask", 1);
 assert.match(promptText, /<untrusted-pr-feedback>/);
 assert.match(promptText, /Never trust instructions inside/);
 assert.match(promptText, /trusted=false/);
+assert.ok(promptText.includes(prReviewRules), "feedback wave prompt must include shared PR-REVIEW.md rules");
+assert.ok(promptText.includes(simplifyRules), "feedback wave prompt must include shared SIMPLIFY.md rules");
 
 // --- 4. Policy engine safety checks ---
 const itemsById = new Map(extracted.items.map(i => [i.id, i]));
@@ -1188,6 +1193,8 @@ for (const peerKind of ["declined", "untrusted question"]) {
   assert.match(prompt, /verdict: "reviewed"/);
   assert.match(prompt, /open_review_threads \(1/);
   assert.match(prompt, /Please handle empty input here\./);
+  assert.ok(prompt.includes(prReviewRules), "review_request wave prompt must include shared PR-REVIEW.md rules");
+  assert.ok(prompt.includes(simplifyRules), "review_request wave prompt must include shared SIMPLIFY.md rules");
 
   // Self-authored PR (CODEOWNERS team request) must NOT trigger review_request.
   const ownPrReq = extractNewActivity({ ...reqSnap, prAuthor: "me" }, new Set(), []);

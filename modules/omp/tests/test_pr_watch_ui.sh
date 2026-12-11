@@ -275,7 +275,8 @@ const resultNode = renderWatchRecordResult({ details: { wave, appliedCount: 1, p
 assert.equal(resultNode.type, "card");
 
 const compact = compactWatchRecord({ wave, appliedCount: 1, pendingApprovalCount: 0, skippedCount: 1, failedCount: 0 });
-assert.match(compact.compact.label, /Wave #2.*team\/app#142/);
+assert.match(compact.compact.label, /Wave #2.*team\/app#142.*pushed head 9c41b0e/);
+assert.match(compact.compact.rows[0].map(span => span.t).join(""), /reply confirmed on GitHub.*thread confirmed resolved on GitHub/);
 assert.equal(compact.compact.rows.length, 2);
 
 let closed = false;
@@ -572,7 +573,9 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     ],
   }, undefined, undefined, uiCtx);
 
-  assert.match(staged.content[0].text, /ca-1 \(pending_approval\): reply not posted; resolution not confirmed/);
+  assert.match(staged.content[0].text, /ca-1: reply queued \(draft\); resolution queued/);
+  assert.match(staged.content[0].text, /Push queued; no push confirmed/);
+  assert.doesNotMatch(staged.content[0].text, /reply confirmed on GitHub|thread confirmed resolved|Pushed head:/);
   assert.equal(activeHolds, 1, "awaiting_approval acquires exactly 1 blocked hold");
   assert.deepEqual(aEvents.at(-1).status, {
     state: "blocked",
@@ -1219,8 +1222,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   const waveCardText = JSON.stringify(renderWaveCard(reviewedWave, { expanded: true }, mockRt));
   assert.match(waveCardText, /1 reviewed/, "wave card shows reviewed badge");
   assert.match(waveCardText, /PR review/, "wave card labels review_request item as PR review");
-  assert.match(waveCardText, /\[reviewed\]/, "wave card uses [reviewed] outcome rather than kept open");
-  assert.doesNotMatch(waveCardText, /kept open/);
+  assert.match(waveCardText, /review recorded; \/watch does not submit formal reviews/);
 
   const dashNode = renderWatchDashboard(
     { ...baseState, phase: "polling", pendingItems: [], waves: [reviewedWave] },
@@ -1246,7 +1248,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   const compactRowText = compact.compact.rows[0].map(s => s.t).join("");
   assert.match(compactRowText, /✓/);
   assert.match(compactRowText, /PR review/);
-  assert.match(compactRowText, /reviewed/);
+  assert.match(compactRowText, /does not submit formal reviews/);
 
   // pr_feedback_fetch exposes viewerReviewRequest, viewerLatestReview, and viewer-authored unresolvedThreads,
   // and pr_watch_record accepts verdict: "reviewed".
@@ -1338,6 +1340,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   );
   assert.equal(recordOut.details.wave.verdicts[0].verdict, "reviewed");
   assert.equal(recordOut.details.pendingApprovalCount, 0);
+  assert.match(recordOut.content[0].text, /review recorded; \/watch does not submit formal reviews/);
 }
 
 console.log("pr-watch ui and extension tests passed");

@@ -21,6 +21,7 @@ const work = join(root, "work");
 const remote = join(root, "remote.git");
 const logFile = join(root, "gh-calls.log");
 const resolveResponse = join(root, "gh-resolve-response.json");
+const replyResponse = join(root, "gh-reply-response.json");
 await writeFile(logFile, "");
 
 // Fake gh CLI supporting pr view, config get, graphql pagination, and mutations.
@@ -43,7 +44,7 @@ case "$1" in
   api)
     args="$*"
     if printf '%s' "$args" | grep -q 'addPullRequestReviewThreadReply'; then
-      printf '{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"reply-1"}}}}\\n'
+      cat "${replyResponse}"
     elif printf '%s' "$args" | grep -q 'resolveReviewThread'; then
       cat "${resolveResponse}"
     elif printf '%s' "$args" | grep -q 'pulls/77/merge'; then
@@ -53,7 +54,7 @@ case "$1" in
       fi
       printf '{"sha":"9999999999999999999999999999999999999999","merged":true}\\n'
     elif printf '%s' "$args" | grep -q 'issues/77/comments'; then
-      printf '{"id":999}\\n'
+      cat "${replyResponse}"
     elif printf '%s' "$args" | grep -q 'number=78'; then
       cat <<'JSON'
 {"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":78,"title":"Author PR with re-review","author":{"login":"alice"},"url":"https://github.com/acme/widget/pull/78","state":"OPEN","isDraft":false,"headRefName":"feat/re-review","headRefOid":"2222222222222222222222222222222222222222","baseRefName":"main","reviewDecision":"CHANGES_REQUESTED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","viewerLatestReviewRequest":{"id":"PRR_req_2","asCodeOwner":false,"requestedReviewer":{"__typename":"User","login":"dev"}},"viewerLatestReview":{"id":"PRR_mine","state":"CHANGES_REQUESTED","submittedAt":"2026-12-08T10:00:00Z","commit":{"oid":"1111111111111111111111111111111111111111"}},"reviewRequests":{"nodes":[{"id":"PRR_req_2","asCodeOwner":false,"requestedReviewer":{"__typename":"User","login":"dev"}}]},"timelineItems":{"nodes":[{"__typename":"ReviewRequestedEvent","id":"RRE_old","createdAt":"2026-12-08T09:00:00Z","actor":{"__typename":"User","login":"alice"},"requestedReviewer":{"__typename":"User","login":"dev"}},{"__typename":"ReviewRequestedEvent","id":"RRE_new","createdAt":"2026-12-08T10:30:00Z","actor":{"__typename":"User","login":"alice"},"requestedReviewer":{"__typename":"User","login":"dev"}}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}
@@ -193,6 +194,9 @@ assert.equal(clearedReqSnap.viewerReviewRequest, null, "historical timeline even
 assert.equal(clearedReqSnap.viewerLatestReview?.state, "APPROVED");
 
 // 3. Mutations call expected GraphQL/REST endpoints (including atomic head-OID PR merge).
+await writeFile(replyResponse, JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: null } } }));
+await assert.rejects(() => replyToReviewThread(autoTarget, "PRRT_1", "Fixed in abc1234", work), /did not confirm creation/);
+await writeFile(replyResponse, JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: { id: "reply-1" } } } }));
 await replyToReviewThread(autoTarget, "PRRT_1", "Fixed in abc1234", work);
 const resolutionReceipt = { thread: { id: "PRRT_1", isResolved: true } };
 await writeFile(resolveResponse, JSON.stringify({ data: { resolveReviewThread: resolutionReceipt } }));
@@ -213,6 +217,9 @@ await writeFile(resolveResponse, JSON.stringify({
   errors: [{ message: "Mutation failed" }],
 }));
 await assert.rejects(() => resolveReviewThread(autoTarget, "PRRT_1", work), /Mutation failed/);
+await writeFile(replyResponse, "{}");
+await assert.rejects(() => replyToPrConversation(autoTarget, "Answered!", work), /did not confirm creation/);
+await writeFile(replyResponse, '{"id":999}');
 await replyToPrConversation(autoTarget, "Answered!", work);
 const merged = await mergePullRequest(autoTarget, "1111111111111111111111111111111111111111", "squash", work);
 assert.equal(merged.sha, "9999999999999999999999999999999999999999");

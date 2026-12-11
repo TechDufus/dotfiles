@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import {
+	describeVerdictPublication,
 	describeWatchAttention,
 	extractNewActivity,
 	isPrAuthoredByViewer,
@@ -466,7 +467,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					const beforeWave = controller.getState()?.waves.at(-1);
 					const res = await controller.approvePending("all");
 					if (beforeWave) emitWaveMessage(beforeWave);
-					notify(`Approved: ${res.summary}`, res.failed > 0 ? "warning" : "info");
+					notify(`Watch publication: ${res.summary}`, res.failed > 0 ? "warning" : "info");
 					break;
 				}
 				case "merge": {
@@ -639,7 +640,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 						const wave = controller.getState()?.waves.at(-1);
 						const res = await controller.approvePending(parsed.scope);
 						if (wave) emitWaveMessage(wave);
-						ctx.ui?.notify?.(`Approved (${parsed.scope}): ${res.summary}`, res.failed > 0 ? "warning" : "info");
+						ctx.ui?.notify?.(`Watch publication (${parsed.scope}): ${res.summary}`, res.failed > 0 ? "warning" : "info");
 						return;
 					}
 					case "stop":
@@ -831,13 +832,14 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					`Recorded Wave #${out.wave.waveNumber} for ${out.wave.target.name}#${out.wave.target.number}.`,
 					`Applied: ${out.appliedCount} · Pending approval: ${out.pendingApprovalCount} · Skipped: ${out.skippedCount}${out.failedCount ? ` · Failed: ${out.failedCount}` : ""}`,
 				];
-				if (out.pushedOid) lines.push(`Pushed: ${out.pushedOid}`);
+				const plan = controller.getState()?.pendingPlan;
+				if (out.pushedOid) lines.push(`Pushed head: ${out.pushedOid}`);
+				else if (plan?.waveNumber === out.wave.waveNumber && plan.pushRequested) lines.push("Push queued; no push confirmed.");
 				for (const v of out.wave.verdicts) {
-					if (!v.reply && !v.resolveRequested) continue;
-					const actions: string[] = [];
-					if (v.reply) actions.push(v.replied ? "reply posted" : "reply not posted");
-					if (v.resolveRequested) actions.push(v.resolved ? "resolved on GitHub" : "resolution not confirmed");
-					lines.push(`${v.itemId} (${v.status}): ${actions.join("; ")}${v.resolveDeniedReason || v.error ? ` — ${v.resolveDeniedReason || v.error}` : ""}`);
+					const receipts = describeVerdictPublication(v);
+					if (!receipts.length) continue;
+					const reason = v.error ?? v.resolveDeniedReason ?? v.gateReason;
+					lines.push(`${v.itemId}: ${receipts.join("; ")}${reason ? ` — ${reason}` : ""}`);
 				}
 				if (out.notes.length > 0) lines.push(`Notes:\n${out.notes.map(n => `- ${n}`).join("\n")}`);
 				return {

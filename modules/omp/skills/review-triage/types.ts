@@ -258,6 +258,7 @@ export interface WatchState {
 	allowedMergeMethods?: MergeMethod[];
 	mergeError?: string;
 	viewerReviewRequested?: boolean;
+	viewerLatestReview?: PrViewerReview | null;
 	lastReviewedHeadOid?: string;
 	knownHeadOid: string;
 	viewerLogin: string;

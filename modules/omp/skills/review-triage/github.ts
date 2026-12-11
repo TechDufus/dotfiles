@@ -933,7 +933,12 @@ export async function replyToReviewThread(
 ): Promise<void> {
 	if (!threadId.trim()) throw new Error("Missing review thread ID.");
 	if (!body.trim()) throw new Error("Reply body must not be empty.");
-	await ghGraphql(target, REPLY_THREAD_MUTATION, { threadId, body }, cwd, signal);
+	const data = await ghGraphql(target, REPLY_THREAD_MUTATION, { threadId, body }, cwd, signal);
+	const result = "addPullRequestReviewThreadReply" in data ? data.addPullRequestReviewThreadReply : undefined;
+	const comment = typeof result === "object" && result !== null && "comment" in result ? result.comment : undefined;
+	if (typeof comment !== "object" || comment === null || !("id" in comment) || typeof comment.id !== "string" || !comment.id.trim()) {
+		throw new Error("GitHub did not confirm creation of the review thread reply.");
+	}
 }
 
 export async function replyToPrConversation(
@@ -954,6 +959,15 @@ export async function replyToPrConversation(
 	);
 	if (res.code !== 0) {
 		throw new Error(`Failed to post PR conversation comment: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`}`);
+	}
+	let comment: unknown;
+	try {
+		comment = JSON.parse(res.stdout);
+	} catch {
+		throw new Error("GitHub did not confirm creation of the PR conversation comment.");
+	}
+	if (typeof comment !== "object" || comment === null || !("id" in comment) || typeof comment.id !== "number" || comment.id <= 0) {
+		throw new Error("GitHub did not confirm creation of the PR conversation comment.");
 	}
 }
 

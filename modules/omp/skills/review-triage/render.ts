@@ -1,6 +1,7 @@
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import {
 	DEFAULT_WATCH_CONFIG,
+	describeVerdictPublication,
 	evaluateMergeReadiness,
 	isPrAuthoredByViewer,
 	resolveMergeMethod,
@@ -196,10 +197,10 @@ function verdictStyle(verdict: VerdictKind, status: ThreadVerdict["status"]): { 
 		return { glyph: "!", tone: "warning", label: prefix };
 	}
 	switch (verdict) {
-		case "valid-simple": return { glyph: "✓", tone: "success", label: "fixed" };
+		case "valid-simple": return { glyph: "✓", tone: "success", label: "verified" };
 		case "valid-complex": return { glyph: "!", tone: "warning", label: "escalated" };
 		case "declined": return { glyph: "–", tone: "muted", label: "declined" };
-		case "question": return { glyph: "?", tone: "info", label: "answered" };
+		case "question": return { glyph: "?", tone: "info", label: "question" };
 		case "reviewed": return { glyph: "✓", tone: "info", label: "reviewed" };
 	}
 }
@@ -699,22 +700,18 @@ function renderWaveVerdictRows(wave: WaveRecord, expanded: boolean, rt: JsxRunti
 			: v.verdict === "reviewed"
 				? "PR review"
 				: "conversation";
-		const outcome = v.status === "applied"
-			? [v.fixedCommit ? `fixed @ ${shortOid(v.fixedCommit)}` : style.label, v.resolved ? "resolved" : v.replied ? "replied" : ""].filter(Boolean).join(" · ")
-			: v.status === "pending_approval"
-				? "awaiting approval"
-				: v.status === "failed"
-					? `failed: ${sanitizeLine(v.error ?? "error", 60)}`
-					: v.verdict === "reviewed"
-						? "reviewed"
-						: `${style.label} · kept open`;
+		const outcome = [
+			v.verdict === "reviewed" ? undefined : v.fixedCommit ? `fix @ ${shortOid(v.fixedCommit)}` : style.label,
+			...describeVerdictPublication(v),
+			v.status === "failed" ? `failed: ${sanitizeLine(v.error ?? "error", 60)}` : undefined,
+		].filter(Boolean).join(" · ");
 
 		const rowSpans: Span[] = [
 			{ t: `${style.glyph} `, s: `${style.tone} strong` },
 			{ t: `${loc} `, s: "strong" },
 			{ t: `@${sanitizeLine(v.author, 24)} · `, s: "dim" },
+			{ t: `[${outcome}] `, s: style.tone },
 			{ t: sanitizeLine(v.summary, 88), s: "muted" },
-			{ t: `  [${outcome}]`, s: style.tone },
 		];
 
 		if (expanded && (v.reasoning || v.reply || v.resolveDeniedReason)) {
@@ -753,11 +750,11 @@ export function renderWaveCard(
 			truncate: "end",
 		}),
 	];
-	if (stats.fixed > 0) headerChildren.push(el(rt, "badge", { text: `${stats.fixed} fixed`, tone: "success", shrink: 0 }));
+	if (stats.fixed > 0) headerChildren.push(el(rt, "badge", { text: `${stats.fixed} verified`, tone: "success", shrink: 0 }));
 	if (stats.reviewed > 0) headerChildren.push(el(rt, "badge", { text: `${stats.reviewed} reviewed`, tone: "info", shrink: 0 }));
 	if (stats.needsYou > 0) headerChildren.push(el(rt, "badge", { text: `${stats.needsYou} needs you`, tone: "warning", shrink: 0 }));
 	if (stats.declined > 0) headerChildren.push(el(rt, "badge", { text: `${stats.declined} declined`, tone: "muted", shrink: 0 }));
-	if (stats.questions > 0) headerChildren.push(el(rt, "badge", { text: `${stats.questions} answered`, tone: "info", shrink: 0 }));
+	if (stats.questions > 0) headerChildren.push(el(rt, "badge", { text: `${stats.questions} question${stats.questions === 1 ? "" : "s"}`, tone: "info", shrink: 0 }));
 	if (stats.failed > 0) headerChildren.push(el(rt, "badge", { text: `${stats.failed} failed`, tone: "error", shrink: 0 }));
 	if (wave.pushedOid) {
 		headerChildren.push(
@@ -855,6 +852,10 @@ export function renderWatchDashboardLive(
 		const view = summarizeWatchView(state);
 		const { readiness } = view;
 		const authorSuffix = state.prAuthor ? ` (by @${sanitizeLine(state.prAuthor, 30)})` : "";
+		const viewerReview = state.viewerLatestReview;
+		const formalReview = viewerReview?.submittedAt && (viewerReview.state === "APPROVED" || viewerReview.state === "CHANGES_REQUESTED")
+			? `${viewerReview.state === "APPROVED" ? "Approval" : "Changes requested"} confirmed by GitHub${viewerReview.commitOid ? ` @ ${shortOid(viewerReview.commitOid)}` : ""}`
+			: "No approval or change request confirmed in latest viewer review";
 		const sections: unknown[] = [
 			el(rt, "kv", {
 				items: [
@@ -862,6 +863,7 @@ export function renderWatchDashboardLive(
 					{ k: "Branch", v: `${sanitizeLine(state.branch, 50)} → ${sanitizeLine(state.baseBranch, 30)} @ ${shortOid(state.knownHeadOid)}` },
 					{ k: "Status", v: `${phaseBadgeText(state, now)} (gate: ${state.config.mode}, quiet: ${Math.round(state.config.quietMs / 1000)}s)` },
 					{ k: "Review / CI", v: `${view.review?.full ?? "Pending review"} · ${view.ci?.full ?? "CI unknown"} · ${view.mergeStateLabel}` },
+					{ k: "Your latest GitHub review", v: formalReview },
 					{ k: "Merge on ready", v: view.mergePolicy?.full ?? `off (${readiness.method})` },
 					{ k: "Auto-push cap", v: `${state.autoPushCount}/${state.config.maxAutoPushes} (total pushed: ${state.totalPushes})` },
 					{ k: "Auto-trusted", v: view.trustSummary },
@@ -943,9 +945,10 @@ export function renderWatchDashboardLive(
 				const mdParts = [`**${v.verdict}** · @${sanitizeLine(v.author, 30)} · ${sanitizeLine(v.summary, 140)}`];
 				if (v.gateReason) mdParts.push(`_Held: ${v.gateReason}_`);
 				if (v.reasoning) mdParts.push(v.reasoning);
-				if (v.reply) mdParts.push(`Draft reply:\n> ${v.reply.replace(/\n/g, "\n> ")}`);
-				if (v.resolveAllowed) mdParts.push("_Will resolve thread on approval._");
-				else if (v.resolveDeniedReason) mdParts.push(`_Kept open: ${v.resolveDeniedReason}_`);
+				const receipts = describeVerdictPublication(v);
+				if (receipts.length) mdParts.push(receipts.join(" · "));
+				if (v.reply && !v.replied) mdParts.push(`Draft reply:\n> ${v.reply.replace(/\n/g, "\n> ")}`);
+				if (v.resolveDeniedReason) mdParts.push(`_Resolution withheld: ${v.resolveDeniedReason}_`);
 				planNodes.push(el(rt, "section", {
 					head: [{ t: loc, s: "strong" }],
 					children: el(rt, "md", { text: mdParts.join("\n\n") }),
@@ -978,11 +981,11 @@ export function renderWatchDashboardLive(
 		return state.waves.slice(-5).reverse().map(wave => {
 			const stats = summarizeWave(wave);
 			const summaryParts: string[] = [];
-			if (stats.fixed > 0) summaryParts.push(`${stats.fixed} fixed`);
+			if (stats.fixed > 0) summaryParts.push(`${stats.fixed} verified`);
 			if (stats.reviewed > 0) summaryParts.push(`${stats.reviewed} reviewed`);
 			if (stats.needsYou > 0) summaryParts.push(`${stats.needsYou} needs you`);
 			if (stats.declined > 0) summaryParts.push(`${stats.declined} declined`);
-			if (stats.questions > 0) summaryParts.push(`${stats.questions} answered`);
+			if (stats.questions > 0) summaryParts.push(`${stats.questions} question${stats.questions === 1 ? "" : "s"}`);
 			if (stats.failed > 0) summaryParts.push(`${stats.failed} failed`);
 			if (wave.pushedOid) summaryParts.push(`pushed ${shortOid(wave.pushedOid)}`);
 			const headSpans: Span[] = [
@@ -2023,11 +2026,11 @@ export function compactWatchRecord(details: unknown): { compact: { label: string
 		return [
 			{ t: iconFn(symbolKey), s: isNerd ? `icon ${style.tone}` : style.tone },
 			{ t: ` ${loc}`, s: "strong" },
-			{ t: `  ${style.label}`, s: style.tone },
+			{ t: `  ${[...(v.verdict === "reviewed" ? [] : [style.label]), ...describeVerdictPublication(v)].join(" · ")}`, s: style.tone },
 			{ t: ` · @${sanitizeLine(v.author, 20)}`, s: "dim" },
 		];
 	});
 
-	const label = `PR Watch Wave #${wave.waveNumber} · ${sanitizeLine(wave.target.name, 48)}#${wave.target.number} · ${details.appliedCount} applied · ${details.pendingApprovalCount} pending`;
+	const label = `PR Watch Wave #${wave.waveNumber} · ${sanitizeLine(wave.target.name, 48)}#${wave.target.number}${wave.pushedOid ? ` · pushed head ${shortOid(wave.pushedOid)}` : ""} · ${details.pendingApprovalCount} pending`;
 	return { compact: { label, rows } };
 }

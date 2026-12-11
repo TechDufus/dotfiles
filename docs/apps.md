@@ -46,6 +46,36 @@ MISE_TASK_RUN_AUTO_INSTALL=false MISE_AUTO_ENV=true mise run bootstrap:omp
 
 Start a new OMP session after installation, then invoke Impeccable with `/skill:impeccable critique the settings page` or another subcommand. Installation is user-wide; `init` and `document` create project-specific `PRODUCT.md` and `DESIGN.md` context only when requested. The bootstrap does not enable Impeccable hooks or live mode.
 
+### Reproduce and measure
+
+- `/repro <symptom>` (or `/skill:repro` in print mode) asks for a minimal reproduction, differences between environments, and the evidence that distinguishes a cause from a hypothesis. An investigation doesn't authorize a fix or deployment.
+- `/model-inspect [launcher]` compares effective model roles for fresh launches from this directory. Narrow it to a launcher such as `omp-google`. Catalog matches don't prove provider access, and temporary in-session model switches don't change the report.
+- `/bench visualize results.csv` opens an interactive table. It also accepts TSV, Markdown tables, JSON records, a matrix with a header row, or named arrays. The file is read locally (2 MiB, 128 columns, 10,000 rows maximum). Tables aren't added to measurement history. Don't send sensitive data to the agent.
+- `/bench record result.json` saves numeric measurements, comparing them with the previous matching suite, dataset and environment. `/bench history`, `/bench show last`, `/bench compare main` and `/bench compare <baseline-id> <candidate-id> …` reuse stored results without running checks. Git refs select results recorded at that commit, not dirty snapshots.
+- `/bench` reopens the current view, `/bench export` inserts Markdown into the composer without sending it, and `/bench close` removes the card. Agent requests can use the `bench` tool to supply measurements or visualize a table directly.
+
+In the dashboard, `1`–`5` select Compare, Trends, Distribution, Data and Runs. Filter with `/`, drill into a row with `Enter` and return with `Backspace`. In Data, move between columns with the arrow keys and sort with `s`. On an imported table, `v` plots the selected numeric column as bars without inventing a benchmark verdict. In Runs, use `b` to pick a baseline, `Space` to toggle candidates and `Enter` to compare. `Esc` dismisses the dashboard without removing the card.
+
+One run per JSON object. Use the actual measured revision if known; omit `revision` for unversioned data. For example, this is the **format**, not a measurement of this repository:
+
+```json
+{
+  "suite": "lookup", "dataset": "queries-v1", "environment": "local",
+  "metrics": [
+    { "name": "latency", "scenario": "warm", "unit": "ms", "direction": "lower", "minDelta": 1, "samples": [20,21,19,21,20,19,20] },
+    { "name": "accuracy", "unit": "%", "direction": "higher", "samples": [94] }
+  ]
+}
+```
+
+Use short non-sensitive labels, not prompts, credentials, log lines or customer IDs. History is local to the Git repository, shared by its worktrees, under `$XDG_STATE_HOME/omp/bench` (default `~/.local/state/omp/bench`). The dashboard lists the latest 100 runs. Only numeric observations, labels and run metadata are retained there. Ordinary OMP session history is separate.
+
+Keep the workload and environment fixed. Partition different scenarios; don't pool them as independent repeats. Bench compares medians, shows absolute and relative changes, and uses conservative distribution-free intervals for the difference of medians (at least 95% coverage **per metric** for independent repeats). With fewer than seven samples per arm, or uncertainty across the practical threshold `minDelta`, the result is inconclusive. Different experimental conditions or missing metrics aren't comparable. A speed gain doesn't cancel a quality regression.
+
+**Automatic checks:** `/bench setup` shows the private, per-repository setup directory. To opt in, put a reviewed executable named `measure` there and add `inputs.json` containing a list of relative, non-sensitive source paths, e.g. `["src/lookup.ts","fixtures/queries.json"]`. `/bench run` runs this harness once. For subsequent agent edits, Bench snapshots those inputs before work and measures both snapshots if the bytes changed. The harness runs from a temporary directory containing only the specified inputs, with a clean environment and a three-second limit per run. Print one JSON object as above to stdout. Include fixtures and dependencies in the input list; change dataset or environment labels when the experiment changes.
+
+This is process isolation, **not a security sandbox**. Use only trusted offline harnesses, never an unreviewed checkout script. Keep paid evaluation, live deployments and shared writes out of the harness. Remove `inputs.json` to turn off automatic checks.
+
 ### Council
 
 Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before each user prompt and again at dispatch. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.

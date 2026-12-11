@@ -62,4 +62,11 @@ run = "./bootstrap.sh"
 
 [tasks."test:omp"]
 description = "Run the omp extension tests"
-run = ["bash tests/test_herd_extension.sh", "bash tests/test_commit_ui_extension.sh", "bash tests/test_council_command.sh", "bash tests/test_council_targets.sh", "bash tests/test_council_workspace.sh", "bash tests/test_council_tool.sh", "bash tests/test_council_dispatch.sh", "bash tests/test_pr_watch_engine.sh", "bash tests/test_pr_watch_github.sh", "bash tests/test_pr_watch_ui.sh"]
+run = [
+  "bash tests/test_herd_extension.sh", "bash tests/test_commit_ui_extension.sh",
+  "bash tests/test_council_command.sh", "bash tests/test_council_targets.sh",
+  "bash tests/test_council_workspace.sh", "bash tests/test_council_tool.sh",
+  "bash tests/test_council_dispatch.sh", "bash tests/test_pr_watch_engine.sh",
+  "bash tests/test_pr_watch_github.sh", "bash tests/test_pr_watch_ui.sh",
+  "bash tests/test_bench.sh", "bash tests/test_bench_ui.sh", "bash tests/test_model_inspect.sh",
+]

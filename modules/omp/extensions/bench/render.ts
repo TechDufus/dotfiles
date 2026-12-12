@@ -59,12 +59,16 @@ function widgets() {
 
 export async function pinDashboard(ctx: ExtensionContext, model: Dashboard, open: () => void): Promise<void> {
 	if (!ctx.hasUI) return;
-	const { button, row } = widgets();
 	const regressions = model.comparisons.reduce((n, c) => n + c.differences.filter(d => d.outcome === "regressed").length, 0);
 	const verdict = model.comparisons.length === 1 ? model.comparisons[0].outcome : undefined;
 	const summary = model.table ? `${model.table.rows.length} rows`
 		: verdict ?? (regressions ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
 			: `${model.history.length} ${model.history.length === 1 ? "run" : "runs"}`);
+	if ("mode" in ctx && ctx.mode === "rpc") {
+		ctx.ui.setWidget("bench", [`Bench · ${clean(model.title)} · ${summary}`], { placement: "aboveEditor" });
+		return;
+	}
+	const { button, row } = widgets();
 	ctx.ui.setWidget("bench", () => jsx("card", {
 		role: "omp.widget.bench", variant: "bare", actions: { click: "open" },
 		onAction: (id: string) => { if (id === "open") open(); },
@@ -116,10 +120,12 @@ function cellOrder(a: Cell | undefined, b: Cell | undefined, reverse: boolean): 
 	return reverse ? -order : order;
 }
 
-export async function showDashboard(ctx: ExtensionContext, model: Dashboard, actions: Action): Promise<void> {
-	if (!ctx.hasUI) return;
+export async function showDashboard(ctx: ExtensionContext, model: Dashboard, actions: Action): Promise<boolean> {
+	if (!ctx.hasUI) return false;
 	const { line, col, row, button, toolbar } = widgets();
+	let mounted = false;
 	const after = await ctx.ui.custom<(() => void) | undefined>((ui, _theme, kb, done) => {
+		mounted = true;
 		const view = signal<View>(model.table ? "data" : model.selected.length ? "compare" : "runs");
 		const mode = signal<Mode>(model.comparisons.length ? "deltas" : "grouped");
 		const query = signal("");
@@ -577,7 +583,7 @@ export async function showDashboard(ctx: ExtensionContext, model: Dashboard, act
 			}
 			if (!length) {
 				const empty = needle() ? "No matches. Clear the filter to see all rows."
-					: view() === "runs" ? "No runs recorded yet."
+					: view() === "runs" ? "No runs recorded yet. Use /bench visualize <file>, /bench record <file.json>, /bench setup, or /skill:bench."
 					: view() === "compare" && mode() === "deltas" ? "No metric differences. Choose runs to compare."
 					: view() === "data" ? "No rows for this source."
 					: "No matching samples in these runs.";
@@ -611,4 +617,5 @@ export async function showDashboard(ctx: ExtensionContext, model: Dashboard, act
 	}, { overlay: true, fullscreen: true });
 	// `custom` resolves after the host removes the overlay and restores focus.
 	after?.();
+	return mounted;
 }

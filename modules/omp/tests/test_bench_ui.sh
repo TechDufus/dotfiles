@@ -166,6 +166,20 @@ const measurements = {
   assert.deepEqual(ui.events, ["overlay closed", ["original", "newest", "tuned"]], "chosen baseline is first and candidates retain selection order");
 }
 {
+  const ui = await open({ ...blank, title: "Run history" });
+  assert.match(ui.screen(), /No runs recorded yet\. Use \/bench visualize <file>, \/bench record <file\.json>, \/bench setup, or \/skill:bench\./);
+  ui.key("escape");
+  assert.equal(await ui.result, true);
+}
+{
+  const mounted = await showDashboard(
+    { hasUI: true, mode: "rpc", ui: { custom: async () => undefined } },
+    measurements,
+    { select() {}, exportMarkdown() {}, close() {} },
+  );
+  assert.equal(mounted, false, "unmounted RPC custom() must report false");
+}
+{
   let widget;
   let opened = false;
   await pinDashboard({ hasUI: true, ui: { setWidget(key, factory, options) {
@@ -177,5 +191,11 @@ const measurements = {
   const action = nodes(widget.body).find(n => n.props.text === "Open Bench").props.actions.click;
   widget.body.props.onAction(action);
   assert.equal(opened, true);
+
+  let rpcWidget;
+  await pinDashboard({ hasUI: true, mode: "rpc", ui: { setWidget(key, lines, options) {
+    rpcWidget = { key, placement: options.placement, lines };
+  } } }, measurements, () => {});
+  assert.deepEqual(rpcWidget, { key: "bench", placement: "aboveEditor", lines: ["Bench · Parser experiments · 1 regression"] });
 }
 TS

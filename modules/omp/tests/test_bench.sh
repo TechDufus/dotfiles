@@ -55,13 +55,24 @@ assert.throws(() => table('a,b\n'),/data rows/);
 
 // Exercise the same command, event and tool boundaries used by the interactive host.
 const hooks = new Map();
-let tool, command, draft;
+let tool, command, complete, draft;
 const schema = new Proxy(() => schema,{get: () => schema});
 const notices = [];
 const ctx = {cwd, hasUI:false, agent:{kind:'main'},ui:{notify: t => notices.push(t), pasteToEditor: t => {draft=t;}, setWidget(){}}};
-extension({zod:schema,registerCommand:(_,d)=>{command=d.handler;},registerTool:d=>{tool=d;},on:(n,h)=>hooks.set(n,h),events:{on:(n,h)=>hooks.set(n,h)}});
+extension({zod:schema,registerCommand:(_,d)=>{command=d.handler; complete=d.getArgumentCompletions;},registerTool:d=>{tool=d;},on:(n,h)=>hooks.set(n,h),events:{on:(n,h)=>hooks.set(n,h)}});
 const call = async args => (await tool.execute('test', args, undefined, undefined, ctx)).content[0].text;
 await hooks.get('session_start')({},ctx);
+
+// Subcommand and file argument completions work before and after runs exist.
+await writeFile(join(cwd, 'results.csv'), 'a,b\n1,2\n');
+await writeFile(join(cwd, 'metrics.json'), '{}');
+await writeFile(join(cwd, 'notes.txt'), 'skip');
+await mkdir(join(cwd, 'sub'));
+assert.deepEqual(complete('').map(i => i.label), ['visualize','record','run','history','show','compare','export','setup','close','help']);
+assert.deepEqual(complete('vi').map(i => i.value), ['visualize ']);
+assert.deepEqual(complete('visualize ').map(i => i.label), ['sub/', 'metrics.json', 'results.csv']);
+assert.deepEqual(complete('record ').map(i => i.label), ['sub/', 'metrics.json']);
+assert.deepEqual(complete('show ').map(i => i.value), ['show last']);
 await call({action:'visualize',data:'Region,Count\nField,123'});
 assert.deepEqual(await history(repo),[]);
 await command('export',ctx);
@@ -83,10 +94,36 @@ const second = (await history(repo)).find(r=>r.id!==first.id);
 assert.match(await call({action:'compare',ids:['main',second.id]}),/latency.*20.*11.*improved/);
 assert.deepEqual(await history(await repository(join(tmp,'other'))),[]);
 await assert.rejects(call({action:'compare',ids:['nonexistent',second.id]}),/Nothing was rerun/);
+assert.deepEqual(complete('show ').map(i => i.label), ['last', second.id, first.id]);
+assert.deepEqual(complete('compare ').map(i => i.value), [`compare ${second.id} `, `compare ${first.id} `]);
+assert.deepEqual(complete(`compare ${first.id} `).map(i => i.label), ['last', second.id]);
 await command('compare '+first.id+' '+second.id,ctx);
 await command('export',ctx);
 assert.match(draft,/quality.*regressed/);
 assert.equal((await history(repo)).length,2);
+
+// RPC hosts report hasUI=true while custom() returns undefined without mounting.
+// Ensure /bench falls back to string-array setWidget and Markdown/empty notices.
+const rpcWidgets = [];
+const rpcNotices = [];
+const rpcCtx = {
+  cwd, hasUI: true, mode: 'rpc', agent: { kind: 'main' },
+  ui: {
+    notify: t => rpcNotices.push(t),
+    pasteToEditor() {},
+    setWidget: (key, body) => rpcWidgets.push({ key, body }),
+    custom: async () => undefined,
+  },
+};
+await command('compare ' + first.id + ' ' + second.id, rpcCtx);
+assert.equal(rpcWidgets.length, 1);
+assert.ok(Array.isArray(rpcWidgets[0].body), 'RPC setWidget must pass a string array');
+assert.match(rpcWidgets[0].body[0], /Bench · query/);
+assert.match(rpcNotices.pop(), /latency.*improved/);
+const emptyRpcCtx = { ...rpcCtx, cwd: join(tmp, 'other') };
+await command('', emptyRpcCtx);
+assert.equal(rpcWidgets.length, 1, 'empty /bench must not pin an empty widget');
+assert.match(rpcNotices.pop(), /No runs recorded yet/);
 
 // Only explicitly installed local recipes run. The source is copied before the edit;
 // the executable receives neither unrelated files nor the caller's environment.

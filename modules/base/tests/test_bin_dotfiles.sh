@@ -1065,6 +1065,25 @@ expect_contains "$(cat "$C/xdg/state/dotfiles/last-run.log")" '$ mise bootstrap 
 ui_case ui-shell-set
 case $OUT in *chsh*) fail "chsh note shown although the shell is already set" ;; esac
 
+ui_case ui-shell-unresolved STUB_SHELL_STATE=unresolved
+expect_rc 0
+expect_contains "$OUT" "chsh may ask for your password" "deferred shell stage still prompts visibly"
+expect_eq "$(calls)" "bootstrap --yes --skip user
+bootstrap user apply --yes" "unresolved shell defers chsh until after packages install it"
+
+ui_case ui-shell-unresolved-only-multi STUB_SHELL_STATE=unresolved --only packages,user
+expect_rc 0
+expect_eq "$(calls)" "bootstrap --yes --only packages
+bootstrap user apply --yes" "--only packages,user strips user from main run then runs user apply"
+
+ui_case ui-shell-unresolved-only-user STUB_SHELL_STATE=unresolved --only user
+expect_rc 0
+expect_eq "$(calls)" "bootstrap user apply --yes" "--only user skips empty main run and runs attended user apply"
+
+ui_case ui-shell-unresolved-main-fails STUB_SHELL_STATE=unresolved STUB_FAIL_STAGE=packages
+expect_rc 3
+expect_eq "$(calls)" "bootstrap --yes --skip user" "failed main bootstrap does not run deferred user apply"
+
 ui_case ui-failure STUB_FAIL_STAGE=system
 expect_rc 3
 expect_eq "$(calls)" "bootstrap --yes" "single bootstrap call on failure"

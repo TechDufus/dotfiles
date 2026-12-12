@@ -28,7 +28,7 @@ NO_SUDO_PARTS=" repos dotfiles mise-shell-activate macos-defaults macos-launchd-
 UI=0 PLAIN=0 ANIM=0 COLOR=0 DRY=0 UPGRADE_MODE=0 ONLY="" SKIP="" PASS=() CONFIG_ARGS=() FORCE_PREVIEW=0
 CHILD="" SUDO_PID="" INFO="" PREVIEW_DIR="" PREVIEW_NOTICE="" RIGHT=78 NOW=0 T0=0 RUN_T0=0 HAVE_FRAC=0
 LOG_SCAN=0 STAGE_START=0 STAGE_END=0 CUR_STAGE="" MAPPED_STAGE="" STAGE_INDEX=0 STAGE_TOTAL=6
-FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0 COLS=80 HOST=""
+FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0 COLS=80 HOST="" SHELL_STATE="" STRIPPED=""
 RST="" BOLD="" C_TEXT="" C_SUB="" C_OVR="" C_SURF="" C_MAUVE="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED="" C_PEACH=""
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 
@@ -828,21 +828,28 @@ spin_bootstrap() { # animate live stage rows while a single 'mise bootstrap' run
   printf '\033[?25h'
 }
 
-# The user part runs `chsh -s`, which may ask for a password. When the login shell has to
-# change, apply it on the terminal before the main captured bootstrap so the prompt is seen.
-shell_needs_chsh() {
-  local state=""
+# The user part runs `chsh -s`, which may ask for a password. Inspect its state so we can
+# run `mise bootstrap user apply --yes` on the terminal: before the main bootstrap when the
+# target shell already exists, or after it (with `user` skipped) when packages must install it.
+login_shell_state() { # -> SHELL_STATE
+  local line
+  SHELL_STATE=""
   if [ -s "$INFO/status.json" ] && command -v jq >/dev/null 2>&1; then
-    state=$(jq -r '.login_shell.state // ""' "$INFO/status.json" 2>/dev/null || true)
-  else
-    state=$(mise_in_context bootstrap user status ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} 2>/dev/null | awk 'NR == 1 { print $NF }')
+    SHELL_STATE=$(jq -r '.login_shell.state // ""' "$INFO/status.json" 2>/dev/null || true)
+    return 0
   fi
-  [ -n "$state" ] && [ "$state" != set ] && [ "$state" != skipped ]
+  line=$(mise_in_context bootstrap user status ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} 2>/dev/null | awk 'NR == 1 { print; exit }')
+  case $line in
+    *"not installed") SHELL_STATE=unresolved ;;
+    *" skipped ("* | *" skipped") SHELL_STATE=skipped ;;
+    *" set") SHELL_STATE="set" ;;
+    "") SHELL_STATE="" ;;
+    *) SHELL_STATE=differs ;;
+  esac
 }
 
-ensure_login_shell() {
+apply_login_shell_attended() {
   local rc=0
-  [ "$DRY" = 0 ] && wants_part user && shell_needs_chsh || return 0
   printf '\n$ mise bootstrap user apply --yes (on the terminal, not logged)\n' >>"$LOG"
   step run shell "chsh may ask for your password"
   mise_in_context bootstrap user apply --yes ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} || rc=$?
@@ -850,6 +857,14 @@ ensure_login_shell() {
     step fail shell "failed (exit $rc)"
     return "$rc"
   fi
+}
+
+strip_user_from_only() { # strip_user_from_only <a,b,c> -> STRIPPED
+  local part IFS=,
+  STRIPPED=""
+  for part in $1; do
+    [ "$part" = user ] || STRIPPED="$STRIPPED${STRIPPED:+,}$part"
+  done
 }
 
 add_extra() { EXTRA+=("$1"); }
@@ -1229,50 +1244,97 @@ ui_footer() { # ui_footer <status>
 }
 
 run_bootstrap() {
-  local rc=0 a base_line
+  local rc=0 a base_line defer_user=0 run_main=1 skip_next=0 has_other_only=0
+  local main_pass=()
   [ "$DRY" = 1 ] || prime_sudo
   gather_info
-  ensure_login_shell || return $?
 
-  {
-    printf '\n$ mise bootstrap --yes'
-    for a in ${PASS[@]+"${PASS[@]}"}; do printf ' %s' "$a"; done
-    printf '\n'
-  } >>"$LOG"
-  base_line=$(wc -l <"$LOG")
-  LOG_SCAN=${base_line// /}
-  STAGE_START=$((LOG_SCAN + 1))
-  STAGE_END=0
-  CUR_STAGE=""
-  STAGE_INDEX=0
-  STAGE_TOTAL=6
-  if [ -n "$ONLY" ]; then
-    local parts_n=0 _p IFS=,
-    for _p in $ONLY; do parts_n=$((parts_n + 1)); done
-    [ "$parts_n" -eq 0 ] || STAGE_TOTAL=$parts_n
+  if [ "$DRY" = 0 ] && wants_part user; then
+    login_shell_state
+    case $SHELL_STATE in
+      "" | set | skipped) ;;
+      unresolved) defer_user=1 ;;
+      *) apply_login_shell_attended || return $? ;;
+    esac
   fi
 
-  osc "1;0"
-  now_ms
-  T0=$NOW
-  mise_in_context bootstrap --yes ${PASS[@]+"${PASS[@]}"} </dev/null >>"$LOG" 2>&1 &
-  CHILD=$!
-  spin_bootstrap
-  wait "$CHILD" || rc=$?
-  CHILD=""
-  scan_log 1
-  now_ms
-  fmt_time $((NOW - T0))
-  if [ "$rc" -ne 0 ]; then
-    STAGE_END=0
-    stage_failed "${CUR_STAGE:-bootstrap}" "$rc" "$FMT"
-    return "$rc"
-  fi
-  if [ -n "$CUR_STAGE" ]; then
-    STAGE_END=0
-    stage_ok "$CUR_STAGE" "$FMT"
+  if [ "$defer_user" = 0 ]; then
+    main_pass=(${PASS[@]+"${PASS[@]}"})
+  elif [ -z "$ONLY" ]; then
+    main_pass=(${PASS[@]+"${PASS[@]}"} --skip user)
   else
-    step warn stages "nothing to apply"
+    for a in ${PASS[@]+"${PASS[@]}"}; do
+      if [ "$skip_next" = 1 ]; then
+        skip_next=0
+        strip_user_from_only "$a"
+        if [ -n "$STRIPPED" ]; then
+          main_pass+=(--only "$STRIPPED")
+          has_other_only=1
+        fi
+        continue
+      fi
+      case $a in
+        --only) skip_next=1 ;;
+        --only=*)
+          strip_user_from_only "${a#*=}"
+          if [ -n "$STRIPPED" ]; then
+            main_pass+=("--only=$STRIPPED")
+            has_other_only=1
+          fi
+          ;;
+        *) main_pass+=("$a") ;;
+      esac
+    done
+    run_main=$has_other_only
+  fi
+
+  if [ "$run_main" = 1 ]; then
+    {
+      printf '\n$ mise bootstrap --yes'
+      for a in ${main_pass[@]+"${main_pass[@]}"}; do printf ' %s' "$a"; done
+      printf '\n'
+    } >>"$LOG"
+    base_line=$(wc -l <"$LOG")
+    LOG_SCAN=${base_line// /}
+    STAGE_START=$((LOG_SCAN + 1))
+    STAGE_END=0
+    CUR_STAGE=""
+    STAGE_INDEX=0
+    STAGE_TOTAL=6
+    if [ -n "$ONLY" ]; then
+      local parts_n=0 _p IFS=,
+      for _p in $ONLY; do parts_n=$((parts_n + 1)); done
+      [ "$parts_n" -eq 0 ] || STAGE_TOTAL=$parts_n
+    fi
+
+    osc "1;0"
+    now_ms
+    T0=$NOW
+    mise_in_context bootstrap --yes ${main_pass[@]+"${main_pass[@]}"} </dev/null >>"$LOG" 2>&1 &
+    CHILD=$!
+    spin_bootstrap
+    wait "$CHILD" || rc=$?
+    CHILD=""
+    scan_log 1
+    now_ms
+    fmt_time $((NOW - T0))
+    if [ "$rc" -ne 0 ]; then
+      STAGE_END=0
+      stage_failed "${CUR_STAGE:-bootstrap}" "$rc" "$FMT"
+      return "$rc"
+    fi
+    if [ -n "$CUR_STAGE" ]; then
+      STAGE_END=0
+      stage_ok "$CUR_STAGE" "$FMT"
+    elif [ "$defer_user" = 0 ]; then
+      step warn stages "nothing to apply"
+    fi
+  fi
+
+  if [ "$defer_user" = 1 ]; then
+    apply_login_shell_attended || return $?
+    result_shell
+    step ok shell "$RESULT"
   fi
   osc "1;100"
   return 0

@@ -3,6 +3,13 @@
 set -uo pipefail
 
 spoons="$HOME/.hammerspoon/Spoons"
+# Skip downloading release archives on converged runs; dotfiles --update / --upgrade refreshes them.
+if [ "${DOTFILES_UPDATE:-0}" != 1 ] &&
+  [ -s "$spoons/GridLayout.spoon/init.lua" ] &&
+  [ -s "$spoons/WorkspaceManager.spoon/init.lua" ]; then
+  exit 0
+fi
+
 grid_url="https://github.com/jesseleite/GridLayout.spoon/releases/latest/download/GridLayout.spoon.zip"
 wm_url="https://github.com/TechDufus/WorkspaceManager.spoon/releases/latest/download/WorkspaceManager.spoon.zip"
 tmp=$(mktemp -d) || { echo "hammerspoon: could not create temp dir, skipped"; exit 0; }

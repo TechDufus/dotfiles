@@ -50,6 +50,7 @@ node = "latest"
 "~/.local-file" = "local.txt"
 "~/.linked-file" = { source = "link.txt", variants = [{ os = "macos" }] }
 "~/.shared-file" = { source = "../sibling/shared.txt", mode = "copy", permissions = "0600" }
+"~/.merged-secret" = { source = "local.txt", merge = true, permissions = "0600" }
 "~/.obsolete" = { mode = "absent" }
 "~/.track" = { mode = "track" }
 "~/.track-local" = { mode = "track-local" }

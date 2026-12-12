@@ -3,7 +3,7 @@
 # folders, permission rules and sign-in choices there, so the managed keys are merged, never
 # linked. Only non-default values: agy strips keys set to their defaults, which would undo the
 # merge. Permissions are left to auto mode and the rules saved from agy's prompts.
-"~/.gemini/antigravity-cli/settings.json/managed" = { source = "settings.json", merge = true }
+"~/.gemini/antigravity-cli/settings.json/managed" = { source = "settings.json", merge = true, permissions = "0600" }
 "~/.gemini/antigravity-cli/settings.json" = { permissions = "0600" }
 
 # Same global preferences as OMP.

@@ -15,5 +15,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     || gh extension install dlvhdr/gh-dash \
     || echo "gh: gh-dash install failed, skipped"
 fi
-gh extension upgrade --all || echo "gh: extension upgrade failed, skipped"
+if [ "${DOTFILES_UPDATE:-0}" = 1 ]; then
+  gh extension upgrade --all || echo "gh: extension upgrade failed, skipped"
+fi
 exit 0

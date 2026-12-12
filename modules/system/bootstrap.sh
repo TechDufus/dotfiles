@@ -25,7 +25,7 @@ trap 'rm -f -- "$candidate"' EXIT
 printf '#%s ALL=(ALL) NOPASSWD: ALL\n' "$1" > "$candidate"
 chown 0:0 "$candidate"
 chmod 0440 "$candidate"
-visudo -cf "$candidate"
+visudo -cf "$candidate" >/dev/null
 
 if [ -f "$policy" ] && cmp -s "$candidate" "$policy" &&
   [ "$(stat -c '%u:%g:%a' -- "$policy")" = "0:0:440" ]; then

@@ -21,15 +21,14 @@ mise_in_context() (
   exec mise "$@"
 )
 
-# Bootstrap stages, in mise's own order (mise bootstrap --help). 'files' with
-# phase = "pre-packages" would have to run before packages; no module uses it.
-STAGES="packages system dotfiles shell tools modules"
-KNOWN_PARTS=" accounts plugins packages files services firewall compose repos dotfiles mise-shell-activate macos-defaults macos-launchd-agents linux-systemd-units user tools task final-hook "
-SUDO_PARTS=" accounts plugins packages files services firewall linux-systemd-units user "
+# Parts that never require sudo. Any part outside this list (including new mise parts)
+# primes sudo up front so a password prompt is never hidden behind a spinner.
+NO_SUDO_PARTS=" repos dotfiles mise-shell-activate macos-defaults macos-launchd-agents tools settings final-hook "
 
-UI=0 PLAIN=0 ANIM=0 COLOR=0 DRY=0 ONLY="" SKIP="" PASS=() CONFIG_ARGS=() FORCE_PREVIEW=0
-CHILD="" SUDO_PID="" INFO="" PREVIEW_DIR="" LOG_OFF=0 RIGHT=78 NOW=0 T0=0 RUN_T0=0 HAVE_FRAC=0
-FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() TASK_TOTAL=0 COLS=80 HOST="" SELECTED=""
+UI=0 PLAIN=0 ANIM=0 COLOR=0 DRY=0 UPGRADE_MODE=0 ONLY="" SKIP="" PASS=() CONFIG_ARGS=() FORCE_PREVIEW=0
+CHILD="" SUDO_PID="" INFO="" PREVIEW_DIR="" PREVIEW_NOTICE="" RIGHT=78 NOW=0 T0=0 RUN_T0=0 HAVE_FRAC=0
+LOG_SCAN=0 STAGE_START=0 STAGE_END=0 CUR_STAGE="" MAPPED_STAGE="" STAGE_INDEX=0 STAGE_TOTAL=6
+FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0 COLS=80 HOST=""
 RST="" BOLD="" C_TEXT="" C_SUB="" C_OVR="" C_SURF="" C_MAUVE="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED="" C_PEACH=""
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 
@@ -44,9 +43,13 @@ configs) is kept in a unique <path>.pre-dotfiles.<epoch>.<random>/original backu
 
 Flags passed through to mise bootstrap:
   --dry-run          preview this checkout without installing or changing setup
+  --update           refresh package metadata, repos, gh extensions, and Spoons
+  --upgrade          also upgrade installed packages and tools
   --only <parts>     run only these parts, e.g. --only dotfiles,tools
   --skip <parts>     run everything except these parts
   --force-dotfiles   overwrite conflicting files instead of moving them aside
+  --prune-dotfiles   remove orphaned files from dotfile groups
+  -E, --env <env>    explicitly select mise environments
   -C, --cd <dir>     explicitly select a context (relative to the caller's cwd)
 
 Other:
@@ -56,11 +59,11 @@ Other:
   --set-purpose <p>  save work or personal and update mise selection only; standalone
   -h, --help         show this help
 
-On a terminal, dotfiles runs bootstrap in six stages (packages, system, dotfiles,
-shell, tools, modules) and draws a progress screen. mise's output goes to
+On a terminal, dotfiles runs 'mise bootstrap --yes' behind a live progress screen.
+mise's full output goes to
 $LOG
 The screen is replaced by mise's own log with --plain, DOTFILES_UI=0, NO_COLOR,
-a non-terminal stdout/stderr, or any other flag (-v, --raw, -q, --from, ...).
+a non-terminal stdout/stderr, or raw/interactive flags (-v, --raw, -q, --prompt-secrets, --from, --self-update, ...).
 Configuration discovery, conflict checks and bootstrap default to HOME, even when
 called inside another project. Explicit -C/--cd selects that project's context
 for both the safety probe and bootstrap; its tools, links and tasks may run.
@@ -376,7 +379,11 @@ prepare_preview() { # prepare_preview <profile>
   fi
   STATE_DIR=$PREVIEW_DIR/state
   LOG=$STATE_DIR/last-run.log
-  echo "dotfiles: previewing local modules; no setup, pull, or conflict moves (mise may evaluate config templates and update metadata, state and caches)"
+  if [ "$UI" = 1 ]; then
+    PREVIEW_NOTICE="local modules; no setup, pull, or conflict moves"
+  else
+    echo "dotfiles: previewing local modules; no setup, pull, or conflict moves (mise may evaluate config templates and update metadata, state and caches)"
+  fi
 }
 
 
@@ -466,34 +473,33 @@ set_aside_conflicts() { # set_aside_conflicts <args>
   if [ "$DRY" = 1 ]; then FORCE_PREVIEW=1; fi
 }
 
-# ---- mode selection: UI only for a terminal and arguments the stages can replay ----
+# ---- mode selection: UI only for a terminal and non-interactive bootstrap flags ----
 
 in_list() { # in_list <a,b,c> <item>
   case ",$1," in *",$2,"*) return 0 ;; esac
   return 1
 }
 
-add_filter() { # add_filter <--only|--skip> <a,b>: fails on a name mise would reject
-  local part
-  local IFS=,
-  for part in $2; do
-    case $KNOWN_PARTS in *" $part "*) ;; *) return 1 ;; esac
-  done
-  if [ "$1" = --only ]; then ONLY="$ONLY${ONLY:+,}$2"; else SKIP="$SKIP${SKIP:+,}$2"; fi
+wants_part() { # wants_part <part>: whether UI selection includes <part>
+  if [ -n "$ONLY" ] && ! in_list "$ONLY" "$1"; then return 1; fi
+  ! in_list "$SKIP" "$1"
 }
 
-# parse_ui_args <args>: fills PASS/DRY/ONLY/SKIP; fails for anything the stages cannot
-# replay, so mise sees those arguments untouched in plain mode.
+# parse_ui_args <args>: fills PASS/DRY/ONLY/SKIP/UPGRADE_MODE; fails for raw, verbose,
+# interactive, subcommand, or unknown arguments so mise sees them untouched in plain mode.
 parse_ui_args() {
   local a
-  PASS=() DRY=0 ONLY="" SKIP=""
+  PASS=() DRY=0 UPGRADE_MODE=0 ONLY="" SKIP=""
   while [ $# -gt 0 ]; do
     a=$1
     shift
     case $a in
       -n | --dry-run) DRY=1 PASS+=(--dry-run) ;;
-      -y | --yes) ;; # every stage already passes --yes
-      --force-dotfiles | --update | --skip-dirty | --locked) PASS+=("$a") ;;
+      -y | --yes) ;; # mise bootstrap already passes --yes
+      --upgrade) UPGRADE_MODE=1 PASS+=("$a") ;;
+      --force-dotfiles | --prune-dotfiles | --force-restart | --update | --skip-dirty | --locked | --no-config)
+        PASS+=("$a")
+        ;;
       -j | --jobs)
         [ $# -gt 0 ] && [[ $1 =~ ^[0-9]+$ ]] || return 1
         PASS+=("$a" "$1")
@@ -504,11 +510,22 @@ parse_ui_args() {
         PASS+=("$a")
         ;;
       --only | --skip)
-        [ $# -gt 0 ] || return 1
-        add_filter "$a" "$1" || return 1
+        [ $# -gt 0 ] && [ -n "$1" ] || return 1
+        if [ "$a" = --only ]; then ONLY="$ONLY${ONLY:+,}$1"; else SKIP="$SKIP${SKIP:+,}$1"; fi
+        PASS+=("$a" "$1")
         shift
         ;;
-      --only=* | --skip=*) add_filter "${a%%=*}" "${a#*=}" || return 1 ;;
+      --only=* | --skip=*)
+        [ -n "${a#*=}" ] || return 1
+        if [ "${a%%=*}" = --only ]; then ONLY="$ONLY${ONLY:+,}${a#*=}"; else SKIP="$SKIP${SKIP:+,}${a#*=}"; fi
+        PASS+=("$a")
+        ;;
+      -E | --env | -C | --cd)
+        [ $# -gt 0 ] && [ -n "$1" ] || return 1
+        PASS+=("$a" "$1")
+        shift
+        ;;
+      --env=* | -E?* | --cd=* | -C?*) PASS+=("$a") ;;
       *) return 1 ;;
     esac
   done
@@ -627,10 +644,10 @@ draw_header() { # draw_header <profile>
     sha=$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || true)
   fi
   short_host
-  meta="$1 · ${USER:-$(id -un)}@$HOST${branch:+ · $branch}${sha:+ $sha}"
+  meta="$1 · $PURPOSE · ${USER:-$(id -un)}@$HOST${branch:+ · $branch}${sha:+ $sha}"
   [ "$DRY" = 0 ] || badge="  dry run"
   # Too long: drop "user@" before cutting into the branch and commit.
-  [ "${#meta}" -le $((inner - 14 - ${#badge})) ] || meta="$1 · $HOST${branch:+ · $branch}${sha:+ $sha}"
+  [ "${#meta}" -le $((inner - 14 - ${#badge})) ] || meta="$1 · $PURPOSE · $HOST${branch:+ · $branch}${sha:+ $sha}"
   fit "$meta" $((inner - 14 - ${#badge}))
   meta=$FIT
   printf -v gap '%*s' $((inner - 14 - ${#meta} - ${#badge})) ''
@@ -666,8 +683,52 @@ draw_box() {
 # ---- log, live detail and results of one stage ----
 
 strip_ansi() { sed $'s/\033\\[[0-9;?]*[A-Za-z]//g; s/\r$//'; }
-stage_out() { tail -c +"$((LOG_OFF + 1))" "$LOG"; }
+
+stage_out() {
+  [ "$STAGE_START" -gt 0 ] || return 0
+  if [ "$STAGE_END" -gt 0 ]; then
+    [ "$STAGE_END" -ge "$STAGE_START" ] || return 0
+    sed -n "${STAGE_START},${STAGE_END}p" "$LOG"
+  else
+    sed -n "${STAGE_START},\$p" "$LOG"
+  fi
+}
+
 stage_lines() { stage_out | sed $'s/\033\\[[0-9;?]*[A-Za-z]//g; s/\r$//; /^[[:space:]]*$/d'; }
+
+# Map mise's 'mise bootstrap: <section>' headers into TUI stage labels. Unknown future
+# stages still surface by their first word instead of being silently dropped.
+stage_for_header() { # stage_for_header <header-body> -> MAPPED_STAGE (empty = ignore)
+  MAPPED_STAGE=""
+  # shellcheck disable=SC2016 # literal backticks in mise's `running `bootstrap` task` header
+  case $1 in
+    "accounts" | "xcode command line tools" | "package plugins" | "system packages" | "upgrading packages" | "plugin packages")
+      MAPPED_STAGE=packages ;;
+    "system files" | "system files (pre-packages)" | "ssh" | "system services" | "user services" | "firewall" | "compose projects")
+      MAPPED_STAGE=system ;;
+    "repos" | "dotfiles" | "dotfile edits" | "pruning dotfiles")
+      MAPPED_STAGE=dotfiles ;;
+    "shell activation" | "system defaults" | "login items" | "launchd agents" | "launchd daemons" | "systemd user services" | "login shell")
+      MAPPED_STAGE=shell ;;
+    "tools" | "upgrading tools" | "tools for other accounts")
+      MAPPED_STAGE=tools ;;
+    "settings")
+      MAPPED_STAGE=settings ;;
+    'running `bootstrap` task')
+      MAPPED_STAGE=modules ;;
+    "follow-up"* | "linked "* | *" skipped"* | "not running "* | "remove "* | "template config "* | "edit for config "* | "edited config "*)
+      MAPPED_STAGE="" ;;
+    *)
+      MAPPED_STAGE=${1%% *}
+      ;;
+  esac
+}
+
+update_osc_progress() {
+  local pct=$((STAGE_INDEX * 100 / STAGE_TOTAL))
+  [ "$pct" -le 95 ] || pct=95
+  osc "1;$pct"
+}
 
 # live_detail <stage> -> DETAIL: the latest log line, or "<module> (k of N)" while modules run
 live_detail() {
@@ -681,23 +742,22 @@ live_detail() {
     return 0
   fi
   while IFS= read -r line; do
+    case $line in
+      "" | "mise bootstrap:"*) continue ;;
+    esac
     [ -z "${line//[[:space:]]/}" ] || DETAIL=${line#mise }
   done < <(stage_out | tail -n 5 | strip_ansi)
   return 0
 }
 
-spin() { # spin <label>: animate until CHILD exits; no-op without a terminal
+spin() { # spin <label> <detail>: animate until CHILD exits; no-op without a terminal
   [ "$ANIM" = 1 ] || return 0
-  local i=0 detail=""
+  local i=0
   printf '\033[?25l'
   while kill -0 "$CHILD" 2>/dev/null; do
-    if [ $((i % 3)) -eq 0 ]; then
-      if [ -n "${2:-}" ]; then DETAIL=$2; else live_detail "$1"; fi
-      detail=$DETAIL
-    fi
     now_ms
     fmt_time $((NOW - T0))
-    stage_row "$C_MAUVE" "${FRAMES[$((i % 10))]}" "$1" "$detail" "$FMT"
+    stage_row "$C_MAUVE" "${FRAMES[$((i % 10))]}" "$1" "${2:-}" "$FMT"
     printf '\r\033[K%s' "$ROW"
     sleep 0.1
     i=$((i + 1))
@@ -705,61 +765,106 @@ spin() { # spin <label>: animate until CHILD exits; no-op without a terminal
   printf '\033[?25h'
 }
 
-# mise_stage <label> <parts>: one 'mise bootstrap --only <parts>' with all output in the log
-mise_stage() {
-  local rc=0 a
-  {
-    printf '\n$ mise bootstrap --yes --only %s' "$2"
-    for a in ${PASS[@]+"${PASS[@]}"}; do printf ' %s' "$a"; done
-    printf '\n'
-  } >>"$LOG"
-  LOG_OFF=$(($(wc -c <"$LOG")))
-  mise_in_context bootstrap --yes --only "$2" ${PASS[@]+"${PASS[@]}"} </dev/null >>"$LOG" 2>&1 &
-  CHILD=$!
-  spin "$1"
-  wait "$CHILD" || rc=$?
-  CHILD=""
-  return "$rc"
+# scan_log <final>: advance LOG_SCAN across complete lines in $LOG, closing finished stages
+# as new 'mise bootstrap: <section>' headers appear.
+scan_log() {
+  local final=${1:-0} total lineno clean
+  total=$(wc -l <"$LOG")
+  total=${total// /}
+  if [ "$final" = 1 ] && [ -s "$LOG" ] && [ -n "$(tail -c 1 "$LOG" 2>/dev/null || true)" ]; then
+    printf '\n' >>"$LOG"
+    total=$((total + 1))
+  fi
+  [ "$total" -gt "$LOG_SCAN" ] || return 0
+  lineno=$LOG_SCAN
+  while IFS= read -r clean; do
+    lineno=$((lineno + 1))
+    case $clean in
+      "mise bootstrap: "*)
+        stage_for_header "${clean#mise bootstrap: }"
+        if [ -n "$MAPPED_STAGE" ] && [ "$MAPPED_STAGE" != "$CUR_STAGE" ]; then
+          if [ -n "$CUR_STAGE" ]; then
+            STAGE_END=$((lineno - 1))
+            now_ms
+            fmt_time $((NOW - T0))
+            stage_ok "$CUR_STAGE" "$FMT"
+            STAGE_INDEX=$((STAGE_INDEX + 1))
+            update_osc_progress
+          fi
+          CUR_STAGE=$MAPPED_STAGE
+          STAGE_START=$lineno
+          STAGE_END=0
+          now_ms
+          T0=$NOW
+        fi
+        ;;
+    esac
+  done < <(sed -n "$((LOG_SCAN + 1)),${total}p" "$LOG" | strip_ansi)
+  LOG_SCAN=$total
+}
+
+spin_bootstrap() { # animate live stage rows while a single 'mise bootstrap' runs
+  [ "$ANIM" = 1 ] || return 0
+  local i=0 detail="" label=""
+  printf '\033[?25l'
+  while kill -0 "$CHILD" 2>/dev/null; do
+    scan_log 0
+    if [ $((i % 3)) -eq 0 ]; then
+      if [ -n "$CUR_STAGE" ]; then
+        live_detail "$CUR_STAGE"
+        detail=$DETAIL
+      else
+        detail="starting"
+      fi
+    fi
+    label=${CUR_STAGE:-bootstrap}
+    now_ms
+    fmt_time $((NOW - T0))
+    stage_row "$C_MAUVE" "${FRAMES[$((i % 10))]}" "$label" "$detail" "$FMT"
+    printf '\r\033[K%s' "$ROW"
+    sleep 0.1
+    i=$((i + 1))
+  done
+  printf '\033[?25h'
 }
 
 # The user part runs `chsh -s`, which may ask for a password. When the login shell has to
-# change, run that stage on the terminal, without the spinner, so the prompt is seen.
+# change, apply it on the terminal before the main captured bootstrap so the prompt is seen.
 shell_needs_chsh() {
-  local state
-  state=$(mise_in_context bootstrap user status ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} 2>/dev/null | awk 'NR == 1 { print $NF }')
+  local state=""
+  if [ -s "$INFO/status.json" ] && command -v jq >/dev/null 2>&1; then
+    state=$(jq -r '.login_shell.state // ""' "$INFO/status.json" 2>/dev/null || true)
+  else
+    state=$(mise_in_context bootstrap user status ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} 2>/dev/null | awk 'NR == 1 { print $NF }')
+  fi
   [ -n "$state" ] && [ "$state" != set ] && [ "$state" != skipped ]
 }
 
-mise_stage_attended() { # mise_stage_attended <label> <parts>
+ensure_login_shell() {
   local rc=0
-  printf '\n$ mise bootstrap --yes --only %s (on the terminal, not logged)\n' "$2" >>"$LOG"
-  LOG_OFF=$(($(wc -c <"$LOG")))
-  step run "$1" "chsh may ask for your password"
-  mise_in_context bootstrap --yes --only "$2" ${PASS[@]+"${PASS[@]}"} || rc=$?
-  return "$rc"
-}
-
-# Permission entries on files that merges create in the first pass apply only on a second one.
-dotfiles_converged() {
-  mise_in_context dot status --missing ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} >/dev/null 2>&1
+  [ "$DRY" = 0 ] && wants_part user && shell_needs_chsh || return 0
+  printf '\n$ mise bootstrap user apply --yes (on the terminal, not logged)\n' >>"$LOG"
+  step run shell "chsh may ask for your password"
+  mise_in_context bootstrap user apply --yes ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    step fail shell "failed (exit $rc)"
+    return "$rc"
+  fi
 }
 
 add_extra() { EXTRA+=("$1"); }
 add_warn() { WARNS+=("$1"$'\t'"$2"); }
+add_info() { INFOS+=("$1"$'\t'"$2"); }
 
-# gather_info: a few read-only mise queries, in parallel, for the result texts (cosmetic; may fail)
+# gather_info: at most two read-only mise queries in parallel for counts/tasks (cosmetic; may fail)
 gather_info() {
   INFO=$STATE_DIR/info
   rm -rf "$INFO"
   mkdir -p "$INFO"
   (
     mise_in_context tasks ls --name-only ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} >"$INFO/tasks" 2>/dev/null &
-    if [ "$DRY" = 0 ]; then
-      mise_in_context ls --missing ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} >"$INFO/missing" 2>/dev/null &
-      if command -v jq >/dev/null 2>&1; then
-        mise_in_context bootstrap plan --json ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} >"$INFO/plan.json" 2>/dev/null &
-        mise_in_context dot status --json ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} >"$INFO/dot.json" 2>/dev/null &
-      fi
+    if [ "$DRY" = 0 ] && command -v jq >/dev/null 2>&1; then
+      mise_in_context bootstrap status --json ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} >"$INFO/status.json" 2>/dev/null &
     fi
     wait
   ) </dev/null &
@@ -788,84 +893,114 @@ plural() { # plural <n> <word>
 result_packages() {
   local line present changed names more=""
   # shellcheck disable=SC2016 # jq variables, not shell
-  line=$(jq_tsv "$INFO/plan.json" '[.resources[] | select(.id.kind == "package")] as $p
-    | [$p[] | select(.action != "noop")] as $c
-    | [($p | length) - ($c | length), ($c | length), ($c | map(.id.name | sub("^[^:]*:"; "")) | .[:3] | join(", "))]') || return 0
+  line=$(jq_tsv "$INFO/status.json" '[(.packages // {} | to_entries[] | .value.packages // [])[]] as $p
+    | [$p[] | select(.state != "installed")] as $c
+    | [($p | length) - ($c | length), ($c | length), ($c | map(.package | sub("^[^:]*:"; "")) | .[:3] | join(", "))]') || return 0
   IFS=$'\t' read -r present changed names <<<"$line" || true
   [ "${present:-x}" -ge 0 ] 2>/dev/null || return 0
   [ "$changed" -le 3 ] || more=", …"
   RESULT=""
   [ "$present" -eq 0 ] || RESULT="$present present"
   [ "$changed" -eq 0 ] || RESULT="${RESULT:+$RESULT · }$changed installed: $names$more"
+  if [ "$UPGRADE_MODE" = 1 ] && stage_lines | grep -q '^mise bootstrap: upgrading packages$'; then
+    RESULT="${RESULT:+$RESULT · }upgraded"
+  fi
   RESULT=${RESULT:-done}
 }
 
 result_system() {
-  local line same changed
+  local line total files_len changed same noun=resource
   # shellcheck disable=SC2016
-  line=$(jq_tsv "$INFO/plan.json" '[.resources[] | select(.id.kind == "file")] as $f
-    | [$f[] | select(.action != "noop")] as $c
-    | [($f | length) - ($c | length), ($c | length)]') || return 0
-  IFS=$'\t' read -r same changed <<<"$line" || true
-  [ "${same:-x}" -ge 0 ] 2>/dev/null || return 0
+  line=$(jq_tsv "$INFO/status.json" '[(.files // [])[], (.ssh // [])[], (.services // [])[], (.user_services // [])[], (.firewall // [])[], (.compose // [])[]] as $r
+    | [($r | length), ((.files // []) | length), ([$r[] | select(.action != "noop")] | length)]') || return 0
+  IFS=$'\t' read -r total files_len changed <<<"$line" || true
+  [ "${total:-x}" -ge 0 ] 2>/dev/null || return 0
+  same=$((total - changed))
+  [ "$files_len" -ne "$total" ] || noun="file"
   RESULT=""
-  [ "$same" -eq 0 ] || RESULT="$(plural "$same" file) unchanged"
+  [ "$same" -eq 0 ] || RESULT="$(plural "$same" "$noun") unchanged"
   [ "$changed" -eq 0 ] || RESULT="${RESULT:+$RESULT · }$changed updated"
   RESULT=${RESULT:-done}
 }
 
 result_dotfiles() {
-  local line same changed
+  local line same changed repo_same repo_changed
   # shellcheck disable=SC2016
-  line=$(jq_tsv "$INFO/dot.json" '[(.files // [])[], (.edits // [])[]] as $e
-    | [$e[] | select((.state == "applied" or .state == "absent" or .state == "tracked") | not)] as $p
-    | [($e | length) - ($p | length), ($p | length)]') || return 0
-  IFS=$'\t' read -r same changed <<<"$line" || true
+  line=$(jq_tsv "$INFO/status.json" '[(.dotfiles.files // [])[], (.dotfiles.edits // [])[]] as $e
+    | [$e[] | select((.state == "applied" or .state == "absent" or .state == "tracked") | not)] as $pe
+    | (.repos // []) as $r
+    | [$r[] | select(.state != "current")] as $pr
+    | [($e | length) - ($pe | length), ($pe | length), ($r | length) - ($pr | length), ($pr | length)]') || return 0
+  IFS=$'\t' read -r same changed repo_same repo_changed <<<"$line" || true
   [ "${same:-x}" -ge 0 ] 2>/dev/null || return 0
   RESULT=""
   [ "$same" -eq 0 ] || RESULT="$same in place"
   [ "$changed" -eq 0 ] || RESULT="${RESULT:+$RESULT · }$changed updated"
+  if [ "$repo_changed" -gt 0 ]; then
+    RESULT="${RESULT:+$RESULT · }$(plural "$repo_changed" repo) updated"
+  elif [ "$repo_same" -gt 0 ]; then
+    RESULT="${RESULT:+$RESULT · }$(plural "$repo_same" repo)"
+  fi
   RESULT=${RESULT:-done}
 }
 
 result_shell() {
   local line word shell=""
-  while IFS= read -r line; do
-    case $line in *login_shell*)
-      for word in $line; do
-        case $word in /*) shell=${word##*/} ;; esac
-      done
-      ;;
-    esac
-  done < <(stage_lines)
+  if [ -s "$INFO/status.json" ] && command -v jq >/dev/null 2>&1; then
+    shell=$(jq -r '.login_shell.shell // ""' "$INFO/status.json" 2>/dev/null || true)
+    shell=${shell##*/}
+  fi
+  if [ -z "$shell" ]; then
+    while IFS= read -r line; do
+      case $line in *login_shell*)
+        for word in $line; do
+          case $word in /*) shell=${word##*/} ;; esac
+        done
+        ;;
+      esac
+    done < <(stage_lines)
+  fi
   RESULT="done"
   if [ -n "$shell" ]; then RESULT="login shell $shell"; fi
 }
 
-result_tools() { # tools mise reported as missing before the stage were installed by it
-  local name n=0 names="" more=""
-  while read -r name _; do
-    [ -n "$name" ] || continue
-    n=$((n + 1))
-    if [ "$n" -le 3 ]; then names="$names${names:+, }$name"; fi
-  done <"$INFO/missing" 2>/dev/null || true
-  [ "$n" -le 3 ] || more=", …"
-  if [ "$n" -eq 0 ]; then RESULT="all current"; else RESULT="$n installed: $names$more"; fi
+result_tools() {
+  local line installed missing names more=""
+  # shellcheck disable=SC2016
+  line=$(jq_tsv "$INFO/status.json" '(.tools // []) as $t
+    | [$t[] | select(.installed != true)] as $m
+    | [($t | length) - ($m | length), ($m | length), ($m | map(.tool) | .[:3] | join(", "))]') || return 0
+  IFS=$'\t' read -r installed missing names <<<"$line" || true
+  [ "${installed:-x}" -ge 0 ] 2>/dev/null || return 0
+  [ "$missing" -le 3 ] || more=", …"
+  if [ "$missing" -gt 0 ]; then
+    RESULT="$missing installed: $names$more"
+  elif [ "$installed" -gt 0 ]; then
+    RESULT="all current"
+  else
+    RESULT="done"
+  fi
+  if [ "$UPGRADE_MODE" = 1 ] && stage_lines | grep -q '^mise bootstrap: upgrading tools$'; then
+    RESULT="${RESULT:+$RESULT · }upgraded"
+  fi
 }
 
-# Task headers and bodies from 'mise run': ran/skipped counts plus the first fail-soft
-# message ("... skipped"/"... skipping") per task.
+# Task headers and bodies from 'mise run': ran/skipped counts plus the first output line
+# per task (advisories as yellow warnings, other changes as subtle info).
 result_modules() {
   local kind a b ran=0 skipped=0
   while IFS=$'\t' read -r kind a b; do
     case $kind in
       W) add_warn "$a" "${b#"$a": }" ;;
+      I) add_info "$a" "${b#"$a": }" ;;
       S)
         ran=$a
         skipped=$b
         ;;
     esac
   done < <(stage_lines | awk '
+    /^Finished in / || /^bootstrap: follow-up/ { name = ""; next }
+    /^\[bootstrap\] / { next }
     /^\[bootstrap:[^]]+\] / {
       name = $0; sub(/^\[bootstrap:/, "", name); sub(/\].*/, "", name)
       rest = $0; sub(/^\[bootstrap:[^]]+\] /, "", rest)
@@ -874,7 +1009,13 @@ result_modules() {
       $0 = rest
     }
     /^mise / { next }
-    name != "" && !(name in seen) && /skipped|skipping/ { seen[name] = 1; print "W\t" name "\t" $0 }
+    name != "" && !(name in seen) {
+      seen[name] = 1
+      if ($0 ~ /(skipped|skipping|failed|running|not in |Reload|unchanged|locked|not found|unavailable|not authenticated|not enabled|preserving|cannot|could not)/)
+        print "W\t" name "\t" $0
+      else
+        print "I\t" name "\t" $0
+    }
     END { print "S\t" ran + 0 "\t" skipped + 0 }')
   RESULT="done"
   if [ $((ran + skipped)) -gt 0 ]; then RESULT="$ran ran"; fi
@@ -888,7 +1029,7 @@ dry_changes() {
   local line
   while IFS= read -r line; do
     case $line in
-      "mise bootstrap:"* | "[bootstrap]"* | "mise WARN"*) ;;
+      "mise bootstrap:"* | "[bootstrap]"* | "mise WARN"* | "bootstrap: follow-up"*) ;;
       *"⇢ "*) printf '%s\n' "${line#mise }" ;;
       "mise "* | *"(if changed)") ;;
       *) printf '%s\n' "$line" ;;
@@ -935,8 +1076,8 @@ result_dry() {
   esac
 }
 
-stage_result() { # stage_result <stage> -> RESULT, EXTRA, WARNS
-  RESULT="done" EXTRA=() WARNS=()
+stage_result() { # stage_result <stage> -> RESULT, EXTRA, WARNS, INFOS
+  RESULT="done" EXTRA=() WARNS=() INFOS=()
   if [ "$DRY" = 1 ]; then
     result_dry "$1"
     return 0
@@ -961,6 +1102,12 @@ stage_ok() { # stage_ok <stage> <elapsed>
     fit "$line" $((RIGHT - 10))
     printf '        %s%s%s\n' "$C_OVR" "$FIT" "$RST"
   done
+  for line in ${INFOS[@]+"${INFOS[@]}"}; do
+    name=${line%%$'\t'*}
+    msg=${line#*$'\t'}
+    stage_row "$C_BLUE" '·' "$name" "$msg" ""
+    row_out
+  done
   for line in ${WARNS[@]+"${WARNS[@]}"}; do
     name=${line%%$'\t'*}
     msg=${line#*$'\t'}
@@ -978,13 +1125,16 @@ stage_failed() { # stage_failed <stage> <status> <elapsed>
 
 # ---- sudo ----
 
-# prime_sudo <parts>: ask for the password up front, visibly, so no spinner hides a prompt.
+# prime_sudo: ask for the password up front, visibly, so no spinner hides a prompt.
 prime_sudo() {
-  local part need=0
-  local IFS=,
-  for part in $1; do
-    case $SUDO_PARTS in *" $part "*) need=1 ;; esac
-  done
+  local part need=1
+  if [ -n "$ONLY" ]; then
+    need=0
+    local IFS=,
+    for part in $ONLY; do
+      case $NO_SUDO_PARTS in *" $part "*) ;; *) need=1 ;; esac
+    done
+  fi
   [ "$need" = 1 ] && [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 || return 0
   sudo -n true 2>/dev/null && return 0
   step run sudo "password needed for system changes"
@@ -1078,69 +1228,54 @@ ui_footer() { # ui_footer <status>
   fi
 }
 
-run_stages() {
-  local stage parts stages=() all="" i=0 n rc=0
-  for stage in $STAGES; do
-    select_parts "$stage"
-    parts=$SELECTED
-    [ -z "$parts" ] || stages+=("$stage:$parts")
-  done
-  n=${#stages[@]}
-  if [ "$n" -eq 0 ]; then
-    step warn stages "nothing selected"
-    return 0
-  fi
-  for stage in ${stages[@]+"${stages[@]}"}; do all="$all,${stage#*:}"; done
-  [ "$DRY" = 1 ] || prime_sudo "$all"
+run_bootstrap() {
+  local rc=0 a base_line
+  [ "$DRY" = 1 ] || prime_sudo
   gather_info
-  for stage in ${stages[@]+"${stages[@]}"}; do
-    ui_run_stage "${stage%%:*}" "${stage#*:}" "$i" "$n" || rc=$?
-    [ "$rc" -eq 0 ] || return "$rc"
-    i=$((i + 1))
-  done
-}
+  ensure_login_shell || return $?
 
-# select_parts <stage> -> SELECTED: the stage's parts (mise's own order) after --only/--skip
-select_parts() {
-  local part all
-  local IFS=,
-  case $1 in
-    packages) all=accounts,plugins,packages ;;
-    system) all=files,services,firewall,compose ;;
-    dotfiles) all=repos,dotfiles ;;
-    shell) all=mise-shell-activate,macos-defaults,macos-launchd-agents,linux-systemd-units,user ;;
-    tools) all=tools ;;
-    modules) all=task,final-hook ;;
-  esac
-  SELECTED=""
-  for part in $all; do
-    if [ -n "$ONLY" ] && ! in_list "$ONLY" "$part"; then continue; fi
-    if in_list "$SKIP" "$part"; then continue; fi
-    SELECTED="$SELECTED${SELECTED:+,}$part"
-  done
-}
+  {
+    printf '\n$ mise bootstrap --yes'
+    for a in ${PASS[@]+"${PASS[@]}"}; do printf ' %s' "$a"; done
+    printf '\n'
+  } >>"$LOG"
+  base_line=$(wc -l <"$LOG")
+  LOG_SCAN=${base_line// /}
+  STAGE_START=$((LOG_SCAN + 1))
+  STAGE_END=0
+  CUR_STAGE=""
+  STAGE_INDEX=0
+  STAGE_TOTAL=6
+  if [ -n "$ONLY" ]; then
+    local parts_n=0 _p IFS=,
+    for _p in $ONLY; do parts_n=$((parts_n + 1)); done
+    [ "$parts_n" -eq 0 ] || STAGE_TOTAL=$parts_n
+  fi
 
-ui_run_stage() { # ui_run_stage <stage> <parts> <index> <total>
-  local rc=0
-  osc "1;$(($3 * 100 / $4))"
+  osc "1;0"
   now_ms
   T0=$NOW
-  if [ "$1" = shell ] && [ "$DRY" = 0 ] && shell_needs_chsh; then
-    mise_stage_attended "$1" "$2" || rc=$?
-  else
-    mise_stage "$1" "$2" || rc=$?
-  fi
-  if [ "$rc" -eq 0 ] && [ "$1" = dotfiles ] && [ "$DRY" = 0 ] && ! dotfiles_converged; then
-    mise_stage "$1" "$2" || rc=$?
-  fi
+  mise_in_context bootstrap --yes ${PASS[@]+"${PASS[@]}"} </dev/null >>"$LOG" 2>&1 &
+  CHILD=$!
+  spin_bootstrap
+  wait "$CHILD" || rc=$?
+  CHILD=""
+  scan_log 1
   now_ms
   fmt_time $((NOW - T0))
   if [ "$rc" -ne 0 ]; then
-    stage_failed "$1" "$rc" "$FMT"
+    STAGE_END=0
+    stage_failed "${CUR_STAGE:-bootstrap}" "$rc" "$FMT"
     return "$rc"
   fi
-  stage_ok "$1" "$FMT"
-  osc "1;$((($3 + 1) * 100 / $4))"
+  if [ -n "$CUR_STAGE" ]; then
+    STAGE_END=0
+    stage_ok "$CUR_STAGE" "$FMT"
+  else
+    step warn stages "nothing to apply"
+  fi
+  osc "1;100"
+  return 0
 }
 
 # ---- main ----
@@ -1211,9 +1346,16 @@ if [ "$purpose_operation" = 1 ]; then
   exit 0
 fi
 requested_dry=0
+requested_update=0
 for arg in "$@"; do
-  case $arg in -n | --dry-run) requested_dry=1 ;; esac
+  case $arg in
+    -n | --dry-run) requested_dry=1 ;;
+    --update | --upgrade) requested_update=1 ;;
+  esac
 done
+if [ "$requested_dry" = 0 ] && [ "$requested_update" = 1 ]; then
+  export DOTFILES_UPDATE=1
+fi
 if use_ui "$@"; then UI=1; fi
 DRY=$requested_dry
 collect_config_args "$@"
@@ -1230,7 +1372,10 @@ if [ "$DRY" = 1 ]; then
   done
 fi
 if [ "$DRY" = 1 ]; then prepare_preview "$profile"; fi
-if [ "$UI" = 1 ]; then ui_init "$profile" "$@"; fi
+if [ "$UI" = 1 ]; then
+  ui_init "$profile" "$@"
+  [ -z "$PREVIEW_NOTICE" ] || step ok preview "$PREVIEW_NOTICE"
+fi
 if [ "$DRY" = 0 ]; then
   install_prerequisites "$profile"
   sync_repo
@@ -1252,6 +1397,6 @@ fi
 if [ "$FORCE_PREVIEW" = 1 ]; then PASS+=(--force-dotfiles); fi
 
 status=0
-run_stages || status=$?
+run_bootstrap || status=$?
 ui_footer "$status"
 exit "$status"

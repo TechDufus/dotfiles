@@ -9,7 +9,7 @@
 "~/.cursor/skills/verification" = { source = "skills/verification" }
 
 # cli-config.json also stores auth and machine-local cache, so it is merged, never linked.
-"~/.cursor/cli-config.json/managed" = { source = "cli-config.json", merge = true }
+"~/.cursor/cli-config.json/managed" = { source = "cli-config.json", merge = true, permissions = "0600" }
 "~/.cursor/cli-config.json" = { permissions = "0600" }
 
 [tasks."bootstrap:cursor"]

@@ -15,53 +15,40 @@ nap() { sleep "$(awk -v s="$1" -v k="$speed" 'BEGIN { printf "%.2f", s * k }')";
 
 case ${1:-} in
   --version)
-    echo "2026.10.12 linux-x64 (2026-10-16)"
+    echo "2026.12.5 linux-x64 (2026-12-07)"
     exit 0
     ;;
 esac
 
 case "${1:-} ${2:-}" in
   "tasks ls") cat "$fx/tasks"; exit 0 ;;
-  "ls --missing") nap 0.3; cat "$fx/missing"; exit 0 ;;
-  "bootstrap plan") nap 0.4; cat "$fx/plan.json"; exit 0 ;;
+  "bootstrap status") nap 0.5; cat "$fx/status.json"; exit 0 ;;
   "bootstrap user") echo "/usr/bin/zsh  /usr/bin/zsh  set"; exit 0 ;;
-  "dot status")
-    case " $* " in *" --json "*) nap 0.5; cat "$fx/dot.json" ;; esac
-    exit 0
-    ;;
   "dot apply") exit 0 ;;
 esac
 
-# mise bootstrap --yes --only <parts> [--dry-run ...]
-only="" prev="" dry=0
+# Single 'mise bootstrap --yes [--dry-run ...]' run streaming every stage in order.
+[ "${1:-}" = bootstrap ] || exit 0
+dry=0
 for a in "$@"; do
-  [ "$prev" != --only ] || only=$a
   [ "$a" != --dry-run ] || dry=1
-  prev=$a
 done
-[ -n "$only" ] || exit 0
 
-case $only in
-  accounts,plugins,packages) stage=packages secs=2.6 dry_secs=0.7 ;;
-  files,services,firewall,compose) stage=system secs=0.9 dry_secs=0.5 ;;
-  repos,dotfiles) stage=dotfiles secs=2.1 dry_secs=1.3 ;;
-  mise-shell-activate,*) stage=shell secs=0.6 dry_secs=0.4 ;;
-  tools) stage=tools secs=7.8 dry_secs=1.6 ;;
-  task,final-hook) stage=modules secs=9.4 dry_secs=0.6 ;;
-  *) echo "stub mise: unknown parts $only" >&2; exit 2 ;;
-esac
-
-if [ "$dry" = 1 ]; then
-  nap "$dry_secs"
-  cat "$fx/dry-$stage.txt"
-  exit 0
-fi
-
-if [ "${STUB_FAIL_STAGE:-}" = "$stage" ]; then
-  nap 5.2
-  cat "$fx/fail-$stage.txt"
-  exit 1
-fi
-cat "$fx/apply-$stage.txt"
-nap "$secs"
+for spec in packages:2.6:0.7 system:0.9:0.5 dotfiles:2.1:1.3 shell:0.6:0.4 tools:7.8:1.6 modules:9.4:0.6; do
+  stage=${spec%%:*}
+  rest=${spec#*:}
+  secs=${rest%%:*}
+  dry_secs=${rest#*:}
+  if [ "$dry" = 1 ]; then
+    cat "$fx/dry-$stage.txt"
+    nap "$dry_secs"
+  elif [ "${STUB_FAIL_STAGE:-}" = "$stage" ]; then
+    cat "$fx/fail-$stage.txt"
+    nap 5.2
+    exit 1
+  else
+    cat "$fx/apply-$stage.txt"
+    nap "$secs"
+  fi
+done
 exit 0

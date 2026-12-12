@@ -111,17 +111,23 @@ class Sandbox:
         shutil.copy2(HERE / "stub-sudo", self.bin / "sudo")
         shutil.copy2(WALLPAPER, self.root / WALLPAPER.name)  # every scene's <image href>
         shutil.copytree(HERE / "fixtures", self.fixtures)
-        self._craft_plan()
+        self._craft_status()
         self._write_zshrc()
 
-    def _craft_plan(self) -> None:
-        """Real `mise bootstrap plan` data, with one package marked missing so the
-        packages row shows an install (the only crafted number besides the tool list)."""
-        plan = json.loads((self.fixtures / "plan.json").read_text())
-        for res in plan["resources"]:
-            if res["id"]["name"] == "pacman:lazygit":
-                res["action"] = "create"
-        (self.fixtures / "plan.json").write_text(json.dumps(plan))
+    def _craft_status(self) -> None:
+        """Real `mise bootstrap status --json` data, with one package and two tools marked
+        missing so the packages and tools rows show installs matching the apply fixtures."""
+        status = json.loads((self.fixtures / "status.json").read_text())
+        for mgr in status.get("packages", {}).values():
+            for pkg in mgr.get("packages", []):
+                if pkg.get("package") in ("lazygit", "pacman:lazygit"):
+                    pkg["state"] = "missing"
+        status["tools"] = [
+            {"tool": "actionlint", "installed": False},
+            {"tool": "cosign", "installed": False},
+            *status.get("tools", []),
+        ]
+        (self.fixtures / "status.json").write_text(json.dumps(status))
 
     def make_clone(self, behind: int) -> None:
         """origin.git holds HEAD as main; the clone sits `behind` commits back with origin/main as upstream."""
@@ -285,23 +291,6 @@ class Capture:
         out.grid, out.rows = self.grid[:rows], rows
         return out
 
-    def drop_wrapped_notice(self, prefix: str) -> "Capture":
-        """Remove a one-off plain-text notice that is wider than the 80-column UI (and so wraps in
-        this pane) together with its wrapped continuation. Only the dry run prints one, before
-        the UI starts: "dotfiles: previewing local modules; no setup, pull, or conflict moves
-        (mise may evaluate config templates and update metadata, state and caches)"."""
-        texts = self.lines()
-        start = next((i for i, t in enumerate(texts) if t.startswith(prefix)), None)
-        if start is None:
-            raise RenderError(f"notice {prefix!r} not found on screen")
-        end = start
-        while end < len(texts) and texts[end].strip():
-            end += 1
-        del self.grid[start:end]
-        self.rows -= end - start
-        x, y, vis = self.cursor
-        self.cursor = (x, y - (end - start), vis)
-        return self
 
 
 def zsh_pane(sb: Sandbox, name: str, cols: int, rows: int, cwd: Path | None = None, **env: str) -> None:
@@ -714,7 +703,7 @@ def build_demo(sb: Sandbox, frames: list[tuple[float, Capture]], out: Path) -> P
 
 
 def build_standalone(sb: Sandbox, outs: dict[str, Path]) -> list[Path]:
-    dry = cli_capture(sb, "dry", "dotfiles --dry-run", 46, behind=0).drop_wrapped_notice("dotfiles: previewing local modules")
+    dry = cli_capture(sb, "dry", "dotfiles --dry-run", 46, behind=0)
     fail = cli_capture(sb, "fail", "dotfiles", 46, behind=3, fail_stage="tools")
     return [rasterize(svg, key, sb, outs[key]) for svg, key in zip(standalone_svg([dry, fail]), ("dry-run", "failure"))]
 

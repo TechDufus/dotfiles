@@ -27,7 +27,7 @@ if [ -n "${STUB_EXPECT_CWD:-}" ] && [ "$PWD" != "$STUB_EXPECT_CWD" ]; then
   exit 15
 fi
 if [ "$1" = --version ]; then
-  cat "$MISE_VERSION_FILE" 2>/dev/null || echo "2026.10.6 linux-x64 (2026-10-09)"
+  cat "$MISE_VERSION_FILE" 2>/dev/null || echo "2026.12.5 linux-x64 (2026-12-07)"
   exit 0
 fi
 if [ -n "${MISE_CONFIG_DIR:-}" ]; then
@@ -48,13 +48,20 @@ if [ -n "${MISE_CONFIG_DIR:-}" ]; then
 fi
 case "$1 $2" in
   "tasks ls") printf 'bootstrap\nbootstrap:alpha\nbootstrap:beta\nbootstrap:secrets\ntest:base\n'; exit 0 ;;
-  "ls --missing") exit 0 ;;
-  "bootstrap plan") echo "${STUB_PLAN_JSON:-{\}}"; exit 0 ;;
-  "bootstrap user") echo "/usr/bin/zsh  /bin/bash  ${STUB_SHELL_STATE:-set}"; exit 0 ;;
-  "dot status")
-    case " $* " in *" --json "*) echo '{"files":[],"edits":[]}'; exit 0 ;; esac
-    n=$(cat "$STUB_DOT_COUNT_FILE" 2>/dev/null || echo 0)
-    if [ "$n" -gt 0 ]; then echo $((n - 1)) >"$STUB_DOT_COUNT_FILE"; exit 1; fi
+  "bootstrap status")
+    if [ -n "${STUB_STATUS_JSON+x}" ]; then
+      echo "$STUB_STATUS_JSON"
+    else
+      echo '{"packages":{},"files":[],"ssh":[],"services":[],"user_services":[],"firewall":[],"compose":[],"repos":[],"dotfiles":{"files":[],"edits":[]},"login_shell":{"shell":"/usr/bin/zsh","state":"'"${STUB_SHELL_STATE:-set}"'"},"tools":[]}'
+    fi
+    exit 0
+    ;;
+  "bootstrap user")
+    if [ "${3:-}" = apply ]; then
+      echo "$*" >>"$MISE_CALLS_FILE"
+      exit "${STUB_CHSH_RC:-0}"
+    fi
+    echo "/usr/bin/zsh  /bin/bash  ${STUB_SHELL_STATE:-set}"
     exit 0
     ;;
   "dot apply")
@@ -73,24 +80,85 @@ case "$1 $2" in
     ;;
 esac
 printf '%s\n' "$@" >"$MISE_ARGV_FILE"
+printf '%s\n' "${DOTFILES_UPDATE:-}" >"$MISE_UPDATE_FILE"
 echo "$*" >>"$MISE_CALLS_FILE"
-[ -z "${STUB_BOOTSTRAP_RC:-}" ] || exit "$STUB_BOOTSTRAP_RC"
-only="" prev="" dry=0
-for a in "$@"; do
-  [ "$prev" != --only ] || only=$a
-  [ "$a" != --dry-run ] || dry=1
-  prev=$a
-done
-[ -n "$only" ] || exit 0
-echo "mise bootstrap: stub $only"
-if [ "$only" = "${STUB_FAIL_ONLY:-}" ]; then echo "stub: boom in $only"; exit 3; fi
-if [ "$dry" = 1 ]; then
-  case $only in
-    accounts,plugins,packages) printf 'mise pacman: 3 package(s) already installed\nsudo pacman -S --noconfirm --needed -- cowsay\n' ;;
-    tools) echo 'mise npm:left-pad@1.3.0 ⇢ would install' ;;
-  esac
+if [ -n "${STUB_FAIL_EARLY:-}" ]; then
+  echo "$STUB_FAIL_EARLY"
+  exit "${STUB_BOOTSTRAP_RC:-2}"
 fi
-[ "$only" != task,final-hook ] || printf '%b' "${STUB_MODULES_OUT:-}"
+[ -z "${STUB_BOOTSTRAP_RC:-}" ] || exit "$STUB_BOOTSTRAP_RC"
+only="" skip="" prev="" dry=0 upgrade=0
+for a in "$@"; do
+  case $prev in
+    --only) only="$only,$a"; prev=""; continue ;;
+    --skip) skip="$skip,$a"; prev=""; continue ;;
+  esac
+  case $a in
+    --only | --skip) prev=$a ;;
+    --only=*) only="$only,${a#*=}" ;;
+    --skip=*) skip="$skip,${a#*=}" ;;
+    --dry-run | -n) dry=1 ;;
+    --upgrade) upgrade=1 ;;
+  esac
+done
+want_any() {
+  local p found=0
+  local IFS=,
+  if [ -n "$only" ]; then
+    for p in $1; do
+      case ",$only," in *",$p,"*) found=1 ;; esac
+    done
+    [ "$found" = 1 ] || return 1
+  fi
+  if [ -n "$skip" ]; then
+    for p in $1; do
+      case ",$skip," in *",$p,"*) ;; *) found=1 ;; esac
+    done
+    [ "$found" = 1 ] || return 1
+  fi
+  return 0
+}
+for spec in \
+  "packages:accounts,plugins,packages:system packages" \
+  "system:files,ssh,services,firewall,compose:system files" \
+  "dotfiles:repos,dotfiles:dotfiles" \
+  "shell:mise-shell-activate,macos-defaults,macos-launchd-agents,macos-launchd-daemons,linux-systemd-units,user:login shell" \
+  "tools:tools:tools" \
+  "settings:settings:settings" \
+  "modules:task,final-hook:running \`bootstrap\` task"
+do
+  stage=${spec%%:*}
+  rest=${spec#*:}
+  parts=${rest%%:*}
+  header=${rest#*:}
+  # Settings only emits when explicitly selected via --only settings in tests.
+  if [ "$stage" = settings ] && [ -z "$only" ]; then continue; fi
+  want_any "$parts" || continue
+  echo "mise bootstrap: $header"
+  if [ "$stage" = "${STUB_FAIL_STAGE:-}" ]; then
+    echo "stub: boom in $stage"
+    exit 3
+  fi
+  if [ "$dry" = 1 ]; then
+    case $stage in
+      packages) printf 'mise pacman: 3 package(s) already installed\nsudo pacman -S --noconfirm --needed -- cowsay\n' ;;
+      tools) echo 'mise npm:left-pad@1.3.0 ⇢ would install' ;;
+    esac
+  else
+    case $stage in
+      packages)
+        echo "mise pacman: 3 package(s) already installed"
+        [ "$upgrade" = 0 ] || echo "mise bootstrap: upgrading packages"
+        ;;
+      shell) echo "mise login_shell: already set to /usr/bin/zsh" ;;
+      tools)
+        echo "mise all tools are installed"
+        [ "$upgrade" = 0 ] || echo "mise bootstrap: upgrading tools"
+        ;;
+      modules) printf '%b' "${STUB_MODULES_OUT:-}" ;;
+    esac
+  fi
+done
 exit 0
 EOF
 cat >"$T/stub/sudo" <<'EOF'
@@ -171,6 +239,7 @@ run_df() {
   : >"$C/git.argv"
   : >"$C/curl.argv"
   : >"$C/mise.dot.argv"
+  : >"$C/mise.update"
   if OUT=$(cd "$C/work" && env -i \
     HOME="$HOME" TMPDIR="$C/tmp" PATH="$T/stub:$ORIG_PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     XDG_CONFIG_HOME="$C/xdg/config" XDG_DATA_HOME="$C/xdg/data" \
@@ -183,8 +252,8 @@ run_df() {
     MISE_VERSION_FILE="$C/mise.version" BREW_ARGV_FILE="$C/brew.argv" \
     REAL_GIT="$REAL_GIT" REAL_DATE="$REAL_DATE" GIT_ARGV_FILE="$C/git.argv" CURL_ARGV_FILE="$C/curl.argv" \
     MISE_ENV_FILE="$C/mise.env" MISE_PROFILE_FILE="$C/mise.profile" \
-    MISE_DOT_ARGV_FILE="$C/mise.dot.argv" \
-    SUDO_LOG="$C/sudo.log" STUB_DOT_COUNT_FILE="$C/dot.count" \
+    MISE_DOT_ARGV_FILE="$C/mise.dot.argv" MISE_UPDATE_FILE="$C/mise.update" \
+    SUDO_LOG="$C/sudo.log" \
     STUB_UNAME_S=Linux STUB_UNAME_M=x86_64 \
     ${envs[@]+"${envs[@]}"} \
     "$BIN" ${args[@]+"${args[@]}"} 2>"$C/stderr"); then
@@ -203,7 +272,7 @@ init_repo() { # init_repo <dir>: repo with one commit (incl. modules/base/mise.t
   git init -q -b main "$1"
   echo one >"$1/f"
   mkdir -p "$1/modules/base"
-  printf 'min_version = "2026.10.6"\n\n[tasks.bootstrap]\nrun = "true"\n' >"$1/modules/base/mise.toml"
+  printf 'min_version = "2026.12.0"\n\n[tasks.bootstrap]\nrun = "true"\n' >"$1/modules/base/mise.toml"
   git -C "$1" add f modules
   gitc -C "$1" commit -q -m one
 }
@@ -481,7 +550,7 @@ setup_remote() { # clone of a bare remote becomes DOTFILES_DIR; seed pushes late
   git clone -q "$C/remote.git" "$C/seed" 2>/dev/null
   git -C "$C/seed" checkout -q -b main
   mkdir -p "$C/seed/modules/base"
-  printf 'min_version = "2026.10.6"\n' >"$C/seed/modules/base/mise.toml"
+  printf 'min_version = "2026.12.0"\n' >"$C/seed/modules/base/mise.toml"
   echo one >"$C/seed/f"
   git -C "$C/seed" add f modules
   gitc -C "$C/seed" commit -q -m one
@@ -682,7 +751,7 @@ EOF
   # The audit's real project fixture: a local tool, source-relative dotfile and
   # overriding root bootstrap task must not leak into an ordinary machine run.
   cat >"$DOTFILES_DIR/modules/base/mise.toml" <<'EOF'
-min_version = "2026.10.6"
+min_version = "2026.12.0"
 [tasks.bootstrap]
 run = "mise run --jobs 1 'bootstrap:*'"
 [tasks."bootstrap:HOME_CONTEXT_PROOF"]
@@ -745,6 +814,32 @@ EOF
   [ ! -e "$HOME/.config/context-link" ] || fail "context previews deployed the global link"
   [ ! -e "$C/mise/data/installs" ] || fail "context previews installed a tool"
   rm "$HOME/PROJECT_DOTFILE_CWD_PROOF"
+
+  # Single-pass convergence: merge with permissions = "0600" plus paired permissions-only
+  # entry converges in one mise dot apply without needing a second pass.
+  new_case native-merge-permissions-single-pass
+  mkdir -p "$C/single-cfg"
+  echo '{"managed":true}' >"$C/single-cfg/seed.json"
+  cat >"$C/single-cfg/config.toml" <<'EOF'
+[dotfiles]
+"~/secret-merged.json/managed" = { source = "seed.json", merge = true, permissions = "0600" }
+"~/secret-merged.json" = { permissions = "0600" }
+EOF
+  (
+    cd "$HOME" && env -i HOME="$HOME" PATH="$ORIG_PATH" \
+      MISE_CONFIG_DIR="$C/single-cfg" MISE_DATA_DIR="$C/single-data" \
+      MISE_STATE_DIR="$C/single-state" MISE_CACHE_DIR="$C/single-cache" \
+      MISE_TRUSTED_CONFIG_PATHS="$C" \
+      "$DOTFILES_TEST_REAL_MISE" dot apply --yes >/dev/null 2>&1
+  ) || fail "native merge+permissions apply failed"
+  (
+    cd "$HOME" && env -i HOME="$HOME" PATH="$ORIG_PATH" \
+      MISE_CONFIG_DIR="$C/single-cfg" MISE_DATA_DIR="$C/single-data" \
+      MISE_STATE_DIR="$C/single-state" MISE_CACHE_DIR="$C/single-cache" \
+      MISE_TRUSTED_CONFIG_PATHS="$C" \
+      "$DOTFILES_TEST_REAL_MISE" dot status --missing >/dev/null 2>&1
+  ) || fail "merge+permissions did not converge in a single pass"
+  rm -f "$HOME/secret-merged.json"
 else
   echo "SKIP native source-relative preview: set DOTFILES_TEST_REAL_MISE to a trusted mise executable" >&2
 fi
@@ -815,14 +910,14 @@ set_mise_version() { echo "$1 linux-x64 (2026-01-01)" >"$C/mise.version"; }
 
 new_case mise-version-equal
 init_repo "$DOTFILES_DIR"
-set_mise_version 2026.10.6
+set_mise_version 2026.12.0
 run_df DOTFILES_PROFILE=omarchy --dry-run
 expect_rc 0
 expect_eq "$(tr '\n' ' ' <"$C/mise.argv")" "bootstrap --yes --dry-run " "mise argv"
 
 new_case mise-version-numeric-compare
 init_repo "$DOTFILES_DIR"
-set_mise_version 2026.10.10
+set_mise_version 2026.12.10
 run_df DOTFILES_PROFILE=omarchy --dry-run
 expect_rc 0
 expect_eq "$(tr '\n' ' ' <"$C/mise.argv")" "bootstrap --yes --dry-run " "mise argv"
@@ -836,10 +931,10 @@ expect_eq "$(tr '\n' ' ' <"$C/mise.argv")" "bootstrap --yes --dry-run " "mise ar
 
 new_case mise-version-too-old-linux
 init_repo "$DOTFILES_DIR"
-set_mise_version 2026.9.1
+set_mise_version 2026.11.9
 run_df DOTFILES_PROFILE=omarchy --dry-run
 expect_rc 1
-expect_contains "$ERR" "mise 2026.9.1 is older than 2026.10.6" stderr
+expect_contains "$ERR" "mise 2026.11.9 is older than 2026.12.0" stderr
 expect_contains "$ERR" "pacman -Syu" "upgrade hint"
 expect_eq "$(cat "$C/mise.argv")" "" "mise bootstrap must not run"
 expect_eq "$(cat "$C/brew.argv")" "" "brew must not run on Linux"
@@ -874,37 +969,31 @@ if [ -x /opt/homebrew/bin/brew ]; then
 else
   new_case mise-version-old-macos-upgrade-fixes
   init_repo "$DOTFILES_DIR"
-  set_mise_version 2026.9.1
-  run_df DOTFILES_PROFILE=macos STUB_BREW_UPGRADE_TO="2026.10.10 macos-arm64 (2026-10-09)"
+  set_mise_version 2026.11.9
+  run_df DOTFILES_PROFILE=macos STUB_BREW_UPGRADE_TO="2026.12.5 macos-arm64 (2026-12-07)"
   expect_rc 0
   expect_eq "$(cat "$C/brew.argv")" "upgrade mise" "brew argv"
   expect_eq "$(tr '\n' ' ' <"$C/mise.argv")" "bootstrap --yes " "mise argv"
 
   new_case mise-version-old-macos-still-old
   init_repo "$DOTFILES_DIR"
-  set_mise_version 2026.9.1
+  set_mise_version 2026.11.9
   run_df DOTFILES_PROFILE=macos
   expect_rc 1
   expect_eq "$(cat "$C/brew.argv")" "upgrade mise" "brew argv (upgraded once)"
-  expect_contains "$ERR" "mise 2026.9.1 is older than 2026.10.6" stderr
+  expect_contains "$ERR" "mise 2026.11.9 is older than 2026.12.0" stderr
   expect_contains "$ERR" "brew upgrade mise" "upgrade hint"
   expect_eq "$(cat "$C/mise.argv")" "" "mise bootstrap must not run"
 
   new_case mise-version-current-macos-no-brew
   init_repo "$DOTFILES_DIR"
-  set_mise_version 2026.10.10
+  set_mise_version 2026.12.5
   run_df DOTFILES_PROFILE=macos --dry-run
   expect_rc 0
   expect_eq "$(cat "$C/brew.argv")" "" "brew must not run when mise is current"
 fi
 
 # ---- UI mode (DOTFILES_UI=1: no terminal, no animation, just the final lines) ----
-STAGE_CALLS='bootstrap --yes --only accounts,plugins,packages
-bootstrap --yes --only files,services,firewall,compose
-bootstrap --yes --only repos,dotfiles
-bootstrap --yes --only mise-shell-activate,macos-defaults,macos-launchd-agents,linux-systemd-units,user
-bootstrap --yes --only tools
-bootstrap --yes --only task,final-hook'
 calls() { cat "$C/mise.calls"; }
 ui_case() { # ui_case <name> [run_df words]: fresh repo, omarchy, UI forced
   local name=$1
@@ -916,9 +1005,9 @@ ui_case() { # ui_case <name> [run_df words]: fresh repo, omarchy, UI forced
 
 ui_case ui-stage-order
 expect_rc 0
-expect_eq "$(calls)" "$STAGE_CALLS" "stage invocations"
+expect_eq "$(calls)" "bootstrap --yes" "single bootstrap invocation"
 expect_contains "$OUT" "◆ dotfiles" "header"
-expect_contains "$OUT" "omarchy ·" "header profile"
+expect_contains "$OUT" "omarchy · personal ·" "header profile and purpose"
 expect_contains "$OUT" "no upstream for main" "repo warning line"
 expect_contains "$OUT" "✓ converged in" "footer"
 expect_contains "$OUT" "$C/xdg/state/dotfiles/last-run.log" "log path in footer"
@@ -926,10 +1015,10 @@ for s in packages system dotfiles shell tools modules; do expect_contains "$OUT"
 case $OUT in *$'\033'*) fail "escape sequences without a terminal" ;; esac
 LOGF="$C/xdg/state/dotfiles/last-run.log"
 expect_contains "$(cat "$LOGF")" "profile: omarchy" "log header"
-expect_contains "$(cat "$LOGF")" '$ mise bootstrap --yes --only files,services,firewall,compose' "stage command in log"
-expect_contains "$(cat "$LOGF")" "mise bootstrap: stub tools" "stage output in log"
-expect_contains "$OUT" "✓ packages   done" "result without plan details"
-expect_eq "$(calls | grep -c 'only repos,dotfiles')" 1 "no second pass when converged"
+expect_contains "$(cat "$LOGF")" '$ mise bootstrap --yes' "single bootstrap command in log"
+expect_contains "$(cat "$LOGF")" "mise bootstrap: tools" "stage output in log"
+expect_contains "$OUT" "✓ packages   done" "result without status counts"
+expect_eq "$(cat "$C/mise.update")" "" "plain run does not set DOTFILES_UPDATE"
 if [ "$(id -u)" -ne 0 ]; then expect_eq "$(cat "$C/sudo.log")" "-n true" "a valid sudo ticket is not renewed"; fi
 
 ui_case ui-only-dotfiles --only dotfiles
@@ -939,64 +1028,82 @@ expect_contains "$OUT" "✓ dotfiles" "dotfiles stage line"
 case $OUT in *"✓ tools"*) fail "tools stage shown for --only dotfiles" ;; esac
 
 ui_case ui-only-equals --only=tools,task
-expect_eq "$(calls)" "bootstrap --yes --only tools
-bootstrap --yes --only task" "--only=tools,task"
+expect_rc 0
+expect_eq "$(calls)" "bootstrap --yes --only=tools,task" "--only=tools,task"
+expect_contains "$OUT" "✓ tools" "tools stage shown"
+expect_contains "$OUT" "✓ modules" "modules stage shown"
 
 ui_case ui-skip-tools --skip tools
 expect_rc 0
-expect_eq "$(calls)" "$(printf '%s\n' "$STAGE_CALLS" | grep -v 'only tools$')" "--skip tools"
+expect_eq "$(calls)" "bootstrap --yes --skip tools" "--skip tools"
 case $OUT in *"✓ tools"*) fail "tools stage shown for --skip tools" ;; esac
+
+ui_case ui-modern-flags --upgrade --prune-dotfiles --force-restart --only ssh,settings,packages,tools -E work
+expect_rc 0
+expect_eq "$(calls)" "bootstrap --yes --upgrade --prune-dotfiles --force-restart --only ssh,settings,packages,tools -E work" "modern flags stay in UI mode"
+expect_eq "$(cat "$C/mise.update")" "1" "--upgrade exports DOTFILES_UPDATE=1"
+expect_contains "$OUT" "✓ packages" "packages stage shown"
+expect_contains "$OUT" "upgraded" "upgrade summary reflected"
+expect_contains "$OUT" "✓ system" "ssh part maps to system stage"
+expect_contains "$OUT" "✓ settings" "settings part surfaces dynamically"
+expect_contains "$OUT" "✓ tools" "tools stage shown"
+
+ui_case ui-update-env --update --only dotfiles
+expect_rc 0
+expect_eq "$(cat "$C/mise.update")" "1" "--update exports DOTFILES_UPDATE=1"
+
+ui_case ui-dry-run-no-update-env --dry-run --update --only dotfiles
+expect_rc 0
+expect_eq "$(cat "$C/mise.update")" "" "--dry-run --update does not export DOTFILES_UPDATE=1"
 
 ui_case ui-shell-chsh STUB_SHELL_STATE=differs
 expect_rc 0
 expect_contains "$OUT" "chsh may ask for your password" "shell stage on the terminal when chsh runs"
-expect_eq "$(calls)" "$STAGE_CALLS" "stage invocations with an attended shell stage"
-case $(cat "$C/xdg/state/dotfiles/last-run.log") in
-  *"--only mise-shell-activate,macos-defaults,macos-launchd-agents,linux-systemd-units,user (on the terminal"*) ;;
-  *) fail "attended shell stage not noted in the log" ;;
-esac
+expect_eq "$(calls)" "bootstrap user apply --yes
+bootstrap --yes" "attended login shell runs before main bootstrap"
+expect_contains "$(cat "$C/xdg/state/dotfiles/last-run.log")" '$ mise bootstrap user apply --yes (on the terminal, not logged)' "attended login shell noted in log"
 ui_case ui-shell-set
 case $OUT in *chsh*) fail "chsh note shown although the shell is already set" ;; esac
 
-
-ui_case ui-failure STUB_FAIL_ONLY=files,services,firewall,compose
+ui_case ui-failure STUB_FAIL_STAGE=system
 expect_rc 3
-expect_eq "$(calls)" "$(printf '%s\n' "$STAGE_CALLS" | sed -n 1,2p)" "no stage after the failed one"
+expect_eq "$(calls)" "bootstrap --yes" "single bootstrap call on failure"
 expect_contains "$OUT" "✓ packages" "stage before the failure"
 expect_contains "$OUT" "✗ system" "failed stage line"
-expect_contains "$OUT" "stub: boom in files,services,firewall,compose" "log tail in the box"
+expect_contains "$OUT" "stub: boom in system" "log tail in the box"
+case $OUT in *"✓ dotfiles"* | *"✓ tools"*) fail "later stages shown after failure" ;; esac
 expect_contains "$OUT" "$C/xdg/state/dotfiles/last-run.log" "log path"
 expect_contains "$OUT" "✗ failed in" "footer"
-expect_contains "$(cat "$C/xdg/state/dotfiles/last-run.log")" '$ mise bootstrap --yes --only files,services,firewall,compose' "stage command in log"
 
-MODULES_OUT='[bootstrap:alpha] $ ./bootstrap.sh\nalpha fine\n[bootstrap:beta] sources up-to-date, skipping\n[bootstrap:secrets] $ ./bootstrap.sh\nsecrets: 1Password locked, skipped\n'
-PLAN='{"resources":[{"id":{"kind":"package","name":"pacman:jq"},"action":"noop"},{"id":{"kind":"package","name":"pacman:bat"},"action":"create"},{"id":{"kind":"file","name":"/etc/x"},"action":"noop"}]}'
-ui_case ui-module-warnings "STUB_MODULES_OUT=$MODULES_OUT" "STUB_PLAN_JSON=$PLAN"
+ui_case ui-early-failure "STUB_FAIL_EARLY=mise ERROR invalid config" STUB_BOOTSTRAP_RC=2
+expect_rc 2
+expect_contains "$OUT" "✗ bootstrap" "early failure before any section header"
+expect_contains "$OUT" "mise ERROR invalid config" "early failure output shown in box"
+
+MODULES_OUT='[bootstrap:alpha] $ ./bootstrap.sh\nalpha: updated widget\n[bootstrap:beta] sources up-to-date, skipping\n[bootstrap:secrets] $ ./bootstrap.sh\nsecrets: 1Password locked, skipped\n[bootstrap:battlenet] $ ./bootstrap.sh\nbattlenet: Battle.net is running, close setting unchanged\nFinished in 1.20s\n'
+STATUS='{"packages":{"pacman":{"packages":[{"package":"jq","state":"installed"},{"package":"bat","state":"missing"}]}},"files":[{"action":"noop"}],"services":[{"action":"create"}],"repos":[{"state":"current"},{"state":"differs"}],"dotfiles":{"files":[{"state":"applied"},{"state":"differs"}],"edits":[]},"login_shell":{"shell":"/usr/bin/zsh","state":"set"},"tools":[{"tool":"go","installed":true},{"tool":"node","installed":false}]}'
+ui_case ui-module-warnings "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
 expect_rc 0
 expect_contains "$OUT" "✓ modules" "modules stage line"
-expect_contains "$OUT" "2 ran · 1 up to date" "modules result"
+expect_contains "$OUT" "3 ran · 1 up to date" "modules result"
 expect_contains "$OUT" "! secrets" "warning names the module"
 expect_contains "$OUT" "1Password locked, skipped" "warning message"
+expect_contains "$OUT" "! battlenet" "non-skipped advisory surfaced as warning"
+expect_contains "$OUT" "Battle.net is running" "non-skipped advisory detail"
+expect_contains "$OUT" "· alpha" "non-warning module message surfaced as info"
+expect_contains "$OUT" "updated widget" "info detail"
 case $OUT in *"! beta"*) fail "an up-to-date task is not a warning" ;; esac
 if command -v jq >/dev/null 2>&1; then
   expect_contains "$OUT" "1 present · 1 installed: bat" "package result"
-  expect_contains "$OUT" "1 file unchanged" "system file result"
+  expect_contains "$OUT" "1 resource unchanged · 1 updated" "system multi-resource result"
+  expect_contains "$OUT" "1 in place · 1 updated · 1 repo updated" "dotfiles and repo result"
+  expect_contains "$OUT" "1 installed: node" "tools result"
+  expect_contains "$OUT" "login shell zsh" "shell result"
 else
-  echo "SKIP plan details: jq missing" >&2
+  echo "SKIP status details: jq missing" >&2
 fi
 
-# dot status --missing failing once: permission entries on merge-created files need a second pass.
-new_case ui-second-pass
-init_repo "$DOTFILES_DIR"
-echo 1 >"$C/dot.count"
-run_df DOTFILES_PROFILE=omarchy DOTFILES_UI=1 -j 2 --force-dotfiles --yes
-expect_rc 0
-DOTFILES_CALL='bootstrap --yes --only repos,dotfiles -j 2 --force-dotfiles'
-expect_eq "$(calls | sed -n 3,4p)" "$DOTFILES_CALL
-$DOTFILES_CALL" "dotfiles stage runs twice, flags on both"
-expect_eq "$(calls | wc -l | tr -d ' ')" 7 "other stages run once"
-
-for plain_args in "--plain" "-v" "--prompt-secrets" "--only bogus" "--only dotfiles --skip tools"; do
+for plain_args in "--plain" "-v" "--prompt-secrets" "--self-update" "--bogus" "--only dotfiles --skip tools"; do
   new_case "plain-trigger $plain_args"
   init_repo "$DOTFILES_DIR"
   # shellcheck disable=SC2086
@@ -1022,8 +1129,10 @@ expect_rc 0
 
 ui_case ui-dry-run --dry-run
 expect_rc 0
-expect_eq "$(calls)" "$(printf '%s\n' "$STAGE_CALLS" | sed 's/$/ --dry-run/')" "every stage gets --dry-run"
+expect_eq "$(calls)" "bootstrap --yes --dry-run" "single dry-run bootstrap call"
 expect_contains "$OUT" "dry run" "dry-run badge and footer"
+expect_contains "$OUT" "✓ preview" "preview notice rendered inside UI"
+case $OUT in *"dotfiles: previewing local modules"*) fail "plain dry-run notice leaked above UI header" ;; esac
 expect_contains "$OUT" "✓ dry run in" "footer"
 expect_contains "$OUT" "1 change" "packages change count"
 expect_contains "$OUT" "sudo pacman -S --noconfirm --needed -- cowsay" "change line"
@@ -1097,7 +1206,7 @@ run_df DOTFILES_PROFILE=omarchy DOTFILES_UI=1 "$REFUSE"
 expect_rc 0
 expect_eq "$(backups)" "$MOVED" "UI moves them too"
 [ ! -e "$SB_CONFIG/nvim" ] || fail "UI apply did not clear the conflict"
-expect_eq "$(calls)" "$STAGE_CALLS" "stages unchanged, no --force-dotfiles"
+expect_eq "$(calls)" "bootstrap --yes" "single bootstrap call, no --force-dotfiles"
 
 # A partial refusal list must not be treated as permission to move any target.
 for preview_kind in unrelated combined trailing duplicate nested missing traversal wrong-status; do

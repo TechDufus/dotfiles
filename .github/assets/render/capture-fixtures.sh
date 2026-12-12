@@ -2,10 +2,9 @@
 # Regenerates fixtures/ from read-only mise queries. render.py does NOT need this
 # (the fixtures are committed); run it only to refresh them after the modules change.
 #
-#   plan.json, dot.json, tasks   `mise bootstrap plan --json`, `mise dot status --json`,
-#                                `mise tasks ls --name-only` against the real HOME. All three
-#                                only read; the JSON is reduced to the fields bin/dotfiles uses
-#                                (no paths).
+#   status.json, tasks           `mise bootstrap status --json` and `mise tasks ls --name-only`
+#                                against the real HOME. Both only read; the JSON is reduced to
+#                                the fields bin/dotfiles uses (no paths).
 #   dry-<stage>.txt              `mise bootstrap --dry-run --only <parts>` against an isolated,
 #                                empty HOME (a fresh-machine rehearsal, MISE_OFFLINE=1), with
 #                                the temporary prefixes rewritten to /home/techdufus. Offline
@@ -22,8 +21,22 @@ fx=$here/fixtures
 mkdir -p "$fx"
 
 cd "$HOME"
-mise bootstrap plan --json | jq -c '{resources: [.resources[] | {id, action}]}' >"$fx/plan.json"
-mise dot status --json | jq -c '{files: [(.files // [])[] | {state}], edits: [(.edits // [])[] | {state}]}' >"$fx/dot.json"
+mise bootstrap status --json | jq -c '{
+  packages: (.packages | with_entries(.value = {packages: [.value.packages[] | {package, state}]})),
+  files: [(.files // [])[] | {action}],
+  ssh: [(.ssh // [])[] | {action}],
+  services: [(.services // [])[] | {action}],
+  user_services: [(.user_services // [])[] | {action}],
+  firewall: [(.firewall // [])[] | {action}],
+  compose: [(.compose // [])[] | {action}],
+  repos: [(.repos // [])[] | {state}],
+  dotfiles: {
+    files: [(.dotfiles.files // [])[] | {state}],
+    edits: [(.dotfiles.edits // [])[] | {state}]
+  },
+  login_shell: {shell: .login_shell.shell, state: .login_shell.state},
+  tools: [(.tools // [])[] | {tool, installed}]
+}' >"$fx/status.json"
 mise tasks ls --name-only >"$fx/tasks"
 
 sb=$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-fixtures.XXXXXX")

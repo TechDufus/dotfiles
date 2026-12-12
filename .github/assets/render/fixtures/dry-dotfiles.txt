@@ -1,13 +1,20 @@
 mise bootstrap: repos
+git clone --depth 1 --no-single-branch https://github.com/herdrdev/herdr.git /home/techdufus/.local/share/dotfiles/herdr
+git clone --depth 1 --no-single-branch https://github.com/max-sixty/worktrunk.git /home/techdufus/.local/share/dotfiles/worktrunk
+git clone --depth 1 --no-single-branch https://github.com/pbakaus/impeccable.git /home/techdufus/.local/share/dotfiles/impeccable
 git clone https://github.com/abhijeet-swami/omarchy-ayaka-theme.git /home/techdufus/.config/omarchy/themes/ayaka
 git clone https://github.com/iamanro/omarchy-omp-usage.git /home/techdufus/.config/omarchy/plugins/iamanro.omp-usage
 git clone https://github.com/robzolkos/omarchy-github.git /home/techdufus/.config/omarchy/plugins/robzolkos.github
+git clone https://github.com/Kyotroo/omarchy-bar-resources.git /home/techdufus/.config/omarchy/plugins/kdm.resources
 git clone https://github.com/piyush97/omaswitch.git /home/techdufus/.config/omarchy/plugins/piyush.omaswitch
 mise bootstrap: dotfiles
+mise WARN  [dotfiles]."~/.gemini/antigravity-cli/settings.json": ~/.gemini/antigravity-cli/settings.json does not exist; permissions not set
 mise WARN  [dotfiles]."~/.cursor/cli-config.json": ~/.cursor/cli-config.json does not exist; permissions not set
+mise WARN  [dotfiles]."~/.grok/config.toml": ~/.grok/config.toml does not exist; permissions not set
 mise WARN  [dotfiles]."~/.omp/agent/mcp.json": ~/.omp/agent/mcp.json does not exist; permissions not set
 mise WARN  [dotfiles]."~/.ssh": ~/.ssh does not exist; permissions not set
 cp /home/techdufus/.config/mise/conf.d/1password/agent.toml ~/.config/1Password/ssh/agent.toml
+ln -sf /home/techdufus/.config/mise/conf.d/antigravity/../omp/AGENTS.md ~/.gemini/AGENTS.md
 ln -sf /home/techdufus/.config/mise/conf.d/claude/settings.json ~/.claude/settings.json
 ln -sf /home/techdufus/.config/mise/conf.d/claude/scripts ~/.claude/scripts
 ln -sf /home/techdufus/.config/mise/conf.d/claude/commands ~/.claude/commands
@@ -35,37 +42,54 @@ ln -sf /home/techdufus/.config/mise/conf.d/ghostty/shaders/* into ~/.config/ghos
 ln -sf /home/techdufus/.config/mise/conf.d/ghostty/themes/* into ~/.config/ghostty/themes/ (1 files)
 ln -sf /home/techdufus/.config/mise/conf.d/git/dotfiles.gitconfig ~/.config/git/dotfiles.gitconfig
 ln -sf /home/techdufus/.config/mise/conf.d/git/commit_template ~/.config/git/commit_template
+ln -sf /home/techdufus/.config/mise/conf.d/git/ignore ~/.config/git/ignore
 ln -sf /home/techdufus/.config/mise/conf.d/lfk/config.yaml ~/.config/lfk/config.yaml
 ln -sf /home/techdufus/.config/mise/conf.d/lsd/config.yaml ~/.config/lsd/config.yaml
 ln -sf /home/techdufus/.config/mise/conf.d/lsd/colors.yaml ~/.config/lsd/colors.yaml
 ln -sf /home/techdufus/.config/mise/conf.d/neovim/nvim ~/.config/nvim
 ln -sf /home/techdufus/.config/mise/conf.d/omp/config.yml ~/.omp/agent/config.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/cabinets.yml ~/.omp/agent/cabinets.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/lsp.json ~/.omp/agent/lsp.json
 ln -sf /home/techdufus/.config/mise/conf.d/omp/RULES.md ~/.omp/agent/RULES.md
 ln -sf /home/techdufus/.config/mise/conf.d/omp/WATCHDOG.md ~/.omp/agent/WATCHDOG.md
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/herd.yml ~/.omp/agent/overlays/herd.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/reset-roles.yml ~/.omp/agent/overlays/reset-roles.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/cursor.yml ~/.omp/agent/overlays/cursor.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/claude.yml ~/.omp/agent/overlays/claude.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/claude-terra.yml ~/.omp/agent/overlays/claude-terra.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/claude-fable.yml ~/.omp/agent/overlays/claude-fable.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/codex.yml ~/.omp/agent/overlays/codex.yml
-ln -sf /home/techdufus/.config/mise/conf.d/omp/extensions/* into ~/.omp/agent/extensions/ (2 files)
+ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/google.yml ~/.omp/agent/overlays/google.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/grok.yml ~/.omp/agent/overlays/grok.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/muse.yml ~/.omp/agent/overlays/muse.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/gemini.yml ~/.omp/agent/overlays/gemini.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/extensions/* into ~/.omp/agent/extensions/ (13 files)
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/test-audit ~/.omp/agent/skills/test-audit
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/herdr-workflow ~/.omp/agent/skills/herdr-workflow
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/semantic-compression ~/.omp/agent/skills/semantic-compression
+ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/simplify ~/.omp/agent/skills/simplify
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/verification ~/.omp/agent/skills/verification
+ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/repro ~/.omp/agent/skills/repro
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/commit ~/.omp/agent/skills/commit
+ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/council ~/.omp/agent/skills/council
+ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/review-triage ~/.omp/agent/skills/review-triage
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-cursor ~/.local/bin/omp-cursor
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-claude ~/.local/bin/omp-claude
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-claude-terra ~/.local/bin/omp-claude-terra
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-claude-fable ~/.local/bin/omp-claude-fable
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-codex ~/.local/bin/omp-codex
+ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-google ~/.local/bin/omp-google
+ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-grok ~/.local/bin/omp-grok
+ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-muse ~/.local/bin/omp-muse
+ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-gemini ~/.local/bin/omp-gemini
 ln -sf /home/techdufus/.config/mise/conf.d/omp/AGENTS.md ~/.omp/agent/AGENTS.md
+ln -sf /home/techdufus/.config/mise/conf.d/omp/profiles/inkling/config.yml ~/.omp/profiles/inkling/agent/config.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/profiles/inkling/models.yml ~/.omp/profiles/inkling/agent/models.yml
 ln -sf /home/techdufus/.config/mise/conf.d/worktrunk/config.toml ~/.config/worktrunk/config.toml
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/zshenv ~/.zshenv
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/zshrc ~/.zshrc
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/p10k.zsh ~/.p10k.zsh
-ln -sf /home/techdufus/.config/mise/conf.d/zsh/zsh/* into ~/.config/zsh/ (39 files)
+ln -sf /home/techdufus/.config/mise/conf.d/zsh/zsh/* into ~/.config/zsh/ (40 files)
 ln -sf /home/techdufus/.config/mise/conf.d/k9s/config.yaml ~/.config/k9s/config.yaml
 ln -sf /home/techdufus/.config/mise/conf.d/k9s/plugins.yaml ~/.config/k9s/plugins.yaml
 ln -sf /home/techdufus/.config/mise/conf.d/k9s/aliases.yaml ~/.config/k9s/aliases.yaml
@@ -74,18 +98,21 @@ ln -sf /home/techdufus/.config/mise/conf.d/taskfile/Taskfile.yml ~/Taskfile.yml
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/os/linux/os_functions.zsh ~/.config/zsh/os_functions.zsh
 ln -sf /home/techdufus/.config/mise/conf.d/k9s/k9s.yaml.tpl ~/.config/omarchy/themed/k9s.yaml.tpl
 ln -sf /home/techdufus/.config/mise/conf.d/k9s/omarchy-skin.hook ~/.config/omarchy/hooks/theme-set.d/dotfiles-k9s-skin.hook
-ln -sf /home/techdufus/.config/mise/conf.d/omarchy/hypr/* into ~/.config/hypr/dotfiles/ (9 files)
+ln -sf /home/techdufus/.config/mise/conf.d/omarchy/hypr/* into ~/.config/hypr/dotfiles/ (10 files)
 cp /home/techdufus/.config/mise/conf.d/omarchy/fcitx5/keyboard.conf ~/.config/fcitx5/conf/keyboard.conf
 ln -sf /home/techdufus/.config/mise/conf.d/omarchy/plugin-update.hook ~/.config/omarchy/hooks/post-update.d/dotfiles-plugin-update.hook
 chmod 0700 ~/.omp
 chmod 0700 ~/.omp/agent
 chmod 0700 ~/.omp/agent/overlays
+chmod 0700 ~/.omp/profiles/inkling/agent
 mise bootstrap: dotfile edits
+edit ~/.gemini/antigravity-cli/settings.json (merge:managed)
 edit ~/.codex/config.toml (merge:shared)
 edit ~/.cursor/cli-config.json (merge:managed)
 edit ~/.npmrc (line:author)
 edit ~/.npmrc (line:license)
 edit ~/.npmrc (line:save-exact)
+edit ~/.grok/config.toml (merge:models)
 edit ~/.config/herdr/config.toml (merge:shared)
 edit ~/.config/jj/config.toml (merge:shared) (if changed)
 edit ~/.omp/agent/mcp.json (merge:managed)

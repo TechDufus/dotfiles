@@ -87,16 +87,15 @@ flowchart TB
 
 Nothing in the way of a link gets overwritten. Before replacing `~/.config/mise/conf.d` that isn't already a link to `~/.dotfiles/modules`, or a real file/directory that blocks a module's link (on a fresh Omarchy: its own ghostty, kitty and nvim configs, and omp's), the wrapper preserves it in a unique `<target>.pre-dotfiles.<epoch>.<random>/original` directory. Unexpected preview errors stop the run before conflict moves. These backups cover only conflicting link targets and `conf.d`, not a complete rollback: copies overwrite matching files without a backup, merges replace managed keys, and `absent` entries remove their targets. Review and preserve local differences before applying; save live edits to copied files first with `mise dot add`.
 
-In a terminal, `dotfiles` runs those steps one stage at a time with a live summary, applies the dotfiles a second time when the first pass created files that other entries need, and keeps mise's full output in `~/.local/state/dotfiles/last-run.log`.
-
-> [!TIP]
-> Piped, or with `--plain`, `dotfiles` prints mise's own output and skips that second pass: on a fresh machine, run it twice.
+In a terminal, `dotfiles` runs `mise bootstrap --yes` behind a live summary and keeps mise's full output in `~/.local/state/dotfiles/last-run.log`. Piped, or with `--plain`, it prints mise's own output directly.
 
 ## Daily use
 
 | Command | Does |
 | --- | --- |
 | `dotfiles` | Pull the repo, then converge this machine |
+| `dotfiles --update` | Also refresh package metadata, declared repos, `gh` extensions, and Hammerspoon Spoons |
+| `dotfiles --upgrade` | Also upgrade installed packages and tools |
 | `dotfiles --dry-run` | Preview local modules without setup, pulling, or conflict moves; requires compatible mise already installed |
 | `dotfiles --plain` | mise's own output instead of the summary (also when piped) |
 | `dotfiles --purpose` | Print the effective work/personal purpose without setup |
@@ -109,7 +108,7 @@ In a terminal, `dotfiles` runs those steps one stage at a time with a live summa
 <details>
 <summary>Context, dry-run, and maintenance notes</summary>
 
-The wrapper evaluates mise configuration and tasks from **HOME by default**, even when invoked inside another project. `DOTFILES_DIR` selects the source checkout, not the task context. An explicit `-C` / `--cd` deliberately selects another context for preview, bootstrap, and status, preserves paths relative to the caller's original directory, and selects plain mode. That project's tools, dotfiles, and tasks can then participate; use this override only intentionally.
+The wrapper evaluates mise configuration and tasks from **HOME by default**, even when invoked inside another project. `DOTFILES_DIR` selects the source checkout, not the task context. An explicit `-C` / `--cd` deliberately selects another context for preview, bootstrap, and status, and preserves paths relative to the caller's original directory. That project's tools, dotfiles, and tasks can then participate; use this override only intentionally.
 
 Dry-run retains the configured global context when this checkout, profile, and purpose are already configured. First-run previews use scratch configuration; retained global configuration that cannot be represented faithfully causes an explicit refusal. If an older generated mise selection lacks purpose, run the config-only `dotfiles --set-purpose work` (or `personal`) first, then retry the preview. Preview never updates the live purpose or discovery settings. Custom `MISE_GLOBAL_CONFIG_FILE`/`MISE_CONFIG_FILE` selections are unsupported by the wrapper. Mise can still evaluate trusted templates and update metadata/state/caches: use isolated HOME/XDG/mise directories and filesystem confinement for experiments.
 

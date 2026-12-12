@@ -1,4 +1,4 @@
 [dotfiles]
-"~/.grok/config.toml/models" = { source = "models.toml", merge = true }
+"~/.grok/config.toml/models" = { source = "models.toml", merge = true, permissions = "0600" }
 # Local Grok settings may also contain private provider headers.
 "~/.grok/config.toml" = { permissions = "0600" }

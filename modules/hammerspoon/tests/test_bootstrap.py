@@ -71,8 +71,13 @@ exec /usr/bin/mktemp "$@"
                 archive.writestr("WorkspaceManager.spoon/" + name,
                                  "-- " + version + "\nreturn hs.application.get(app.id) or hs.application.find(app.id)\n")
 
-    def run_installer(self):
-        result = subprocess.run(["bash", str(SCRIPT)], cwd=self.root, env=self.env,
+    def run_installer(self, update=False):
+        env = self.env.copy()
+        if update:
+            env["DOTFILES_UPDATE"] = "1"
+        else:
+            env.pop("DOTFILES_UPDATE", None)
+        result = subprocess.run(["bash", str(SCRIPT)], cwd=self.root, env=env,
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.spoons / "Unrelated.spoon/keep").read_text(), "untouched")
@@ -88,10 +93,18 @@ exec /usr/bin/mktemp "$@"
         self.assertIn("one", (self.spoons / "GridLayout.spoon/init.lua").read_text())
         self.assertNotIn("application.find", (self.spoons / "WorkspaceManager.spoon/summon.lua").read_text())
         before = self.snapshot()
-        self.run_installer()
+        # A plain repeat skips downloading when both Spoons are already installed.
+        saved_curl = (self.bin / "curl").read_text()
+        self.command("curl", "#!/bin/bash\nexit 99\n")
+        self.release("two")
+        self.assertEqual("", self.run_installer())
+        self.assertEqual(before, self.snapshot(), "plain repeat must not touch installed Spoons or curl")
+        self.command("curl", saved_curl)
+        self.release("one")
+        self.run_installer(update=True)
         self.assertEqual(before, self.snapshot(), "unchanged releases must not trigger watcher writes")
         self.release("two")
-        self.run_installer()
+        self.run_installer(update=True)
         self.assertIn("two", (self.spoons / "GridLayout.spoon/init.lua").read_text())
         self.assertIn("two", (self.spoons / "WorkspaceManager.spoon/init.lua").read_text())
 
@@ -102,15 +115,15 @@ exec /usr/bin/mktemp "$@"
             with self.subTest(archive=archive):
                 self.release("two")
                 (self.root / archive).write_bytes(b"not a ZIP")
-                self.assertNotIn("updated", self.run_installer())
+                self.assertNotIn("updated", self.run_installer(update=True))
                 self.assertEqual(before, self.snapshot())
         self.release("two")
         with zipfile.ZipFile(self.root / "wm.zip", "w") as archive:
             archive.writestr("WorkspaceManager.spoon/init.lua", "return {}")
-        self.assertNotIn("updated", self.run_installer())
+        self.assertNotIn("updated", self.run_installer(update=True))
         self.assertEqual(before, self.snapshot())
         (self.root / "wm.zip").unlink()
-        self.assertNotIn("updated", self.run_installer())
+        self.assertNotIn("updated", self.run_installer(update=True))
         self.assertEqual(before, self.snapshot())
 
     def test_replacement_failure_rolls_back_both_installs(self):
@@ -126,7 +139,7 @@ case "$1" in
 esac
 exec "''' + real_mv + '''" "$@"
 ''')
-                self.assertNotIn("updated", self.run_installer())
+                self.assertNotIn("updated", self.run_installer(update=True))
                 self.assertEqual(before, self.snapshot())
 
     def test_term_immediately_after_backup_restores_originals(self):
@@ -142,7 +155,7 @@ case "$2" in
   */old/''' + name + ''') kill -TERM "$PPID" ;;
 esac
 ''')
-                self.assertNotIn("updated", self.run_installer())
+                self.assertNotIn("updated", self.run_installer(update=True))
                 self.assertEqual(before, self.snapshot())
 
     def test_failed_restore_retains_original_backup(self):
@@ -156,7 +169,7 @@ case "$1" in
 esac
 exec "''' + real_mv + '''" "$@"
 ''')
-        output = self.run_installer()
+        output = self.run_installer(update=True)
         self.assertNotIn("updated", output)
         retained = list(self.spoons.glob(".bootstrap.*/old/GridLayout.spoon/init.lua"))
         self.assertEqual(len(retained), 1)

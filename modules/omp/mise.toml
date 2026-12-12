@@ -23,7 +23,7 @@
 
 "~/.omp/agent/extensions" = { source = "extensions", mode = "symlink-each" }
 
-# herdr, worktrunk and Impeccable skills are linked by bootstrap:omp from upstream checkouts.
+# herdr, worktrunk and Impeccable skills are cloned by [bootstrap.repos] below and linked by bootstrap:omp.
 "~/.omp/agent/skills/test-audit" = { source = "skills/test-audit" }
 "~/.omp/agent/skills/herdr-workflow" = { source = "skills/herdr-workflow" }
 "~/.omp/agent/skills/semantic-compression" = { source = "skills/semantic-compression" }
@@ -53,8 +53,22 @@
 "~/.omp/profiles/inkling/agent/models.yml" = { source = "profiles/inkling/models.yml" }
 
 # mcp.json is a regular file (OAuth may store credentials in it), so it is merged, never linked.
-"~/.omp/agent/mcp.json/managed" = { source = "mcp-managed.json", merge = true }
+"~/.omp/agent/mcp.json/managed" = { source = "mcp-managed.json", merge = true, permissions = "0600" }
 "~/.omp/agent/mcp.json" = { permissions = "0600" }
+
+# Upstream skill checkouts. Unpinned so offline/plain `dotfiles` runs never fetch them;
+# `dotfiles --update` fast-forwards them alongside Omarchy's repos.
+[bootstrap.repos."~/.local/share/dotfiles/herdr"]
+url = "https://github.com/herdrdev/herdr.git"
+depth = 1
+
+[bootstrap.repos."~/.local/share/dotfiles/worktrunk"]
+url = "https://github.com/max-sixty/worktrunk.git"
+depth = 1
+
+[bootstrap.repos."~/.local/share/dotfiles/impeccable"]
+url = "https://github.com/pbakaus/impeccable.git"
+depth = 1
 
 [tasks."bootstrap:omp"]
 description = "Link upstream herdr/worktrunk/Impeccable skills, install omp marketplace plugins and herdr's omp integration"

@@ -1,4 +1,4 @@
-min_version = "2026.10.6"
+min_version = "2026.12.0"
 
 [settings]
 # mise's own interactive prompts, such as the `mise run` task picker.

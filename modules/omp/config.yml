@@ -61,3 +61,4 @@ composer:
   tokenRate: true
 dev:
   autoqaConsent: granted
+hideThinkingBlock: false

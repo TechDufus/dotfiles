@@ -189,9 +189,24 @@ local function inset(box, area)
   return { x = box.x + left, y = box.y + top, w = box.w - left - right, h = box.h - top - bottom }
 end
 
+-- Omarchy's titlebars (omarchy-hyprland-titlebars, registered as hyprbars) go on floating windows carrying the
+-- plugin's workspace_tag, which Omarchy gives every window (default/hypr/workspace-modes.lua). The bar sits on top of
+-- the window's content, inside its border, so a window with one fills its cell below the bar. A Chromium browser
+-- left on its own frame gets no bar, and Lua can't see which frame it uses: Omarchy moves browsers to the system
+-- title bar, so every tagged window counts as having one.
+local function titlebar_height(win)
+  if not (hl.plugin and hl.plugin.hyprbars) or hl.get_config("plugin.hyprbars.enabled") ~= true then return 0 end
+  local tag = hl.get_config("plugin.hyprbars.workspace_tag")
+  if type(tag) == "string" and tag ~= "" and not o.has_tag(win, tag) then return 0 end
+  local height = hl.get_config("plugin.hyprbars.bar_height")
+  return type(height) == "number" and height or 0
+end
+
 local function snap(win, region)
   local area = usable_area(win.monitor)
   local box = inset(scaled(area, region), area)
+  local bar = titlebar_height(win)
+  box.y, box.h = box.y + bar, box.h - bar
   local sel = "address:" .. win.address
   state.floated[win.address] = true
   state.user_tiled[win.address] = nil

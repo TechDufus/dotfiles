@@ -144,6 +144,13 @@ o = {
   end,
   notify = function(msg) return "notify: " .. msg end,
   shell_quote = sh_quote,
+  -- Omarchy's helper: rule-applied tags carry a trailing "*".
+  has_tag = function(win, name)
+    for _, tag in ipairs(win.tags or {}) do
+      if tag == name or tag == name .. "*" then return true end
+    end
+    return false
+  end,
 }
 
 local function window(address, class, extra)
@@ -410,6 +417,21 @@ case("floating cells are inset by Hyprland gaps and border like tiles", function
   } })
   open("0xb", "brave-browser")
   expect_snap("0xb", 1932, 52, 2029, 1376, "per-side gaps_out")
+end)
+
+case("a window with an Omarchy titlebar fits its cell below the bar; one without fills the cell", function()
+  hl.plugin = { hyprbars = {} }
+  load_cells({ options = {
+    ["plugin.hyprbars.enabled"] = true,
+    ["plugin.hyprbars.workspace_tag"] = "omarchy-titlebar",
+    ["plugin.hyprbars.bar_height"] = 30,
+  } })
+  emit("window.open", window("0xs", "spotify", { tags = { "omarchy-titlebar*" } }))
+  expect_snap("0xs", 2560, 201, 3840, 1098, "titled overlay starts below its bar")
+  fx.log = {}
+  emit("window.open", window("0xt", "ghostty", { tags = {} }))
+  expect_snap("0xt", 3968, 30, 3072, 1410, "untagged terminal has no bar")
+  hl.plugin = nil
 end)
 
 case("two windows of one app stack in its cell", function()

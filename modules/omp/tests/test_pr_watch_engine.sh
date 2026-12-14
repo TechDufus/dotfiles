@@ -42,7 +42,7 @@ for (const section of WATCH_HELP_SECTIONS) {
 }
 
 // --- 1. Argument parsing ---
-assert.deepEqual(parseWatchArgs(""), { kind: "start", config: { ...DEFAULT_WATCH_CONFIG, allowAuthors: [] } });
+assert.equal(parseWatchArgs("").config.mode, "ask");
 assert.deepEqual(parseWatchArgs("stop"), { kind: "stop" });
 assert.deepEqual(parseWatchArgs("config"), { kind: "config" });
 assert.deepEqual(parseWatchArgs("settings"), { kind: "config" });
@@ -352,8 +352,7 @@ assert.equal(askPolicy.pushRequiresApproval, true);
 assert.equal(askPolicy.requiresApproval.length, 2);
 assert.equal(askPolicy.verdicts[0].resolveAllowed, true);
 
-// 4b. auto mode auto-posts replies for ALL trusted verdicts (valid-simple, question, declined, valid-complex without commit),
-// never auto-resolves declined/complex threads, and gates untrusted external public-PR authors + complex code changes with gateReason.
+// 4b. Public feedback can be answered without granting its author automatic code pushes.
 const autoPolicy = evaluateActionPolicy({
   mode: "auto",
   maxAutoPushes: 5,
@@ -369,9 +368,8 @@ const autoPolicy = evaluateActionPolicy({
   ],
 });
 assert.equal(autoPolicy.autoPushEligible, true);
-assert.deepEqual(autoPolicy.autoExecutable.map(v => v.itemId), ["c-1", "r-body"]);
-assert.deepEqual(autoPolicy.requiresApproval.map(v => v.itemId), ["c-2"]);
-assert.match(autoPolicy.requiresApproval[0].gateReason ?? "", /External reviewer on public PR/);
+assert.deepEqual(autoPolicy.autoExecutable.map(v => v.itemId), ["c-1", "c-2", "r-body"]);
+assert.equal(autoPolicy.requiresApproval.length, 0);
 
 // 4b2. Trust context: private repos, GitHub App bots, and --allow=* auto-trust in auto mode.
 assert.equal(isTrustedAuthor("driveby", "NONE", []), false);
@@ -397,10 +395,10 @@ assert.equal(complexPolicy.autoPushEligible, false);
 assert.equal(complexPolicy.pushRequiresApproval, true);
 assert.deepEqual(complexPolicy.autoExecutable.map(v => v.itemId), ["r-body"], "reply-only valid-complex auto-posts without resolving");
 assert.deepEqual(complexPolicy.requiresApproval.map(v => v.itemId), ["c-1"]);
-assert.match(complexPolicy.requiresApproval[0].gateReason ?? "", /Complex code change/);
+assert.match(complexPolicy.requiresApproval[0].gateReason ?? "", /complex/i);
 
 // The auto push cap and a mismatch with the outgoing head both require approval.
-const pushPolicy = (autoPushCount, localHead) => evaluateActionPolicy({
+const pushPolicy = (autoPushCount, localHead, itemId = "c-1") => evaluateActionPolicy({
   mode: "auto",
   maxAutoPushes: 2,
   autoPushCount,
@@ -409,9 +407,13 @@ const pushPolicy = (autoPushCount, localHead) => evaluateActionPolicy({
   localHead,
   expectedRemoteHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   proposed: [
-    { itemId: "c-1", verdict: "valid-simple", summary: "Fix guard", reply: "Fixed in bbbbbbb", resolve: true, fixedCommit: "bbbbbbb" },
+    { itemId, verdict: "valid-simple", summary: "Fix guard", reply: "Fixed in bbbbbbb", resolve: true, fixedCommit: "bbbbbbb" },
   ],
 });
+const externalPush = pushPolicy(0, "b".repeat(40), "c-2");
+assert.equal(externalPush.autoPushEligible, false);
+assert.equal(externalPush.pushRequiresApproval, true);
+assert.equal(externalPush.autoExecutable.length, 0, "do not announce an unpublished external fix");
 const cappedPolicy = pushPolicy(2, "b".repeat(40));
 assert.equal(cappedPolicy.autoPushEligible, false);
 assert.equal(cappedPolicy.pushRequiresApproval, true);
@@ -918,7 +920,7 @@ for (const mode of ["ask", "auto"]) {
 publishPush = true;
 
 // A thread has one Resolve button even when its comments have different verdicts or trust levels.
-for (const peerKind of ["declined", "untrusted question"]) {
+for (const peerKind of ["declined", "external question", "external fix"]) {
   const comment = (id, authorAssociation = "MEMBER") => ({
     id, author: id, authorAssociation, body: "Check this case",
     createdAt: "2026-12-08T11:00:00Z", updatedAt: "2026-12-08T11:00:00Z",
@@ -926,7 +928,8 @@ for (const peerKind of ["declined", "untrusted question"]) {
   const thread = (id, comments) => ({ id, isResolved: false, isOutdated: false, path: "src/check.ts", line: 1, comments });
   currentSnapshot = makeSnapshot({ threads: [
     thread("mixed", [comment("fix"), comment("peer", peerKind === "declined" ? "MEMBER" : "NONE")]),
-    thread("independent", [comment("other")]),
+    thread("independent", [comment("other", "NONE")]),
+    { ...thread("obsolete", [comment("gone", "NONE")]), isOutdated: true },
     { ...thread("partial", [comment("tail")]), totalComments: 31 },
   ] });
   await controller.start(undefined, { ...DEFAULT_WATCH_CONFIG, mode: "auto" });
@@ -936,19 +939,46 @@ for (const peerKind of ["declined", "untrusted question"]) {
   const beforeReply = replies.length;
   const recorded = await controller.recordWave({ summary: "Mixed thread review", verdicts: [
     fix("fix"), fix("other"), fix("tail"),
-    { itemId: "peer", verdict: peerKind === "declined" ? "declined" : "question", summary: peerKind, reply: "See the caller contract." },
+    { itemId: "gone", verdict: "valid-simple", summary: "Branch removed", reasoning: "No caller remains at this head.", reply: "The branch was removed.", resolve: true },
+    peerKind === "external fix"
+      ? { itemId: "peer", verdict: "valid-simple", summary: "Same verified fix", fixedCommit: currentSnapshot.headRefOid }
+      : { itemId: "peer", verdict: peerKind === "declined" ? "declined" : "question", summary: peerKind, reply: "See the caller contract." },
   ] });
-  assert.deepEqual(resolved.slice(before), ["independent"], "a fixed sibling cannot close over disputed, unapproved, or unseen feedback");
+  assert.equal(recorded.pendingApprovalCount, 0, peerKind);
+  assert.equal(controller.getState().phase, "polling");
+  assert.deepEqual(resolved.slice(before).sort(), peerKind === "declined"
+    ? ["independent", "obsolete"] : ["independent", "mixed", "obsolete"], "never close over disputed or unseen feedback");
   assert.equal(recorded.wave.verdicts[0].replied, true, "a held closure does not suppress the authorized fix reply");
-  if (peerKind === "declined") {
-    assert.match(recorded.wave.verdicts[0].resolveDeniedReason, /peer.*declined/);
-    assert.equal(controller.getState().phase, "polling", "disagreement leaves the thread open without wedging the watch");
-  } else {
-    assert.equal(recorded.pendingApprovalCount, 2, "both the untrusted answer and the dependent resolution wait");
-    await controller.approvePending("replies");
-    assert.deepEqual(resolved.slice(before), ["independent", "mixed"], "the thread can close after the approved answer posts");
-    assert.equal(replies.slice(beforeReply).filter(r => r.threadId === "mixed").length, 2, "one fix reply and one approved answer");
+  if (peerKind === "declined") assert.match(recorded.wave.verdicts[0].resolveDeniedReason, /peer.*declined/);
+  if (peerKind === "external question") {
+    assert.equal(replies.slice(beforeReply).filter(r => r.threadId === "mixed").length, 2, "both the fix and answer posted");
   }
+  controller.stop();
+}
+
+// A failed push blocks claims about that commit, not independent conversation replies.
+{
+  const comment = { author: "sam", body: "Check the caller", createdAt: "2026-12-08T11:00:00Z", updatedAt: "2026-12-08T11:00:00Z" };
+  currentSnapshot = makeSnapshot({ conversationComments: [
+    { ...comment, id: "fix", authorAssociation: "MEMBER" },
+    { ...comment, id: "question", authorAssociation: "NONE" },
+  ] });
+  const savedPush = github.pushBranch;
+  github.pushBranch = async () => { throw new Error("push rejected"); };
+  await controller.start(undefined, parseWatchArgs("--auto").config);
+  await controller.pollNow(true);
+  const before = replies.length;
+  const recorded = await controller.recordWave({
+    summary: "One fix, one answer", push: true, localCommit: checkoutHead,
+    verdicts: [
+      { itemId: "fix", verdict: "valid-simple", summary: "Fixed", reply: "Published the fix.", fixedCommit: checkoutHead },
+      { itemId: "question", verdict: "question", summary: "Answered", reply: "The caller rejects empty input." },
+    ],
+  });
+  assert.deepEqual(replies.slice(before), [{ kind: "pr", body: "The caller rejects empty input." }]);
+  assert.equal(recorded.pendingApprovalCount, 2, "push and dependent reply remain held");
+  assert.equal(controller.getState().pendingPlan.pushRequested, true);
+  github.pushBranch = savedPush;
   controller.stop();
 }
 
@@ -1044,6 +1074,63 @@ for (const peerKind of ["declined", "untrusted question"]) {
   assert.equal(mc.getState(), undefined, "successful merge auto-stops watch");
   assert.equal(mStates.at(-1), undefined, "successful merge emits undefined to unmount card");
   assert.equal(mClock.pendingCount(), 0);
+
+  // --auto only implies merge when the viewer is BOTH author and base repository owner.
+  const teamReady = mSnap;
+  const ownedReady = { ...mSnap, target: { ...target, owner: "Me", name: "Me/app", url: "https://github.com/Me/app/pull/42" } };
+  mMerges.length = 0;
+  for (const [args, snapshot, expectedPolicy] of [
+    ["--auto", teamReady, "off"],
+    ["--auto --merge-others", { ...ownedReady, prAuthor: "alice" }, "off"],
+    ["--auto", { ...ownedReady, prAuthor: undefined }, "off"],
+    ["--auto", { ...ownedReady, viewerLogin: "" }, "off"],
+    ["--auto --no-merge", ownedReady, "off"],
+    ["--merge=off --auto", ownedReady, "off"],
+    ["--merge --auto", ownedReady, "ask"],
+    ["--auto --merge=ask", teamReady, "ask"],
+  ]) {
+    mSnap = snapshot;
+    await mc.start(undefined, parseWatchArgs(args).config);
+    assert.equal(mc.getState()?.config.mergePolicy, expectedPolicy, args);
+    assert.equal(mc.getState().phase, expectedPolicy === "ask" ? "ready_to_merge" : "polling", args);
+    assert.equal(mMerges.length, 0, args);
+    mc.stop();
+  }
+
+  mSnap = { ...ownedReady, reviewDecision: "REVIEW_REQUIRED" };
+  await mc.start(undefined, parseWatchArgs("--auto --rebase").config);
+  assert.equal(mc.getState().config.mergePolicy, "auto");
+  assert.equal(mMerges.length, 0, "wait for approval");
+  mSnap = { ...ownedReady, checksState: "PENDING" };
+  await mc.pollNow();
+  assert.equal(mMerges.length, 0, "approval cannot bypass CI");
+  mSnap = ownedReady;
+  await mc.pollNow();
+  assert.deepEqual(mMerges, [{ number: 42, oid: ownedReady.headRefOid, method: "rebase" }]);
+  assert.equal(mc.getState(), undefined, "implicit auto-merge stops the watch");
+
+  mMerges.length = 0;
+  mSnap = { ...ownedReady, checksState: "PENDING" };
+  await mc.start(undefined, parseWatchArgs("").config);
+  mc.setMode("auto");
+  assert.equal(mc.getState().config.mergePolicy, "auto");
+  mc.setMode("ask");
+  assert.equal(mc.getState().config.mergePolicy, "off");
+  mc.setMode("auto");
+  mSnap = teamReady;
+  await mc.pollNow();
+  assert.equal(mc.getState().config.mergePolicy, "off", "a transfer revokes implicit merge");
+  assert.equal(mMerges.length, 0);
+  mc.updateConfig({ mergePolicy: "off" });
+  mSnap = ownedReady;
+  await mc.pollNow();
+  assert.equal(mMerges.length, 0, "an explicit live off selection sticks");
+  mc.stop();
+
+  mSnap = teamReady;
+  await mc.start(undefined, parseWatchArgs("--auto --auto-merge").config);
+  assert.equal(mMerges.length, 1, "explicit merge opt-in still works for your PR in another repo");
+  assert.equal(mc.getState(), undefined);
 
   // Live config switch to mergePolicy="auto" on an already-approved green PR immediately auto-merges & stops!
   mMerges.length = 0;
@@ -1253,9 +1340,8 @@ for (const peerKind of ["declined", "untrusted question"]) {
     localHead: "ddd4444000000000000000000000000000000000",
     expectedRemoteHead: nextOid,
   });
-  assert.equal(withReplyAuto.autoExecutable.length, 0, "reviewed comment must NEVER auto-post even in auto mode");
-  assert.equal(withReplyAuto.requiresApproval.length, 1);
-  assert.match(withReplyAuto.requiresApproval[0].gateReason, /Review comment requires approval/);
+  assert.equal(withReplyAuto.autoExecutable.length, 0, "a reply citing an unpublished commit still waits for that commit");
+  assert.equal(withReplyAuto.pushRequiresApproval, true);
   assert.equal(withReplyAuto.verdicts[0].resolveAllowed, false, "reviewed verdict cannot resolve threads");
   assert.equal(withReplyAuto.autoPushEligible, false, "reviewed verdict must never auto-push");
 

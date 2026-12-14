@@ -345,6 +345,12 @@ export async function parsePrSelector(raw: string | undefined, cwd: string, sign
 		return makeTarget(local.host, local.name, num);
 	}
 
+	const target = parsePrUrl(trimmed);
+	await verifyConfiguredHost(ghExe, paths, cwd, target.host, signal);
+	return target;
+}
+
+function parsePrUrl(trimmed: string): PrTarget {
 	let url: URL;
 	try {
 		url = new URL(trimmed);
@@ -361,7 +367,6 @@ export async function parsePrSelector(raw: string | undefined, cwd: string, sign
 	if (!isValidRepoName(name) || !Number.isSafeInteger(num)) {
 		throw new Error(`Invalid GitHub repository or PR number in URL '${trimmed}'.`);
 	}
-	await verifyConfiguredHost(ghExe, paths, cwd, host, signal);
 	return makeTarget(host, name, num);
 }
 
@@ -896,11 +901,13 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 		throw new Error(`Pull request ${target.name}#${target.number} was not found.`);
 	}
 
+	// GitHub may redirect an old selector after a repository transfer.
+	const canonical = prMeta.url === target.url ? target : parsePrUrl(prMeta.url);
+	if (canonical.host !== target.host || canonical.number !== target.number) {
+		throw new Error("GitHub returned a different host or PR number for the requested pull request.");
+	}
 	return {
-		target: {
-			...target,
-			url: prMeta.url,
-		},
+		target: canonical,
 		title: prMeta.title,
 		...(prMeta.prAuthor ? { prAuthor: prMeta.prAuthor } : {}),
 		state: prMeta.state,

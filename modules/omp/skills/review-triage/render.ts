@@ -866,7 +866,7 @@ export function renderWatchDashboardLive(
 					{ k: "Your latest GitHub review", v: formalReview },
 					{ k: "Merge on ready", v: view.mergePolicy?.full ?? `off (${readiness.method})` },
 					{ k: "Auto-push cap", v: `${state.autoPushCount}/${state.config.maxAutoPushes} (total pushed: ${state.totalPushes})` },
-					{ k: "Auto-trusted", v: view.trustSummary },
+					{ k: "Auto-push trust", v: view.trustSummary },
 				],
 			}),
 		];
@@ -1272,7 +1272,7 @@ const WATCH_PREF_SECTIONS: readonly WatchPrefSectionDef[] = [
 					id: "mode",
 					label: "Gate mode",
 					hint: s.config.mode === "auto"
-						? "Auto-posts replies, resolves fixed/outdated threads, and pushes verified simple fixes."
+						? "Posts feedback for all reviewers, resolves verified fixes and pushes trusted simple fixes."
 						: "Stages replies and pushes for /watch approve before changing GitHub.",
 					changed: s.config.mode !== DEFAULT_WATCH_CONFIG.mode,
 					defaultLabel: "Ask",
@@ -1281,7 +1281,7 @@ const WATCH_PREF_SECTIONS: readonly WatchPrefSectionDef[] = [
 						value: s.config.mode,
 						options: [
 							{ value: "ask", label: "Ask", detail: "Approve before pushing or commenting" },
-							{ value: "auto", label: "Auto", detail: "Auto-reply, resolve fixed, push simple fixes" },
+							{ value: "auto", label: "Auto", detail: "Post feedback, push trusted fixes and merge your ready PRs in repos you own unless overridden" },
 						],
 					},
 				}),
@@ -1470,7 +1470,7 @@ const WATCH_PREF_SECTIONS: readonly WatchPrefSectionDef[] = [
 	},
 	{
 		id: "trust",
-		title: "Reviewer Trust",
+		title: "Reviewer Trust for Auto-Push",
 		rows: [
 			{
 				id: "trustAll",
@@ -1479,7 +1479,7 @@ const WATCH_PREF_SECTIONS: readonly WatchPrefSectionDef[] = [
 				buildRow: (s, ctx) => ({
 					id: "trustAll",
 					label: "Trust all reviewers",
-					hint: ctx.privateReason ? undefined : "Auto-trust external public-PR reviewers in auto mode (adds * to allow list).",
+					hint: ctx.privateReason ? undefined : "Allow automatic pushes for verified simple fixes from any reviewer. Replies don't require trust.",
 					disabled: ctx.privateReason,
 					changed: !s.isPrivate && s.config.allowAuthors.includes("*"),
 					defaultLabel: "Off",

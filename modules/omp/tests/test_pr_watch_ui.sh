@@ -722,13 +722,13 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
       verdicts: [{
         ...approvalState.pendingPlan.verdicts[0],
         trusted: false,
-        gateReason: "External reviewer on public PR (use --allow to auto-handle)",
+        gateReason: "Commit includes external public-PR or complex feedback; requires /watch approve.",
       }],
     },
   };
   const autoHeldTree = renderWatchWidget(autoHeldState, 145_000, a => actions.push(a), mockRt);
   assert.match(JSON.stringify(autoHeldTree), /Held in auto mode:/);
-  assert.match(JSON.stringify(autoHeldTree), /External reviewer on public PR/);
+  assert.match(JSON.stringify(autoHeldTree), /Commit includes external/);
   assert.equal(autoHeldTree.props.actions.click, "config", "clicking anywhere on the watch card opens live config");
   assert.ok(Array.isArray(autoHeldTree.props.actions.menu), "card provides right-click context menu");
   assert.ok(findNodes(autoHeldTree, n => n.type === "button" && n.props.text === "Config" && n.props.actions?.click === "config").length === 1);
@@ -737,10 +737,10 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.equal(compactClickTree.props.actions.click, "config", "clicking compact watch card opens live config");
   assert.ok(compactClickTree.props.actions.menu.some(item => item && item.id === "config"), "compact menu includes config");
 
-  // Dashboard overlay displays _Held: gateReason_, Auto-trusted summary, and Config button.
+  // Dashboard overlay displays the hold reason, auto-push trust summary and Config button.
   const heldOverlay = renderWatchDashboard(autoHeldState, 145_000, () => {}, () => {}, undefined, mockRt);
   const heldOverlayJson = JSON.stringify(heldOverlay.props.children.props.children());
-  assert.match(heldOverlayJson, /_Held: External reviewer on public PR/);
+  assert.match(heldOverlayJson, /_Held: Commit includes external/);
   assert.match(heldOverlayJson, /Collaborators, GitHub bots, alice/);
   assert.match(heldOverlayJson, /"text":"Config"/);
 
@@ -1254,6 +1254,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   // and pr_watch_record accepts verdict: "reviewed".
   const tools = new Map();
   const rCommands = new Map();
+  const postedReviews = [];
   registerPrWatch({
     zod: schema,
     getSessionName: () => "review-session",
@@ -1303,7 +1304,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
         };
       },
       async replyToThread() {},
-      async replyToConversation() {},
+      async replyToConversation(t, body) { postedReviews.push({ pr: t.number, body }); },
       async resolveThread() {},
       async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/fix", head: "bbb2222000000000000000000000000000000000", dirty: false }; },
       async pushBranch(_c, _b, h) { return h; },
@@ -1327,20 +1328,23 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     clearTimer: () => {},
     ui: { notify() {}, setWidget() {}, setStatus() {} },
   };
-  await rCommands.get("watch").handler("", rCtx);
-  const recordOut = await tools.get("pr_watch_record").execute(
-    "call-2",
-    {
-      summary: "Reviewed bbb2222",
-      verdicts: [{ itemId: "RRE_9", verdict: "reviewed", summary: "Empty array case fixed" }],
-    },
-    undefined,
-    undefined,
-    rCtx,
-  );
-  assert.equal(recordOut.details.wave.verdicts[0].verdict, "reviewed");
-  assert.equal(recordOut.details.pendingApprovalCount, 0);
-  assert.match(recordOut.content[0].text, /review recorded; \/watch does not submit formal reviews/);
+  const reply = "The empty array case is fixed at bbb2222.";
+  for (const args of ["--ask", "--auto"]) {
+    await rCommands.get("watch").handler(args, rCtx);
+    const recordOut = await tools.get("pr_watch_record").execute(
+      "call-2",
+      {
+        summary: "Reviewed bbb2222",
+        verdicts: [{ itemId: "RRE_9", verdict: "reviewed", summary: "Empty array case fixed", reply }],
+      },
+      undefined,
+      undefined,
+      rCtx,
+    );
+    assert.equal(recordOut.details.pendingApprovalCount, args === "--auto" ? 0 : 1);
+    assert.deepEqual(postedReviews, args === "--auto" ? [{ pr: target.number, body: reply }] : []);
+    assert.match(recordOut.content[0].text, /review recorded; \/watch does not submit formal reviews/);
+  }
 }
 
 console.log("pr-watch ui and extension tests passed");

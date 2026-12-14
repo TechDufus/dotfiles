@@ -156,6 +156,12 @@ assert.equal(snap.threads[1].comments[0].authorIsBot, true);
 assert.equal(snap.reviews.length, 1);
 assert.equal(snap.conversationComments.length, 1);
 
+// The viewer's old URL must not imply ownership after a transfer to acme.
+const oldTarget = await parsePrSelector("pr://dev/widget/77", work);
+const transferred = await fetchPrSnapshot(oldTarget, work);
+assert.equal(transferred.target.owner, "acme");
+assert.equal(transferred.target.name, "acme/widget");
+
 // 2b. Review & re-review request GraphQL parsing (direct user, team, opaque null requestedReviewer, and cleared historical request).
 const reReviewSnap = await fetchPrSnapshot({ ...autoTarget, number: 78 }, work);
 assert.deepEqual(reReviewSnap.viewerReviewRequest, {

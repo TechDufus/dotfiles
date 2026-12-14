@@ -602,7 +602,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 							return;
 						}
 						controller.setMode(parsed.mode);
-						ctx.ui?.notify?.(`PR watch gate set to '${parsed.mode}'.`, "info");
+						ctx.ui?.notify?.(`PR watch gate set to '${parsed.mode}', merge ${controller.getState()!.config.mergePolicy}.`, "info");
 						return;
 					case "merge_policy": {
 						const st = controller?.getState();
@@ -762,7 +762,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 	pi.registerTool({
 		name: "pr_watch_record",
 		label: "Record PR watch triage",
-		description: "Record verified review-feedback verdicts for the active /watch wave. Enforces the active ask/auto gate (in auto mode: auto-posts replies, resolves fixed/outdated threads, and fast-forward pushes verified valid-simple fixes within the push cap while gating complex code changes and untrusted public-PR authors).",
+		description: "Record verified verdicts for the active /watch wave without a separate confirmation. Ask mode stages writes. Auto mode posts replies and review summaries for all reviewers, resolves verified fixed/outdated threads, and fast-forward pushes trusted valid-simple fixes within the push cap. Never submits formal GitHub reviews.",
 		loadMode: "essential",
 		mergeCallAndResult: true,
 		parameters: z.object({

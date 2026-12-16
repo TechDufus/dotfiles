@@ -58,11 +58,23 @@ codexResets:
   autoRedeem5h: "yes"
   autoRedeemWeekly: "yes"
 display:
-  showTurnTime: true
-  showTokenUsage: true
   stepSummaries: true
+  usage:
+    items:
+      - turn.time
+      - turn.tokens
+      - turn.cost
+      - request.stamp
+      - request.input
+      - request.output
+      - request.cache
+      - request.ttft
+      - request.rate
+      - request.delta
 composer:
   tokenRate: true
 dev:
   autoqaConsent: granted
 hideThinkingBlock: false
+claudeResets:
+  autoRedeemWeekly: no

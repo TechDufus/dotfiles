@@ -3,7 +3,7 @@ import { isAbsolute, join } from "node:path";
 
 const SOURCE = "~/.omp/agent/cabinets.yml";
 const CABINET_NAME = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
-export const MEMBER_NAME = /^omp(?:-[a-z0-9]+)*$/;
+export const MEMBER_NAME = /^(?:omp(?:-[a-z0-9]+)*|agy)$/;
 
 export function nonEmpty(value: string | null | undefined): string | undefined {
 	return value === undefined || value === null || value === "" ? undefined : value;
@@ -34,7 +34,7 @@ async function readRoster() {
 	for (const [name, members] of Object.entries(data.cabinets)) {
 		if (name.trim() !== name || !CABINET_NAME.test(name) || !Array.isArray(members) || !members.length ||
 			!members.every(m => typeof m === "string" && m.trim() === m && MEMBER_NAME.test(m)) || new Set(members).size !== members.length) {
-			throw new Error(`Invalid cabinet in ${SOURCE}: expected a name and unique omp or omp-* commands.`);
+			throw new Error(`Invalid cabinet in ${SOURCE}: expected a name and unique omp, omp-*, or agy commands.`);
 		}
 		cabinets.set(name, members);
 	}

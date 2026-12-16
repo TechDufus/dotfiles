@@ -118,11 +118,13 @@ try {
     } else process.exit(1);
   `);
   testFile(join(bin, "omp"), "#!/bin/sh\nexit 1\n");
+  testFile(join(bin, "agy"), "#!/bin/sh\nexit 1\n");
   testFile(join(home, ".local", "bin", "omp-codex"), "#!/bin/sh\nexit 1\n");
   testFile(join(bin, "acpx"), `#!${process.execPath}
     import {existsSync, writeFileSync} from 'node:fs';
     import {basename} from 'node:path';
     const agent = process.argv[process.argv.indexOf('--agent')+1];
+    const policy = JSON.parse(process.argv[process.argv.indexOf('--permission-policy')+1]);
     const member = basename(agent.match(/^"([^"]+)"/)[1]);
     const marker = ${JSON.stringify(fixture)} + '/' + member;
     process.on('SIGINT', () => setTimeout(() => {
@@ -130,14 +132,14 @@ try {
       process.exit(130);
     }, member === 'omp' ? 20 : 75));
     await new Response(Bun.stdin.stream()).text();
-    writeFileSync(marker + '.ready', JSON.stringify({ cwd: process.cwd(), pid: process.pid }));
+    writeFileSync(marker + '.ready', JSON.stringify({ cwd: process.cwd(), pid: process.pid, policy }));
     setInterval(() => {}, 1000);
   `);
   process.env.HOME = home;
   process.env.PATH = path;
   mkdirSync(targetBin);
   const unexpected = join(fixture, "untrusted-command-executed");
-  for (const name of ["acpx", "omp", "bun", "git", "ovnfs"]) {
+  for (const name of ["acpx", "omp", "agy", "bun", "git", "ovnfs"]) {
     testFile(join(targetBin, name), `#!/bin/sh\nprintf '%s' ${name} > ${JSON.stringify(unexpected)}\nexit 1\n`);
   }
 
@@ -190,17 +192,22 @@ try {
     } finally {
       await client.close();
     }
-    const review = runCouncil(["omp", "omp-codex"], "fixture review", controller.signal, undefined, workspace, [repo]);
+    const review = runCouncil(["omp", "omp-codex", "agy"], "fixture review", controller.signal, undefined, workspace, [repo]);
     try {
-      const readyFiles = [join(fixture, "omp.ready"), join(fixture, "omp-codex.ready")];
+      const readyFiles = [join(fixture, "omp.ready"), join(fixture, "omp-codex.ready"), join(fixture, "agy.ready")];
       for (let i = 0; i < 300 && !readyFiles.every(existsSync); i++) await Bun.sleep(10);
       for (const ready of readyFiles) assert.equal(JSON.parse(readFileSync(ready, "utf8")).cwd, opened);
+      assert.deepEqual(JSON.parse(readFileSync(join(fixture, "agy.ready"), "utf8")).policy, {
+        autoApprove: ["mcp tool read_review_source", "mcp tool search_review_source"],
+        defaultAction: "deny",
+      });
+      assert.deepEqual(JSON.parse(readFileSync(join(fixture, "omp.ready"), "utf8")).policy, { defaultAction: "deny" });
     } finally {
       controller.abort();
       const reports = await review;
       assert.ok(reports.every(({ error }) => /cancelled/i.test(error ?? "")));
     }
-    for (const member of ["omp", "omp-codex"]) {
+    for (const member of ["omp", "omp-codex", "agy"]) {
       assert.equal(readFileSync(join(fixture, `${member}.closed`), "utf8"), "true");
       const { pid } = JSON.parse(readFileSync(join(fixture, `${member}.ready`), "utf8"));
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });

@@ -82,13 +82,13 @@ Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [
 
 - `/council` — invoke the native skill in the composer. With no arguments, it reviews tracked changes against `HEAD` with the default cabinet.
 - `/council list` — ask the skill for the current roster without starting a review.
-- `/council review --with omp-google,omp-muse` — use only these members for this review; both must already appear in the roster.
+- `/council review --with agy,omp-muse` — use only these members for this review; both must already appear in the roster.
 - `/council quick review branch feature against main` — review the committed branch against its merge base with `main`, without switching branches or including unrelated working changes.
 - `/council review https://github.com/owner/repo/pull/123` — review that PR even from another repository. Use `pr://N` for a PR in the current repository.
 - `/council <topic or design question>` — brainstorm or evaluate an idea without needing a Git diff, optionally grounded in pinned `HEAD` source via source access or excerpts.
 - `/skill:council quick review` — the explicit native spelling; use this form for `omp -p`. The extension supplies the review tool, not a second slash command.
 
-Reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
+OMP reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell; `agy` launches `agy acp` directly with Gemini 4 Neon (`xhigh`) using your Antigravity CLI sign-in and a disposable read-only custom agent (`tools: []`). `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
 
 Every council run (reviews and topic brainstorming alike) applies the shared [simplification principles](../modules/omp/skills/simplify/SIMPLIFY.md) in both the lead skill and each isolated reviewer's system prompt; [PR comment and resolution rules](../modules/omp/skills/review-triage/PR-REVIEW.md) are added only for diff/PR reviews.
 

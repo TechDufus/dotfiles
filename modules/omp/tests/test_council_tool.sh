@@ -26,21 +26,20 @@ const home = process.env.HOME;
 const repo = join(root, "work");
 const bin = join(root, "bin");
 const roster = join(home, ".omp/agent/cabinets.yml");
-const standard = "default: deep\ncabinets: {deep: [omp-codex, omp-google]}\n";
+const standard = "default: deep\ncabinets: {deep: [omp-codex, agy]}\n";
 const ledger = join(bin, "calls");
 await writeFile(ledger, "");
 await writeFile(roster, standard);
 const noProvider = "#!/bin/sh\nexit 99\n";
 await writeFile(join(bin, "omp"), noProvider, { mode: 0o700 });
-for (const name of ["omp-codex", "omp-google"]) {
-  await writeFile(join(home, ".local/bin", name), noProvider, { mode: 0o700 });
-}
+await writeFile(join(bin, "agy"), noProvider, { mode: 0o700 });
+await writeFile(join(home, ".local/bin", "omp-codex"), noProvider, { mode: 0o700 });
 await writeFile(join(bin, "acpx"), `#!/bin/sh
 set -eu
 while [ "$#" -gt 0 ] && [ "$1" != '--agent' ]; do shift; done
 case "$2" in
   *'/omp-codex"'*) member=omp-codex; model='openai-codex/gpt-6.2-sol'; thinking='max' ;;
-  *'/omp-google"'*) member=omp-google; model='cursor/gemini-4-neon'; thinking='xhigh' ;;
+  *'/agy" "acp"'*) member=agy; model='gemini-4-neon'; thinking='xhigh' ;;
   *) exit 98 ;;
 esac
 dir="$(dirname "$0")"
@@ -119,12 +118,12 @@ assert.match(cancelResult.content[0].text, /cancelled/i);
 assert.deepEqual(await calls(), [], "aborted calls do not launch reviewers");
 
 const result = await invoke({}, undefined, { ...params, cabinet: "deep", members: [] });
-assert.deepEqual(await calls(), ["omp-codex", "omp-google"]);
+assert.deepEqual(await calls(), ["agy", "omp-codex"]);
 assert.equal(result.details?.cabinet, "deep", "empty strict-mode members array preserves named cabinet");
 assert.equal(result.details?.scope?.kind, "working");
 const codexInput = await readFile(join(bin, "input-omp-codex"), "utf8");
-const googleInput = await readFile(join(bin, "input-omp-google"), "utf8");
-assert.equal(codexInput, googleInput, "all reviewers receive the identical frozen packet");
+const agyInput = await readFile(join(bin, "input-agy"), "utf8");
+assert.equal(codexInput, agyInput, "all reviewers receive the identical frozen packet");
 assert.ok(codexInput.startsWith(brief), "packet begins with the brief");
 assert.match(codexInput, /^\+frozen diff fixture$/m);
 assert.match(codexInput, /^selected caller marker$/m);
@@ -132,7 +131,7 @@ assert.match(codexInput, /^selected caller marker$/m);
 const reportText = result.content[0].text;
 assert.match(reportText, /^Council reports \(1\/2 done\):/m);
 assert.match(reportText, /^- omp-codex: inline \(1 line, 33 B\)$/m);
-assert.match(reportText, /^- omp-google: failed — /m);
+assert.match(reportText, /^- agy: failed — /m);
 assert.match(reportText, /^## Report: omp-codex\n\nIndependent report from omp-codex$/m);
 assert.deepEqual(result.details?.reports, { "omp-codex": "Independent report from omp-codex" });
 assert.doesNotMatch(JSON.stringify(result), /selected caller marker|frozen diff fixture/);
@@ -151,9 +150,9 @@ const block = { type: "toolCall", toolName: "council_review", result };
 const visibleRows = (result) => present({ ...block, result }).compact.rows.map(row => row.map(span => span.t).join(""));
 assert.equal(present({ ...block, toolName: "task" }), undefined, "other tools keep their own presentation");
 assert.equal(present({ ...block, result: emptyResult }), undefined, "no-dispatch messages remain visible");
-assert.deepEqual(visibleRows(updates[0]).map(row => row.trim().split(/\s+/)), [["○", "omp-codex", "Queued"], ["○", "omp-google", "Queued"]]);
+assert.deepEqual(visibleRows(updates[0]).map(row => row.trim().split(/\s+/)), [["○", "omp-codex", "Queued"], ["○", "agy", "Queued"]]);
 assert.deepEqual(visibleRows(result).map(row => row.trim().split(/\s+/)), [
-  ["✓", "omp-codex", "Done", "·", "openai-codex/gpt-6.2-sol"], ["×", "omp-google", "Failed", "·", "cursor/gemini-4-neon"],
+  ["✓", "omp-codex", "Done", "·", "openai-codex/gpt-6.2-sol"], ["×", "agy", "Failed", "·", "gemini-4-neon"],
 ]);
 assert.match(present(block).compact.label, /2\/2 settled/);
 
@@ -169,7 +168,7 @@ assert.match(JSON.stringify(defaultCallTree), /default cabinet.*working changes/
 
 const waitingUpdate = updates.find(u => u.details?.members?.some(m => m.phase === "waiting"));
 assert.ok(waitingUpdate, "captured live waiting progress snapshot");
-assert.ok(visibleRows(waitingUpdate).some(row => /^↻ .*Reviewing · \S+\/\S+/.test(row)), "show live activity and the reported model");
+assert.ok(visibleRows(waitingUpdate).some(row => /^↻ .*Reviewing · \S+/.test(row)), "show live activity and the reported model");
 const waitingTree = renderCouncilResult(waitingUpdate, { expanded: false, isPartial: true }, mockRt);
 const waitingAgents = waitingTree.props.children.slice(1);
 assert.ok(waitingAgents.some(a => a.props.task === "Reviewing" && /Waiting for model response/.test(a.props.tool?.intent)), "waiting phase renders reviewing activity");
@@ -188,7 +187,7 @@ assert.deepEqual(await calls(), ["omp-codex"]);
 assert.equal(memberOnly.details?.cabinet, undefined);
 await writeFile(ledger, "");
 const strictDefault = await invoke({}, undefined, { ...params, cabinet: null, members: [] });
-assert.deepEqual(await calls(), ["omp-codex", "omp-google"]);
+assert.deepEqual(await calls(), ["agy", "omp-codex"]);
 assert.equal(strictDefault.details?.cabinet, undefined);
 const runningTree = renderCouncilResult(runningUpdate, { expanded: false, isPartial: true }, mockRt);
 assert.equal(runningTree.type, "col");
@@ -202,7 +201,7 @@ assert.equal(headerTitle.props.truncate, "end");
 assert.ok(headerBadges.length > 0 && headerBadges.every(b => b.props.shrink === 0), "status badges must never shrink to 0 under long scopes");
 const runningAgents = runningTree.props.children.slice(1);
 assert.deepEqual(runningAgents.map(a => a.type), ["agent", "agent"]);
-assert.deepEqual(runningAgents.map(a => a.key), ["omp-codex", "omp-google"]);
+assert.deepEqual(runningAgents.map(a => a.key), ["omp-codex", "agy"]);
 assert.ok(runningAgents.some(a => a.props.tool?.name === "find" && /Thinking/.test(a.props.tool?.intent)), "running thinking row renders line-2 activity");
 
 const collapsedTree = renderCouncilResult(result, { expanded: false, isPartial: false }, mockRt);
@@ -327,16 +326,16 @@ assert.match(JSON.stringify(topicRepoCallTree), /topic in sub/);
 // artifact so council_review stays tiny and never triggers OMP's 50 KB spill or Spotlight truncation.
 const bigLine = "Finding detail line with concrete file path and rationale — 0123456789abcdef.";
 const codexBigReport = Array.from({ length: 400 }, (_, i) => `${i + 1}. omp-codex: ${bigLine}`).join("\n");
-const googleBigReport = Array.from({ length: 420 }, (_, i) => `${i + 1}. omp-google: ${bigLine}`).join("\n");
-assert.ok(Buffer.byteLength(codexBigReport) + Buffer.byteLength(googleBigReport) > 60 * 1024);
+const agyBigReport = Array.from({ length: 420 }, (_, i) => `${i + 1}. agy: ${bigLine}`).join("\n");
+assert.ok(Buffer.byteLength(codexBigReport) + Buffer.byteLength(agyBigReport) > 60 * 1024);
 await writeFile(join(bin, "report-omp-codex.txt"), codexBigReport);
-await writeFile(join(bin, "report-omp-google.txt"), googleBigReport);
+await writeFile(join(bin, "report-agy.txt"), agyBigReport);
 await writeFile(join(bin, "acpx"), `#!/bin/sh
 set -eu
 while [ "$#" -gt 0 ] && [ "$1" != '--agent' ]; do shift; done
 case "$2" in
   *'/omp-codex"'*) member=omp-codex; model='openai-codex/gpt-6.2-sol'; thinking='max' ;;
-  *'/omp-google"'*) member=omp-google; model='cursor/gemini-4-neon'; thinking='xhigh' ;;
+  *'/agy" "acp"'*) member=agy; model='gemini-4-neon'; thinking='xhigh' ;;
   *) exit 98 ;;
 esac
 dir="$(dirname "$0")"
@@ -364,18 +363,18 @@ const artifactResult = await invoke({
 
 assert.equal(storedArtifacts.size, 2, "each completed member report is saved as its own artifact");
 assert.equal(storedArtifacts.get("10"), codexBigReport);
-assert.equal(storedArtifacts.get("11"), googleBigReport);
+assert.equal(storedArtifacts.get("11"), agyBigReport);
 const artifactText = artifactResult.content[0].text;
 assert.ok(Buffer.byteLength(artifactText, "utf8") < 1024, "artifact-backed tool output stays tiny (<1 KB)");
 assert.match(artifactText, /^Council reports \(2\/2 done\):/m);
 assert.match(artifactText, /^- omp-codex: local:\/\/10\.log \(400 lines, /m);
-assert.match(artifactText, /^- omp-google: local:\/\/11\.log \(420 lines, /m);
+assert.match(artifactText, /^- agy: local:\/\/11\.log \(420 lines, /m);
 assert.match(artifactText, /Read every saved `local:\/\/<id>\.log` report in parallel before synthesizing\./);
 assert.doesNotMatch(artifactText, /Finding detail line/, "saved report bodies are not duplicated inline");
 
 const artifactTree = renderCouncilResult(artifactResult, { expanded: true, isPartial: false }, mockRt);
 assert.equal(artifactTree.props.children[1].props.children.props.text, codexBigReport);
-assert.equal(artifactTree.props.children[2].props.children.props.text, googleBigReport);
+assert.equal(artifactTree.props.children[2].props.children.props.text, agyBigReport);
 
 // Partial saveArtifact failure falls back cleanly to multi-line inline for the unsaved member only.
 let saveCalls = 0;
@@ -390,11 +389,11 @@ const partialSaveResult = await invoke({
 }, undefined, { target: { kind: "topic" }, access: "packet", brief: "Partial save test", cabinet: "deep" });
 const partialText = partialSaveResult.content[0].text;
 assert.match(partialText, /^- omp-codex: local:\/\/20\.log \(400 lines, /m);
-assert.match(partialText, /^- omp-google: inline \(420 lines, /m);
-assert.match(partialText, /^## Report: omp-google\n\n1\. omp-google: /m);
+assert.match(partialText, /^- agy: inline \(420 lines, /m);
+assert.match(partialText, /^## Report: agy\n\n1\. agy: /m);
 assert.doesNotMatch(partialText, /## Report: omp-codex/);
 assert.equal(partialSaveResult.details?.reports?.["omp-codex"], codexBigReport);
-assert.equal(partialSaveResult.details?.reports?.["omp-google"], googleBigReport);
+assert.equal(partialSaveResult.details?.reports?.["agy"], agyBigReport);
 
 console.log("council tool tests passed");
 TS

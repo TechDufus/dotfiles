@@ -44,8 +44,8 @@ async function prompt() {
   return result.systemPrompt.slice(1).join("\n");
 }
 
-await writeFile(file, "default: deep\ncabinets: {deep: [omp, omp-muse]}\n");
-assert.match(await prompt(), /deep.*default.*omp, omp-muse/);
+await writeFile(file, "default: deep\ncabinets: {deep: [omp, agy, omp-muse]}\n");
+assert.match(await prompt(), /deep.*default.*omp, agy, omp-muse/);
 await writeFile(file, "default: other\ncabinets: {other: [omp-codex]}\n");
 const fresh = await prompt();
 assert.match(fresh, /other.*default.*omp-codex/);
@@ -64,6 +64,7 @@ for (const invalid of [
   "default: deep\ncabinets: {deep: []}\n",
   "default: deep\ncabinets: {deep: [omp, omp]}\n",
   "default: deep\ncabinets: {deep: [./from-project]}\n",
+  "default: deep\ncabinets: {deep: [agy-extra]}\n",
   'default: deep\ncabinets: {deep: ["omp-muse\\n"]}\n',
   "default: deep\ncabinets: {deep: [omp]}\nextra: true\n",
   undefined,

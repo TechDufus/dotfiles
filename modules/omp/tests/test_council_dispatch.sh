@@ -116,7 +116,7 @@ try {
   // and project PATH entries cannot provide the acpx runner or underlying omp.
   // Tool installations can have their own Git root (for example Homebrew).
   git("init", "-q", bin);
-  for (const file of [join(bin, "omp"), join(bin, "omp-codex"), ...["omp-codex", "omp-muse", "omp-cancel", "omp-oversize", "omp-cancelled"].map(name => join(wrappers, name))]) {
+  for (const file of [join(bin, "omp"), join(bin, "agy"), join(bin, "omp-codex"), ...["omp-codex", "omp-muse", "omp-cancel", "omp-oversize", "omp-cancelled"].map(name => join(wrappers, name))]) {
     writeFileSync(file, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
   }
   writeFileSync(join(bin, "acpx"), `#!/usr/bin/env bun
@@ -125,36 +125,63 @@ import { readdirSync, existsSync, readFileSync, renameSync, writeFileSync } from
 const args = process.argv.slice(2);
 const at = (key) => args[args.indexOf(key) + 1];
 const agent = at("--agent");
-const member = agent.match(/\\/(omp(?:-[a-z]+)?)" /)?.[1];
+const member = agent.match(/\\/(omp(?:-[a-z]+)?|agy)" /)?.[1];
 if (!member) process.exit(91);
 const resultDir = dirname(dirname(process.argv[1]));
 const promptText = Buffer.from(await Bun.stdin.arrayBuffer());
+const addDir = agent.match(/"--add-dir" "([^"]+)"/)?.[1];
+const configPath = agent.match(/"--config" "([^"]+)"/)?.[1];
 const state = { args, pid: process.pid, cwd: process.cwd(), entries: readdirSync(process.cwd()),
   prompt: promptText.toString("base64"),
   inheritedControl: Object.keys(process.env).filter(key => ["PI_CONFIG_FILES", "PI_CODING_AGENT_DIR", "ACPX_PERF_METRICS_FILE", "NODE_OPTIONS"].includes(key)),
   mcp: JSON.parse(readFileSync(at("--mcp-config"), "utf8")),
-  settings: Bun.YAML.parse(readFileSync(agent.match(/"--config" "([^"]+)"/)[1], "utf8")),
+  ...(configPath ? { settings: Bun.YAML.parse(readFileSync(configPath, "utf8")) } : {}),
+  ...(addDir ? { agyAddDir: addDir, agyAgent: readFileSync(join(addDir, ".agents", "agents", "council-reviewer.md"), "utf8") } : {}),
 };
 const recordPath = join(resultDir, member + ".json");
 writeFileSync(recordPath + ".tmp", JSON.stringify(state));
 renameSync(recordPath + ".tmp", recordPath);
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 send({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: 1 } });
-send({
-  jsonrpc: "2.0",
-  id: 1,
-  result: {
-    sessionId: "sess-" + member,
-    configOptions: [
-      { id: "model", category: "model", currentValue: "provider/" + member + "-model" },
-      { id: "thinking", category: "thought_level", currentValue: member === "omp-codex" ? "max" : "high" },
-    ],
-  },
-});
+if (member === "agy") {
+  send({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      sessionId: "sess-agy",
+      configOptions: [
+        { id: "model", category: "model", currentValue: "gemini-4-neon" },
+        { id: "thought_level", category: "thought_level", currentValue: "high" },
+      ],
+    },
+  });
+  send({
+    jsonrpc: "2.0",
+    id: 2,
+    result: {
+      configOptions: [
+        { id: "model", category: "model", currentValue: "gemini-4-neon" },
+        { id: "thought_level", category: "thought_level", currentValue: "xhigh" },
+      ],
+    },
+  });
+} else {
+  send({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      sessionId: "sess-" + member,
+      configOptions: [
+        { id: "model", category: "model", currentValue: "provider/" + member + "-model" },
+        { id: "thinking", category: "thought_level", currentValue: member === "omp-codex" ? "max" : "high" },
+      ],
+    },
+  });
+}
 // Echo outbound session/prompt (including large packets) exactly as real acpx --format json does.
 send({
   jsonrpc: "2.0",
-  id: 2,
+  id: 3,
   method: "session/prompt",
   params: { sessionId: "sess-" + member, prompt: [{ type: "text", text: promptText.toString("utf8") }] },
 });
@@ -165,22 +192,22 @@ if (member === "omp-cancel") {
   for (let i = 0; i < 5; i++) {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-oversize", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } } } });
   }
-  send({ jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+  send({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
 } else if (member === "omp-cancelled") {
   send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-cancelled", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial cancelled text" } } } });
-  send({ jsonrpc: "2.0", id: 2, result: { stopReason: "cancelled" } });
+  send({ jsonrpc: "2.0", id: 3, result: { stopReason: "cancelled" } });
 } else {
   // Each reviewer must get as far as receiving the prompt before anyone can report.
-  if (["omp", "omp-codex", "omp-muse"].includes(member)) {
-    for (let i = 0; i < 200 && ["omp", "omp-codex", "omp-muse"].some(m => !existsSync(join(resultDir, m + ".json"))); ++i) {
+  if (["omp", "omp-codex", "omp-muse", "agy"].includes(member)) {
+    for (let i = 0; i < 200 && ["omp", "omp-codex", "omp-muse", "agy"].some(m => !existsSync(join(resultDir, m + ".json"))); ++i) {
       await Bun.sleep(10);
     }
-    if (["omp", "omp-codex", "omp-muse"].some(m => !existsSync(join(resultDir, m + ".json")))) process.exit(92);
+    if (["omp", "omp-codex", "omp-muse", "agy"].some(m => !existsSync(join(resultDir, m + ".json")))) process.exit(92);
   }
   send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-" + member, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "checking invariants" } } } });
   if (member === "omp-muse") {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-muse", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial report must not be kept" } } } });
-    send({ jsonrpc: "2.0", id: 2, error: { code: -32000, message: "PRIVATE_ACP_ERROR_SECRET" } });
+    send({ jsonrpc: "2.0", id: 3, error: { code: -32000, message: "PRIVATE_ACP_ERROR_SECRET" } });
     console.error("PRIVATE_TEST_DIAGNOSTIC");
     process.exit(3);
   }
@@ -197,8 +224,13 @@ if (member === "omp-cancel") {
   process.stdout.write(lineBuf.subarray(0, snowAt + 1));
   await Bun.sleep(5);
   process.stdout.write(lineBuf.subarray(snowAt + 1));
-  send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-" + member, update: { sessionUpdate: "usage_update", size: 64000, used: 1800, cost: { amount: 0.04, currency: "USD" } } } });
-  send({ jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn", usage: { inputTokens: 1500, outputTokens: 320, totalTokens: 1820 }, cost: { amount: 0.05, currency: "USD" } } });
+  if (member === "agy") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-agy", update: { sessionUpdate: "usage_update", size: 1048576, used: 1400, _meta: { antigravity: { turnUsage: { inputTokens: 1700, outputTokens: 450, totalTokens: 2150 } } } } } });
+    send({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn", usage: { inputTokens: 1700, outputTokens: 450, totalTokens: 2150 } } });
+  } else {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-" + member, update: { sessionUpdate: "usage_update", size: 64000, used: 1800, cost: { amount: 0.04, currency: "USD" } } } });
+    send({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn", usage: { inputTokens: 1500, outputTokens: 320, totalTokens: 1820 }, cost: { amount: 0.05, currency: "USD" } } });
+  }
 }
 `, { mode: 0o700 });
 
@@ -207,6 +239,7 @@ if (member === "omp-cancel") {
   writeFileSync(local(".acpxrc.json"), '{"defaultPermissions":"approve-all"}');
   writeFileSync(local("acpx"), "#!/bin/sh\nexit 90\n", { mode: 0o700 });
   writeFileSync(local("omp"), "#!/bin/sh\nexit 90\n", { mode: 0o700 });
+  writeFileSync(local("agy"), "#!/bin/sh\nexit 90\n", { mode: 0o700 });
   process.chdir(repo);
   process.env.PATH = `.:${repo}:${bin}:${systemPath}`;
   process.env.TMPDIR = repo;
@@ -222,20 +255,31 @@ if (member === "omp-cancel") {
   assert.equal(existsSync(join(fixture, "omp-codex.json")), false);
   const progressEvents: Array<Record<string, unknown>> = [];
   const reports = await runCouncil(
-    ["omp-codex", "omp-muse", "omp", "omp-missing", "omp;touch INJECTION"],
+    ["omp-codex", "omp-muse", "omp", "agy", "omp-missing", "omp;touch INJECTION"],
     packet,
     undefined,
     event => progressEvents.push({ ...event }),
   );
-  assert.deepEqual(reports.map(result => result.member), ["omp-codex", "omp-muse", "omp", "omp-missing", "omp;touch INJECTION"]);
+  assert.deepEqual(reports.map(result => result.member), ["omp-codex", "omp-muse", "omp", "agy", "omp-missing", "omp;touch INJECTION"]);
   assert.equal(reports[0].report, "omp-codex completed independent review 雪", reports[0].error);
   assert.equal(reports[2].report, "omp completed independent review 雪", reports[2].error);
+  assert.equal(reports[3].report, "agy completed independent review 雪", reports[3].error);
   assert.match(reports[1].error, /timed out/i);
   assert.equal(reports[1].report, undefined);
-  assert.match(reports[3].error, /~\/\.local\/bin\/omp-missing/);
-  assert.match(reports[4].error, /invalid.*reviewer/i);
+  assert.match(reports[4].error, /~\/\.local\/bin\/omp-missing/);
+  assert.match(reports[5].error, /invalid.*reviewer/i);
   assert.doesNotMatch(JSON.stringify(reports), /PRIVATE_TEST_DIAGNOSTIC|PRIVATE_ACP_ERROR_SECRET|partial report/);
   assert.doesNotMatch(JSON.stringify(progressEvents), /PRIVATE_TEST_DIAGNOSTIC|PRIVATE_ACP_ERROR_SECRET/);
+
+  const agyEvents = progressEvents.filter(e => e.member === "agy");
+  assert.ok(agyEvents.some(e => e.phase === "waiting"), "agy progress should observe session/new waiting phase");
+  assert.ok(agyEvents.some(e => e.phase === "thinking"), "agy progress should observe agent_thought_chunk");
+  assert.ok(agyEvents.some(e => e.phase === "writing"), "agy progress should observe agent_message_chunk");
+  const agyDone = agyEvents.at(-1);
+  assert.equal(agyDone?.status, "done");
+  assert.equal(agyDone?.model, "gemini-4-neon");
+  assert.equal(agyDone?.thinking, "thinkingXhigh");
+  assert.equal(agyDone?.tokens, 2150);
 
   const codexEvents = progressEvents.filter(e => e.member === "omp-codex");
   assert.ok(codexEvents.some(e => e.phase === "waiting"), "progress should observe session/new waiting phase");
@@ -286,12 +330,58 @@ if (member === "omp-cancel") {
     assert.doesNotMatch(agent, /"--thinking(?:=|")/, "council must not pin reviewer effort on the command line");
   }
 
-  // Topic mode always injects simplification principles and omits PR review rules.
-  const [topicResult] = await runCouncil(["omp-codex"], "Brainstorm a simpler caching design", undefined, undefined, undefined, [], "topic");
+  const agyRec = record("agy");
+  const agyVal = (flag: string) => agyRec.args[agyRec.args.indexOf(flag) + 1];
+  const agyAgentCmd = agyVal("--agent");
+  assert.deepEqual(Buffer.from(agyRec.prompt, "base64"), expectedBytes, "agy did not receive exactly the frozen packet");
+  assert.equal(agyVal("--cwd"), agyRec.cwd);
+  assert.equal(relative(repo, agyRec.cwd).startsWith("../"), true, "agy stayed inside checkout");
+  assert.deepEqual(agyRec.entries, [], "agy cwd contains project inputs");
+  assert.equal(existsSync(agyRec.cwd), false, "completed agy cwd not removed");
+  assert.equal(existsSync(agyRec.agyAddDir), false, "completed agy agent dir not removed");
+  assert.deepEqual(agyRec.inheritedControl, [], "project-owned launch overrides reached agy");
+  assert.ok(agyAgentCmd.startsWith(`"${join(bin, "agy")}" "acp" "--stdio" `), "agy launcher must run agy acp --stdio from PATH outside repo");
+  for (const flag of ["--disable-telemetry", "--include-default-customizations=false", "--add-dir", "--agent", "--log-file"]) {
+    assert.ok(agyAgentCmd.includes(`"${flag}"`), `agy missing flag ${flag}`);
+  }
+  assert.ok(agyAgentCmd.includes('"--agent" "council-reviewer"'));
+  assert.match(agyRec.agyAgent, /^tools: \[\]$/m, "agy custom agent must disable built-in tools");
+  assert.ok(agyRec.agyAgent.includes(prRules), "agy review mode missing shared PR review rules");
+  assert.ok(agyRec.agyAgent.includes(simplifyRules), "agy review mode missing shared simplification principles");
+  assert.deepEqual(JSON.parse(agyVal("--permission-policy")), { defaultAction: "deny" });
+  assert.deepEqual(agyRec.args.slice(-7), [
+    "exec", "--config-option", "model=gemini-4-neon", "--config-option", "thought_level=xhigh", "--file", "-",
+  ]);
+  assert.deepEqual(agyRec.mcp.mcpServers, []);
+
+  // Topic mode always injects simplification principles and omits PR review rules for both OMP and agy.
+  const [topicResult, agyTopicResult] = await runCouncil(["omp-codex", "agy"], "Brainstorm a simpler caching design", undefined, undefined, undefined, [], "topic");
   assert.equal(topicResult.report, "omp-codex completed independent review 雪", topicResult.error);
+  assert.equal(agyTopicResult.report, "agy completed independent review 雪", agyTopicResult.error);
   const topicAgent = record("omp-codex").args[record("omp-codex").args.indexOf("--agent") + 1];
   assert.ok(topicAgent.includes(simplifyRules), "topic mode missing shared simplification principles");
   assert.equal(topicAgent.includes(prRules), false, "topic mode must not inject PR review rules");
+  const agyTopicRec = record("agy");
+  assert.ok(agyTopicRec.agyAgent.includes(simplifyRules), "agy topic mode missing shared simplification principles");
+  assert.equal(agyTopicRec.agyAgent.includes(prRules), false, "agy topic mode must not inject PR review rules");
+
+  // agy dispatches independently even when omp is absent from PATH, and fails cleanly when agy is missing.
+  const agyOnlyBin = join(fixture, "agy-only-bin");
+  mkdirSync(agyOnlyBin, { recursive: true });
+  symlinkSync(join(bin, "acpx"), join(agyOnlyBin, "acpx"));
+  symlinkSync(join(bin, "agy"), join(agyOnlyBin, "agy"));
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = `${agyOnlyBin}:${systemPath}`;
+    const [soloAgy, missingOmp] = await runCouncil(["agy", "omp"], "Solo agy check");
+    assert.equal(soloAgy.report, "agy completed independent review 雪", soloAgy.error);
+    assert.match(missingOmp.error, /omp is not installed/i);
+    rmSync(join(agyOnlyBin, "agy"));
+    const [missingAgy] = await runCouncil(["agy"], "Missing agy check");
+    assert.match(missingAgy.error, /agy is not installed/i);
+  } finally {
+    process.env.PATH = savedPath;
+  }
 
   // A >1 MiB review packet echoed in outbound session/prompt must not trip the 1 MiB report limit.
   const largePacket = "z".repeat(1_300_000);

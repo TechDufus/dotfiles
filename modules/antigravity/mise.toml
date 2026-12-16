@@ -9,3 +9,11 @@
 
 # Same global preferences as OMP.
 "~/.gemini/AGENTS.md" = { source = "../omp/AGENTS.md" }
+
+[tasks."bootstrap:antigravity"]
+description = "Remove previously merged default-off Antigravity settings"
+run = "./bootstrap.sh"
+
+[tasks."test:antigravity"]
+description = "Test Antigravity's settings reset in an isolated HOME"
+run = "bash tests/test_bootstrap.sh"

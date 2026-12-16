@@ -1,7 +1,9 @@
 {
-  "enableTerminalSandbox": true,
+  "enableTerminalSandbox": false,
+  "agentMode": "accept-edits",
   "notifications": true,
   "queuedMessages": "send-immediately",
   "showFeedbackSurvey": false,
-  "showTips": false
+  "showTips": false,
+  "toolPermission": "always-proceed"
 }

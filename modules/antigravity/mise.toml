@@ -2,7 +2,8 @@
 # agy rewrites settings.json on startup and on every /config change, and stores trusted
 # folders, permission rules and sign-in choices there, so the managed keys are merged, never
 # linked. Only non-default values: agy strips keys set to their defaults, which would undo the
-# merge. Permissions are left to auto mode and the rules saved from agy's prompts.
+# merge. agentMode is accept-edits and toolPermission is always-proceed (sandbox stays off at
+# its default); any local permission rules stay unmanaged.
 "~/.gemini/antigravity-cli/settings.json/managed" = { source = "settings.json", merge = true, permissions = "0600" }
 "~/.gemini/antigravity-cli/settings.json" = { permissions = "0600" }
 

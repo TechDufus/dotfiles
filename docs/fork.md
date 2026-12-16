@@ -18,15 +18,15 @@ The one-liner downloads `bin/dotfiles` from the URL you give curl. That script t
 | Git author name | `[user] name` in `modules/git/dotfiles.gitconfig` |
 | jj author name | `[user] name` in `modules/jj/config.toml` |
 | npm `init-author-name` | `modules/devtools/mise.toml` |
-| Git and jj email | Read from 1Password (`op://Personal/GitHub/email`) by `modules/secrets/bootstrap.sh`, which writes it to the generated `~/.config/git/identity.gitconfig` |
+| Git and jj email | Read from 1Password (`op://Personal/GitHub/email`) by `modules/secrets/bootstrap.sh`, which writes the Git identity block inline into `~/.gitconfig` |
 | jj fallback email | `FALLBACK_EMAIL` in `modules/secrets/bootstrap.sh`, used when neither 1Password nor an existing jj config has an email |
 
 Miss the last row and your jj commits carry my GitHub noreply address.
 
-Without 1Password, the secrets step keeps whatever email `identity.gitconfig` already holds and gives jj the same one, so setting it once per machine is enough:
+Without 1Password, the secrets step keeps whatever email `~/.gitconfig` already holds and gives jj the same one, so setting it once per machine is enough:
 
 ```bash
-git config -f ~/.config/git/identity.gitconfig user.email you@example.com
+git config --global user.email you@example.com
 ```
 
 ## 3. Secrets
@@ -36,7 +36,7 @@ git config -f ~/.config/git/identity.gitconfig user.email you@example.com
 Either way:
 
 - If `~/.ssh/id_ed25519.pub` exists, whether it came from 1Password or not, the step turns on SSH commit and tag signing with it.
-- If you delete the module, nothing generates `identity.gitconfig`. Put `email` next to `name` in `modules/git/dotfiles.gitconfig` and `modules/jj/config.toml` instead.
+- If you delete the module, nothing writes the `git-identity` block in `~/.gitconfig`. Put `email` next to `name` in `modules/git/dotfiles.gitconfig` and `modules/jj/config.toml` instead.
 
 The other 1Password references:
 

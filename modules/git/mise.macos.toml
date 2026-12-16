@@ -1,6 +1,3 @@
 [bootstrap.packages]
 "brew:git" = "latest"
 "brew:git-delta" = "latest"
-
-[dotfiles]
-"~/.config/git/dotfiles-macos.gitconfig" = { source = "dotfiles-macos.gitconfig" }

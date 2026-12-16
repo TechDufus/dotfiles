@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Append one mise-style Git include block without taking over either global file."""
+"""Inline managed Git settings as owned blocks in ~/.gitconfig without taking over the file."""
 
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -9,28 +10,38 @@ import subprocess
 import sys
 
 
-COMMON = (
+MODULE_DIR = Path(__file__).resolve().parent
+DOTFILES_ID = "dotfiles"
+IDENTITY_ID = "git-identity"
+
+LEGACY_COMMON = (
     b"[include]\n"
     b"\tpath = ~/.config/git/dotfiles.gitconfig\n"
     b"\tpath = ~/.config/git/identity.gitconfig\n"
 )
-MAC = b"[include]\n\tpath = ~/.config/git/dotfiles-macos.gitconfig\n"
+LEGACY_MAC = b"[include]\n\tpath = ~/.config/git/dotfiles-macos.gitconfig\n"
 
 
 class UnsafeMigration(Exception):
     pass
 
 
+def start_marker(identifier):
+    return ("# >>> mise:" + identifier + " >>> managed by mise — do not edit between markers\n").encode()
+
+
+def end_marker(identifier):
+    return ("# <<< mise:" + identifier + " <<<\n").encode()
+
+
 def block(identifier, content):
-    # Match native mise's block markers; do not leave an XDG compatibility include.
-    return (
-        ("# >>> mise:" + identifier + " >>> managed by mise — do not edit between markers\n").encode()
-        + content
-        + ("# <<< mise:" + identifier + " <<<\n").encode()
-    )
+    # Match native mise's block markers.
+    if content and not content.endswith(b"\n"):
+        content += b"\n"
+    return start_marker(identifier) + content + end_marker(identifier)
 
 
-def remove_block(data, identifier, contents):
+def remove_exact_block(data, identifier, contents):
     """Only retire a byte-exact block we shipped, never a customized lookalike."""
     starts = ("mise:" + identifier + " >>>").encode()
     ends = ("mise:" + identifier + " <<<").encode()
@@ -44,6 +55,41 @@ def remove_block(data, identifier, contents):
         if offset >= 0 and (offset == 0 or data[offset - 1 : offset] == b"\n"):
             return data[:offset] + data[offset + len(owned) :]
     raise UnsafeMigration("customized or damaged managed block; review it manually")
+
+
+def extract_owned_block(data, identifier):
+    """Extract a single well-formed owned block from ~/.gitconfig, or return (data, None)."""
+    starts = ("mise:" + identifier + " >>>").encode()
+    ends = ("mise:" + identifier + " <<<").encode()
+    if starts not in data and ends not in data:
+        return data, None
+    if data.count(starts) != 1 or data.count(ends) != 1:
+        raise UnsafeMigration("ambiguous managed block markers")
+    start = start_marker(identifier)
+    end = end_marker(identifier)
+    start_off = data.find(start)
+    if start_off < 0 or (start_off > 0 and data[start_off - 1 : start_off] != b"\n"):
+        raise UnsafeMigration("customized or damaged managed block; review it manually")
+    body_start = start_off + len(start)
+    end_off = data.find(end, body_start)
+    if end_off < 0 or (end_off > body_start and data[end_off - 1 : end_off] != b"\n"):
+        raise UnsafeMigration("customized or damaged managed block; review it manually")
+    body = data[body_start:end_off]
+    return data[:start_off] + data[end_off + len(end) :], body
+
+
+def load_managed_dotfiles():
+    """Read tracked Git config sources shipped next to this script."""
+    sources = [MODULE_DIR / "dotfiles.gitconfig"]
+    if sys.platform == "darwin":
+        sources.append(MODULE_DIR / "dotfiles-macos.gitconfig")
+    parts = []
+    for source in sources:
+        content = source.read_bytes()
+        if content and not content.endswith(b"\n"):
+            content += b"\n"
+        parts.append(content)
+    return b"".join(parts)
 
 
 def fingerprint(info):
@@ -85,12 +131,45 @@ def read_config(path, home):
     return info, data
 
 
+def read_legacy_identity(path, home):
+    """Safely read an existing ~/.config/git/identity.gitconfig during one-time migration."""
+    if not os.path.lexists(path):
+        return None
+    _, data = read_config(path, home)
+    if not data.strip():
+        return None
+    if b"mise:" in data and (b">>>" in data or b"<<<" in data):
+        raise UnsafeMigration("legacy identity file contains managed block markers")
+    return data
+
+
 def unchanged(path, info):
     try:
         current = path.lstat()
     except FileNotFoundError:
         return info is None
     return info is not None and fingerprint(current) == fingerprint(info)
+
+
+def read_email_from_bytes(config_bytes):
+    if not config_bytes:
+        return ""
+    result = subprocess.run(
+        ["git", "config", "--no-includes", "--file", "-", "--get", "user.email"],
+        input=config_bytes, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    )
+    if result.returncode == 0:
+        return os.fsdecode(result.stdout).strip()
+    return ""
+
+
+def validate_git_syntax(lock_path):
+    result = subprocess.run(
+        ["git", "config", "--no-includes", "--file", str(lock_path), "--list"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    if result.returncode:
+        raise UnsafeMigration("global config syntax is invalid")
 
 
 def check_managed_includes(path, lock, home, expected):
@@ -119,20 +198,30 @@ def check_managed_includes(path, lock, home, expected):
         raise UnsafeMigration("an unmanaged include also loads managed Git settings; review it manually")
 
 
-def migrate():
+def require_standard_env():
     if os.environ.get("GIT_CONFIG_GLOBAL") is not None:
         raise UnsafeMigration("GIT_CONFIG_GLOBAL redirects Git; unset it to migrate standard globals")
     if not os.environ.get("HOME") or not Path(os.environ["HOME"]).is_absolute():
         raise UnsafeMigration("HOME must be an absolute directory")
     if shutil.which("git") is None:
         raise UnsafeMigration("Git is unavailable")
-    home = Path(os.environ["HOME"]).resolve(strict=True)
+    return Path(os.environ["HOME"]).resolve(strict=True)
+
+
+def append_block(base, identifier, content):
+    if base and not base.endswith(b"\n"):
+        base += b"\n"
+    return base + block(identifier, content)
+
+
+def migrate():
+    home = require_standard_env()
     target = home / ".gitconfig"
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or str(home / ".config"))
     if not xdg.is_absolute():
         raise UnsafeMigration("XDG_CONFIG_HOME must be absolute")
     legacy_paths = list(dict.fromkeys([home / ".config/git/config", xdg / "git/config"]))
-    desired = COMMON + (MAC if sys.platform == "darwin" else b"")
+    desired = load_managed_dotfiles()
     snapshots = {}
     updates = {}
     for path in [*legacy_paths, target]:
@@ -142,14 +231,39 @@ def migrate():
             continue
         info, original = read_config(path, home)
         snapshots[path] = (info, original)
-        cleaned = remove_block(original, "dotfiles", [COMMON, COMMON + MAC])
-        cleaned = remove_block(cleaned, "dotfiles-macos", [MAC])
         if path == target:
-            if cleaned and not cleaned.endswith(b"\n"):
-                cleaned += b"\n"
-            cleaned += block("dotfiles", desired)
+            cleaned, old_dotfiles = extract_owned_block(original, DOTFILES_ID)
+            if (
+                old_dotfiles is not None
+                and b"[include" in old_dotfiles.lower()
+                and old_dotfiles not in (LEGACY_COMMON, LEGACY_COMMON + LEGACY_MAC)
+            ):
+                raise UnsafeMigration("customized or damaged managed block; review it manually")
+            cleaned = remove_exact_block(cleaned, "dotfiles-macos", [LEGACY_MAC])
+            cleaned, existing_identity = extract_owned_block(cleaned, IDENTITY_ID)
+            if existing_identity is None:
+                existing_identity = read_legacy_identity(home / ".config/git/identity.gitconfig", home)
+            if not read_email_from_bytes(existing_identity) and old_dotfiles:
+                stray_email = read_email_from_bytes(old_dotfiles)
+                if stray_email:
+                    email_section = f"[user]\n\temail = {stray_email}\n".encode()
+                    if existing_identity and existing_identity.strip():
+                        if not existing_identity.endswith(b"\n"):
+                            existing_identity += b"\n"
+                        existing_identity += email_section
+                    else:
+                        existing_identity = email_section
+            cleaned = append_block(cleaned, DOTFILES_ID, desired)
+            if existing_identity is not None and existing_identity.strip():
+                cleaned = append_block(cleaned, IDENTITY_ID, existing_identity)
+        else:
+            cleaned = remove_exact_block(original, DOTFILES_ID, [LEGACY_COMMON, LEGACY_COMMON + LEGACY_MAC])
+            cleaned = remove_exact_block(cleaned, "dotfiles-macos", [LEGACY_MAC])
         if cleaned != original:
             updates[path] = cleaned
+
+    if not updates:
+        return
 
     locks = {}
     try:
@@ -166,15 +280,8 @@ def migrate():
                 info = snapshots[path][0]
                 os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode) if info else 0o600)
                 os.fsync(stream.fileno())
-            result = subprocess.run(
-                ["git", "config", "--no-includes", "--file", str(lock), "--list"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-            )
-            if result.returncode:
-                raise UnsafeMigration("global config syntax is invalid")
-            check_managed_includes(
-                path, lock, home, (3 if sys.platform == "darwin" else 2) if path == target else 0
-            )
+            validate_git_syntax(lock)
+            check_managed_includes(path, lock, home, 0)
         if any(not unchanged(path, info) for path, (info, _) in snapshots.items()):
             raise UnsafeMigration("global config changed during migration")
         # Publish the validated owner first so interruption cannot remove signing
@@ -190,14 +297,81 @@ def migrate():
             lock.unlink(missing_ok=True)
 
 
-def main():
+def set_identity(identity_bytes):
+    """Atomically update or remove the managed git-identity block in ~/.gitconfig."""
+    if b"mise:" in identity_bytes and (b">>>" in identity_bytes or b"<<<" in identity_bytes):
+        raise UnsafeMigration("identity block cannot contain managed block markers")
+    home = require_standard_env()
+    target = home / ".gitconfig"
+    info, original = read_config(target, home)
+    cleaned, _ = extract_owned_block(original, IDENTITY_ID)
+    if identity_bytes.strip():
+        cleaned = append_block(cleaned, IDENTITY_ID, identity_bytes)
+    if cleaned == original:
+        return
+
+    lock = target.with_name(target.name + ".lock")
+    fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(cleaned)
+            stream.flush()
+            os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode) if info else 0o600)
+            os.fsync(stream.fileno())
+        validate_git_syntax(lock)
+        if not unchanged(target, info):
+            raise UnsafeMigration("global config changed during identity update")
+        os.replace(lock, target)
+    except BaseException:
+        lock.unlink(missing_ok=True)
+        raise
+
+
+def get_identity_email():
+    """Print user.email from the managed identity block or legacy identity.gitconfig."""
+    home = require_standard_env()
+    target = home / ".gitconfig"
+    _, original = read_config(target, home)
+    _, identity_body = extract_owned_block(original, IDENTITY_ID)
+    if identity_body is None:
+        identity_body = read_legacy_identity(home / ".config/git/identity.gitconfig", home)
+    return read_email_from_bytes(identity_body)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(add_help=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--set-identity", action="store_true")
+    mode.add_argument("--get-identity-email", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.get_identity_email:
+        try:
+            email = get_identity_email()
+        except (UnsafeMigration, OSError, RuntimeError):
+            return 0
+        if email:
+            print(email)
+        return 0
+
+    if args.set_identity:
+        try:
+            set_identity(sys.stdin.buffer.read())
+        except UnsafeMigration as error:
+            print(f"git: {error}; identity update skipped", file=sys.stderr)
+            return 1
+        except (OSError, RuntimeError):
+            print("git: identity update failed (check paths, permissions and .lock files); skipped", file=sys.stderr)
+            return 1
+        return 0
+
     try:
         migrate()
     except UnsafeMigration as error:
-        print(f"git: {error}; global include migration skipped", file=sys.stderr)
+        print(f"git: {error}; global config update skipped", file=sys.stderr)
     except (OSError, RuntimeError):
         # Exception strings may include private filenames or config fragments.
-        print("git: global include update failed (check paths, permissions and .lock files); skipped remaining changes, review and rerun", file=sys.stderr)
+        print("git: global config update failed (check paths, permissions and .lock files); skipped remaining changes, review and rerun", file=sys.stderr)
     return 0
 
 

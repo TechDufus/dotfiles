@@ -4,10 +4,12 @@
 # Never prints secret values; always exits 0.
 set -uo pipefail
 
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+GIT_BOOTSTRAP=$SCRIPT_DIR/../git/bootstrap.py
 ACCOUNT=my.1password.com
 GIT_DIR=$HOME/.config/git
 SSH_DIR=$HOME/.ssh
-IDENTITY=$GIT_DIR/identity.gitconfig
+LEGACY_IDENTITY=$GIT_DIR/identity.gitconfig
 SIGNERS=$GIT_DIR/allowed_signers
 FALLBACK_EMAIL=techdufus@users.noreply.github.com
 
@@ -99,22 +101,36 @@ if [ "$op_ok" = 1 ]; then
   fi
 fi
 
-# Without 1Password, keep the email already recorded in the identity file.
-if [ -z "$email" ] && [ -f "$IDENTITY" ]; then
-  email=$(git config -f "$IDENTITY" user.email 2>/dev/null) || email=""
+# Without 1Password, keep the email already recorded in ~/.gitconfig (or legacy identity.gitconfig).
+if [ -z "$email" ]; then
+  if [ -f "$GIT_BOOTSTRAP" ] && command -v python3 >/dev/null 2>&1; then
+    email=$(python3 "$GIT_BOOTSTRAP" --get-identity-email 2>/dev/null) || email=""
+  fi
+  if [ -z "$email" ] && [ -f "$LEGACY_IDENTITY" ]; then
+    email=$(git config -f "$LEGACY_IDENTITY" user.email 2>/dev/null) || email=""
+  fi
+  if [ -z "$email" ] && command -v git >/dev/null 2>&1; then
+    email=$(git config --global --get user.email 2>/dev/null) || email=""
+  fi
 fi
 
-{
-  echo "[user]"
-  [ -n "$email" ] && printf '\temail = %s\n' "$email"
-  if [ -f "$SSH_DIR/id_ed25519.pub" ]; then
-    printf '\tsigningkey = ~/.ssh/id_ed25519.pub\n'
-    printf '[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n'
-  fi
-  if [ -f "$SIGNERS" ]; then
-    printf '[gpg "ssh"]\n\tallowedSignersFile = ~/.config/git/allowed_signers\n'
-  fi
-} | write_if_changed "$IDENTITY" 0644 || warn "could not write identity.gitconfig, skipped"
+if [ -f "$GIT_BOOTSTRAP" ] && command -v python3 >/dev/null 2>&1; then
+  {
+    if [ -n "$email" ] || [ -f "$SSH_DIR/id_ed25519.pub" ]; then
+      echo "[user]"
+      [ -n "$email" ] && printf '\temail = %s\n' "$email"
+      if [ -f "$SSH_DIR/id_ed25519.pub" ]; then
+        printf '\tsigningkey = ~/.ssh/id_ed25519.pub\n'
+        printf '[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n'
+      fi
+    fi
+    if [ -f "$SIGNERS" ]; then
+      printf '[gpg "ssh"]\n\tallowedSignersFile = ~/.config/git/allowed_signers\n'
+    fi
+  } | python3 "$GIT_BOOTSTRAP" --set-identity || warn "could not update git identity in ~/.gitconfig, skipped"
+else
+  warn "git bootstrap helper unavailable; git identity update skipped"
+fi
 
 # jj follows the same email as git (1Password, else the last synced value); noreply only fills a gap.
 if command -v jj >/dev/null 2>&1; then

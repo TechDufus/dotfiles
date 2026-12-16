@@ -202,7 +202,7 @@ Most of this repo is only useful to me, but these parts stand on their own. Each
 | Files that block a link are moved aside, never overwritten | [`bin/dotfiles`](bin/dotfiles) |
 | Work and personal machines from one repo, using mise environments | [docs/purpose.md](docs/purpose.md) |
 | Sudoers installed only after `visudo` accepts the staged file | [`modules/system/bootstrap.sh`](modules/system/bootstrap.sh), [its test](modules/system/tests/test_sudoers.sh) |
-| One owned include block in a `~/.gitconfig` that other tools also write | [`modules/git/bootstrap.py`](modules/git/bootstrap.py) |
+| Owned inline config blocks in a `~/.gitconfig` that other tools also write | [`modules/git/bootstrap.py`](modules/git/bootstrap.py) |
 | SSH keys, signing data and fonts synced from 1Password, rewritten only when they differ | [`modules/secrets/bootstrap.sh`](modules/secrets/bootstrap.sh) |
 | Shell secrets read from 1Password on demand and kept in a local cache | [`vars.secret_functions.zsh`](modules/zsh/zsh/vars.secret_functions.zsh) |
 | README images rendered from the real CLI against a stubbed mise | [`.github/assets/render/`](.github/assets/render) |

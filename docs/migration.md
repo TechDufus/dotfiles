@@ -21,7 +21,7 @@ What changed for machines that ran the Ansible version of this repo (tagged [`an
 ## Migration ownership and rollback
 
 - Ansible is retained as a development-tool dependency for the Ansible language server, not as the provisioning engine. macOS owns standalone Ansible through Homebrew; Linux owns `ansible-core` and `ansible-lint` through pacman. The existing macOS Neovim profile also owns `ansible-lint`.
-- `bootstrap:git` places one owned include block at the end of `~/.gitconfig`, after historical globals. After successful migration, defaults and the generated `~/.config/git/identity.gitconfig` are loaded once; macOS also includes its platform defaults. Explicit repository-local settings still win. Cleanup removes only exact obsolete `dotfiles` / `dotfiles-macos` blocks from `~/.config/git/config` (or an active XDG config root within HOME), preserving unrelated contents and both global files. This transfers ownership without requiring a change to an already-correct identity.
+- `bootstrap:git` inlines the managed Git defaults (`modules/git/dotfiles.gitconfig`, plus `dotfiles-macos.gitconfig` on macOS) into a `# >>> mise:dotfiles >>>` block at the end of `~/.gitconfig`, and `bootstrap:secrets` writes the generated signing/email identity into a `# >>> mise:git-identity >>>` block right after it. Keeping managed settings directly in `~/.gitconfig` avoids custom `[include]` files under `~/.config/git/`, which sandboxed tools (such as Antigravity CLI's terminal sandbox) block by default. On upgrade from the earlier include layout, `bootstrap:git` migrates an existing `~/.config/git/identity.gitconfig` into `# >>> mise:git-identity >>>` in the same atomic write, and removes only exact obsolete `dotfiles` / `dotfiles-macos` include blocks from `~/.config/git/config` (or an active XDG config root within HOME), preserving unrelated contents and both global files. Explicit repository-local settings still win. After migrating an existing machine, inspect and remove the now-unused `~/.config/git/dotfiles.gitconfig`, `~/.config/git/dotfiles-macos.gitconfig`, and `~/.config/git/identity.gitconfig` files by hand.
 - Helm bootstrap requires the canonical `traefik` name to point at its required repository URL. It repairs a missing or incorrect alias without a broad repository update; optional Helm failures still warn and skip.
 - Retired Ollama helpers are not deleted automatically. If `~/.config/ollama/Modelfile.qwen-omp` or `~/.local/bin/ollama-qwen`, `ollama-qwen-start`, or `ollama-qwen-stop` remain, review their contents and consumers before manually removing obsolete copies. Customized files or replacement symlinks must not be treated as known historical files.
 - The retired `sesh` popup (`prefix+o`) is removed from the managed tmux config instead of reinstalling its provider. Omarchy's native tmux configuration remains outside this module's ownership.
@@ -33,7 +33,7 @@ What changed for machines that ran the Ansible version of this repo (tagged [`an
 - macOS now installs `ty` through Homebrew. If a leftover mise install shadows the Homebrew binary, remove it with `mise uninstall ty` once no project needs that install.
 - Linux passwordless sudo policy is derived from the actual invoking non-root UID, not `$USER` or a root fallback. `bootstrap:system` protects and validates a root-owned `0440` candidate with real `visudo` before atomic installation, rejects symlink/non-regular destinations, and fails before later udev/keyboard steps if validation or installation fails. Other policy files and macOS sudo policy are left alone.
 
-Git include placement is task-owned: `mise dot apply` / `status` cover the linked source files but do not perform or verify the include migration. After applying those sources, use full bootstrap or the targeted task:
+Git global config placement is task-owned: `mise dot apply` / `status` cover `~/.config/git/ignore` and `~/.config/git/commit_template` but do not perform or verify the `~/.gitconfig` block updates. After applying those sources, use full bootstrap or the targeted task:
 
 ```bash
 cd ~ && MISE_TASK_RUN_AUTO_INSTALL=false mise run bootstrap:git
@@ -41,7 +41,7 @@ cd ~ && MISE_TASK_RUN_AUTO_INSTALL=false mise run bootstrap:git
 
 Python 3 is required. The task warns and skips changed/damaged owned blocks, unsafe/shared files or parents, lock files, or an explicit `GIT_CONFIG_GLOBAL` redirect; inspect its outcome rather than assuming a green dotfile status proves Git ownership.
 
-The new validated include owner is published **before** obsolete includes are removed, so interruption does not remove the signing policy. If cleanup fails after publication, temporary duplicate includes can remain. Review the warning and rerun `bootstrap:git` to complete cleanup and restore single loading; do not delete a global config file to recover.
+The new validated `~/.gitconfig` blocks are published **before** obsolete XDG includes are removed, so interruption does not remove the signing policy. If cleanup fails after publication, temporary duplicate entries can remain. Review the warning and rerun `bootstrap:git` to complete cleanup and restore single loading; do not delete a global config file to recover.
 
 After an authorized apply on **native Linux**, validate the installed sudoers include graph and file metadata before considering the system step complete:
 

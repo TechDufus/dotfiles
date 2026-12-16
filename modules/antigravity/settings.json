@@ -1,5 +1,4 @@
 {
-  "enableTerminalSandbox": false,
   "agentMode": "accept-edits",
   "notifications": true,
   "queuedMessages": "send-immediately",

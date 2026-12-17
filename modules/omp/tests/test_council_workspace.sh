@@ -17,7 +17,7 @@ import { createInterface } from "node:readline";
 
 const [council, omp, ovnfs, acpx, node] = process.argv.slice(2);
 const { withReviewWorkspace } = await import(join(council, "workspace.ts"));
-const { runCouncil } = await import(join(council, "review.ts"));
+const { runReviewer } = await import(join(council, "review.ts"));
 const fixture = mkdtempSync(join(realpathSync("/tmp"), "omp-council-workspace-test-"));
 const home = join(fixture, "home");
 const bin = join(fixture, "bin");
@@ -119,13 +119,15 @@ try {
   `);
   testFile(join(bin, "omp"), "#!/bin/sh\nexit 1\n");
   testFile(join(bin, "agy"), "#!/bin/sh\nexit 1\n");
-  testFile(join(home, ".local", "bin", "omp-codex"), "#!/bin/sh\nexit 1\n");
+  const overlays = join(home, ".omp", "agent", "overlays");
+  mkdirSync(overlays, { recursive: true });
+  writeFileSync(join(overlays, "codex.yml"), "modelRoles: {default: council-test/fixture}\n");
   testFile(join(bin, "acpx"), `#!${process.execPath}
     import {existsSync, writeFileSync} from 'node:fs';
     import {basename} from 'node:path';
     const agent = process.argv[process.argv.indexOf('--agent')+1];
     const policy = JSON.parse(process.argv[process.argv.indexOf('--permission-policy')+1]);
-    const member = basename(agent.match(/^"([^"]+)"/)[1]);
+    const member = agent.includes("/profile-codex.yml") ? "omp-codex" : basename(agent.match(/^"([^"]+)"/)[1]);
     const marker = ${JSON.stringify(fixture)} + '/' + member;
     process.on('SIGINT', () => setTimeout(() => {
       writeFileSync(marker + '.closed', String(existsSync(process.cwd())));
@@ -192,7 +194,8 @@ try {
     } finally {
       await client.close();
     }
-    const review = runCouncil(["omp", "omp-codex", "agy"], "fixture review", controller.signal, undefined, workspace, [repo]);
+    const review = Promise.all(["omp", "omp-codex", "agy"].map(member =>
+      runReviewer(member, Buffer.from("fixture review"), { signal: controller.signal, workspace, excludedRoots: [repo] })));
     try {
       const readyFiles = [join(fixture, "omp.ready"), join(fixture, "omp-codex.ready"), join(fixture, "agy.ready")];
       for (let i = 0; i < 300 && !readyFiles.every(existsSync); i++) await Bun.sleep(10);
@@ -301,9 +304,12 @@ async function probeInstalledAcpx(workspace: { cwd: string; mcpConfig: string })
     baseUrl: `http://127.0.0.1:${server.port}/v1`, auth: "none", api: "openai-completions",
     models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], contextWindow: 12000, maxTokens: 1000 }],
   } } }));
-  writeFileSync(join(agent, "config.yml"), JSON.stringify({ modelRoles: { default: "council-test/fixture" }, setupVersion: 3 }));
+  const config = join(agent, "config.yml");
+  writeFileSync(config, JSON.stringify({ modelRoles: { default: "council-test/not-selected" }, setupVersion: 3 }));
   try {
-    const [review] = await runCouncil(["omp"], "Exercise the offline fixture.", AbortSignal.timeout(8000), undefined, workspace, [repo]);
+    const review = await runReviewer("omp-codex", Buffer.from("Exercise the offline fixture."), {
+      signal: AbortSignal.timeout(8000), workspace, excludedRoots: [repo],
+    });
     assert.equal(review.report, "fixture-done", review.error);
     assert.equal(requests.length, 3);
     for (const { tools } of requests) assert.deepEqual(tools?.map(tool => tool.function.name).sort(), [readName, searchName].sort());
@@ -320,7 +326,10 @@ async function probeInstalledAcpx(workspace: { cwd: string; mcpConfig: string })
     assert.ok(hasSystemText(requests[0], rules), "skill-disabled council reviewer did not receive the shared PR rules as instructions");
     assert.ok(hasSystemText(requests[0], simplifyRules), "skill-disabled council reviewer did not receive the shared simplification principles as instructions");
     requests.length = 0;
-    const [topic] = await runCouncil(["omp"], "Exercise offline topic fixture.", AbortSignal.timeout(8000), undefined, undefined, [repo], "topic");
+    writeFileSync(config, JSON.stringify({ modelRoles: { default: "council-test/fixture" }, setupVersion: 3 }));
+    const topic = await runReviewer("omp", Buffer.from("Exercise offline topic fixture."), {
+      signal: AbortSignal.timeout(8000), excludedRoots: [repo], mode: "topic",
+    });
     assert.equal(topic.report, "fixture-done", topic.error);
     assert.ok(hasSystemText(requests[0], simplifyRules), "skill-disabled topic council reviewer did not receive simplification principles");
     assert.equal(hasSystemText(requests[0], rules), false, "skill-disabled topic council reviewer must not receive PR review rules");

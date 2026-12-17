@@ -89,7 +89,7 @@ Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [
 - `/council <topic or design question>` — brainstorm or evaluate an idea without needing a Git diff, optionally grounded in pinned `HEAD` source via source access or excerpts.
 - `/skill:council quick review` — the explicit native spelling; use this form for `omp -p`. The extension supplies the review tool, not a second slash command.
 
-OMP reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell; `agy` launches `agy acp` directly with Gemini 4 Neon (`xhigh`) using your Antigravity CLI sign-in and a disposable read-only custom agent (`tools: []`). `task.perCallModel` is not required: that setting controls model selection for native OMP subagents, not the standalone ACP processes launched by `/council`.
+OMP reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. A name like `omp-codex` selects model settings from `~/.omp/agent/overlays/` without executing a wrapper script. `agy` launches `agy acp` directly with Gemini 4 Neon (`xhigh`) using your Antigravity CLI sign-in and a disposable read-only custom agent (`tools: []`). Council doesn't require `task.perCallModel`.
 
 Every council run (reviews and topic brainstorming alike) applies the shared [simplification principles](../modules/omp/skills/simplify/SIMPLIFY.md) in both the lead skill and each isolated reviewer's system prompt; [PR comment and resolution rules](../modules/omp/skills/review-triage/PR-REVIEW.md) are added only for diff/PR reviews.
 
@@ -97,9 +97,7 @@ Council pins the comparison before dispatch. Working reviews include tracked sta
 
 PR reviews fetch the PR head and its merge base into a temporary repository. You can stay on a branch with staged, unstaged, or untracked work; council does not switch it or write its index. The review includes the PR title, description, conversation, submitted reviews, and inline comments. Source access can page long discussions. A base branch advancing does not invalidate a review; if the PR head changes during capture, council reports both revisions and stops rather than reviewing a different change. `gh` is required for PRs; only source access needs `ovnfs` and Bun.
 
-Once the council shows a `proc://` job ID, you can force a queued message through to the lead without stopping the reviewers. They keep their original brief and pinned inputs. Reports return automatically to the same session. Use `/jobs kill <id>` to stop the council explicitly. Closing the session also stops it.
-
-The compact council card shows one line per reviewer in roster order: status icon, phase, and model once known. With Tern’s **Fold work** on, only the last step in a running batch shows its preview. The skill asks OMP to place council last; if another tool appears after it, click the council line to see the roster. Expand the card (`Ctrl+O` in the terminal) for activity, usage, and reports.
+Each reviewer appears as a separate subagent in OMP and Tern. Open the Agent Hub (`Alt+A` in the terminal) to inspect progress, read a report, or stop an individual reviewer. Once the `agent://` IDs appear, you can force a queued message through to the lead without stopping the reviewers. They keep their original brief and pinned inputs. Reports return separately to the lead for one synthesis. Closing the session stops outstanding reviewers.
 
 ### PR Watch & Review Triage
 

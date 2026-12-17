@@ -10,14 +10,15 @@ import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const entry = pathToFileURL(process.argv[2]);
-const { runCouncil } = await import(entry.href);
+const { runReviewer } = await import(entry.href);
+const signal = new AbortController().signal;
 const { capturePacket } = await import(new URL("./packet.ts", entry).href);
 const { resolveTarget } = await import(new URL("./target.ts", entry).href);
 const fixture = mkdtempSync(join(realpathSync("/tmp"), "omp council dispatch-"));
 const repo = join(fixture, "workspace");
 const home = join(fixture, "user home");
 const bin = join(fixture, "bin");
-const wrappers = join(home, ".local", "bin");
+const overlays = join(home, ".omp", "agent", "overlays");
 const cwd = process.cwd();
 const bunDir = dirname(process.execPath);
 const systemPath = `${bunDir}:/usr/bin:/bin`;
@@ -27,7 +28,7 @@ const trapScript = join(fixture, "diff-probe");
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env: { HOME: home, PATH: systemPath }, stdio: "pipe" });
 
 try {
-  for (const dir of [repo, home, bin, wrappers]) mkdirSync(dir, { recursive: true });
+  for (const dir of [repo, home, bin, overlays]) mkdirSync(dir, { recursive: true });
   git("init", "-q", "-b", "baseline");
   git("config", "user.name", "Council Fixture");
   git("config", "user.email", "council@example.invalid");
@@ -112,30 +113,41 @@ try {
   assert.match(readFileSync(diffFile, "utf8"), /^\+last patch marker$/m);
   assert.equal(existsSync(marker), false, "Git ran an external diff, textconv, or clean driver");
 
-  // Real lookups: an executable in HOME is preferred over a same-named PATH executable,
-  // and project PATH entries cannot provide the acpx runner or underlying omp.
-  // Tool installations can have their own Git root (for example Homebrew).
+  // Model overlays and wrappers both link into the checkout when reviewing dotfiles itself.
+  // The launcher may read model data but must never execute the linked scripts.
   git("init", "-q", bin);
-  for (const file of [join(bin, "omp"), join(bin, "agy"), join(bin, "omp-codex"), ...["omp-codex", "omp-muse", "omp-cancel", "omp-oversize", "omp-cancelled"].map(name => join(wrappers, name))]) {
-    writeFileSync(file, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+  for (const name of ["omp", "agy", "omp-codex"]) {
+    writeFileSync(join(bin, name), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
   }
+  const wrappers = join(home, ".local", "bin");
+  mkdirSync(wrappers, { recursive: true });
+  for (const name of ["codex", "muse", "grok", "claude", "claude-fable", "cancel", "oversize", "cancelled"]) {
+    writeFileSync(local(`omp-${name}`), "#!/bin/sh\nexit 90\n", { mode: 0o700 });
+    symlinkSync(local(`omp-${name}`), join(wrappers, `omp-${name}`));
+    writeFileSync(local(`${name}.yml`), `modelRoles: {default: fixture/${name}:high}\n`);
+    symlinkSync(local(`${name}.yml`), join(overlays, `${name}.yml`));
+  }
+  writeFileSync(join(overlays, "reset-roles.yml"), "modelRoles: {default: null, smol: null}\n");
+  writeFileSync(join(overlays, "unsafe.yml"), "modelRoles: {default: fixture/unsafe}\nmcp: {acpServers: [untrusted]}\n");
   writeFileSync(join(bin, "acpx"), `#!/usr/bin/env bun
 import { dirname, join } from "node:path";
 import { readdirSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const at = (key) => args[args.indexOf(key) + 1];
 const agent = at("--agent");
-const member = agent.match(/\\/(omp(?:-[a-z]+)?|agy)" /)?.[1];
+const configs = [...agent.matchAll(/"--config" "([^"]+)"/g)].map(match => Bun.YAML.parse(readFileSync(match[1], "utf8")));
+const profiles = configs.slice(0, -1);
+const model = profiles.at(-1)?.modelRoles.default;
+const member = model ? "omp-" + model.split("/")[1].split(":")[0] : agent.match(/\\/(omp|agy)" /)?.[1];
 if (!member) process.exit(91);
 const resultDir = dirname(dirname(process.argv[1]));
 const promptText = Buffer.from(await Bun.stdin.arrayBuffer());
 const addDir = agent.match(/"--add-dir" "([^"]+)"/)?.[1];
-const configPath = agent.match(/"--config" "([^"]+)"/)?.[1];
 const state = { args, pid: process.pid, cwd: process.cwd(), entries: readdirSync(process.cwd()),
   prompt: promptText.toString("base64"),
   inheritedControl: Object.keys(process.env).filter(key => ["PI_CONFIG_FILES", "PI_CODING_AGENT_DIR", "ACPX_PERF_METRICS_FILE", "NODE_OPTIONS"].includes(key)),
   mcp: JSON.parse(readFileSync(at("--mcp-config"), "utf8")),
-  ...(configPath ? { settings: Bun.YAML.parse(readFileSync(configPath, "utf8")) } : {}),
+  profiles, settings: configs.at(-1),
   ...(addDir ? { agyAddDir: addDir, agyAgent: readFileSync(join(addDir, ".agents", "agents", "council-reviewer.md"), "utf8") } : {}),
 };
 const recordPath = join(resultDir, member + ".json");
@@ -250,24 +262,26 @@ if (member === "omp-cancel") {
 
   // Mutate the working tree after capture; approval applies to the frozen packet only.
   writeFileSync(local("unstaged.txt"), "a newer change after preview\n");
-  const rejected = await runCouncil(["omp-codex"], "x".repeat(2 * 1024 * 1024 + 1));
-  assert.match(rejected[0].error, /2 MiB review limit/i);
+  const rejected = await runReviewer("omp-codex", Buffer.alloc(2 * 1024 * 1024 + 1), { signal });
+  assert.match(rejected.error, /2 MiB review limit/i);
   assert.equal(existsSync(join(fixture, "omp-codex.json")), false);
   const progressEvents: Array<Record<string, unknown>> = [];
-  const reports = await runCouncil(
-    ["omp-codex", "omp-muse", "omp", "agy", "omp-missing", "omp;touch INJECTION"],
-    packet,
-    undefined,
-    event => progressEvents.push({ ...event }),
-  );
-  assert.deepEqual(reports.map(result => result.member), ["omp-codex", "omp-muse", "omp", "agy", "omp-missing", "omp;touch INJECTION"]);
+  const expectedBytes = Buffer.from(packet, "utf8");
+  const members = ["omp-codex", "omp-muse", "omp", "agy", "omp-missing", "omp;touch INJECTION", "omp-unsafe", "omp-grok", "omp-claude-fable"];
+  const reports = await Promise.all(members.map(member => runReviewer(member, expectedBytes, {
+    signal, onProgress: event => progressEvents.push({ member, ...event }),
+  })));
   assert.equal(reports[0].report, "omp-codex completed independent review 雪", reports[0].error);
   assert.equal(reports[2].report, "omp completed independent review 雪", reports[2].error);
   assert.equal(reports[3].report, "agy completed independent review 雪", reports[3].error);
   assert.match(reports[1].error, /timed out/i);
   assert.equal(reports[1].report, undefined);
-  assert.match(reports[4].error, /~\/\.local\/bin\/omp-missing/);
+  assert.match(reports[4].error, /overlays.*omp-missing/);
   assert.match(reports[5].error, /invalid.*reviewer/i);
+  assert.match(reports[6].error, /overlays.*omp-unsafe/);
+  assert.equal(existsSync(join(fixture, "omp-unsafe.json")), false, "non-model settings must not reach ACP");
+  assert.match(reports[7].report, /omp-grok completed/);
+  assert.match(reports[8].report, /omp-claude-fable completed/);
   assert.doesNotMatch(JSON.stringify(reports), /PRIVATE_TEST_DIAGNOSTIC|PRIVATE_ACP_ERROR_SECRET|partial report/);
   assert.doesNotMatch(JSON.stringify(progressEvents), /PRIVATE_TEST_DIAGNOSTIC|PRIVATE_ACP_ERROR_SECRET/);
 
@@ -276,28 +290,29 @@ if (member === "omp-cancel") {
   assert.ok(agyEvents.some(e => e.phase === "thinking"), "agy progress should observe agent_thought_chunk");
   assert.ok(agyEvents.some(e => e.phase === "writing"), "agy progress should observe agent_message_chunk");
   const agyDone = agyEvents.at(-1);
-  assert.equal(agyDone?.status, "done");
   assert.equal(agyDone?.model, "gemini-4-neon");
-  assert.equal(agyDone?.thinking, "thinkingXhigh");
-  assert.equal(agyDone?.tokens, 2150);
+  assert.equal(agyDone?.thinking, "xhigh");
+  assert.equal(reports[3].usage.totalTokens, 2150);
 
   const codexEvents = progressEvents.filter(e => e.member === "omp-codex");
   assert.ok(codexEvents.some(e => e.phase === "waiting"), "progress should observe session/new waiting phase");
   assert.ok(codexEvents.some(e => e.phase === "thinking"), "progress should observe agent_thought_chunk");
   assert.ok(codexEvents.some(e => e.phase === "writing"), "progress should observe agent_message_chunk");
   const codexDone = codexEvents.at(-1);
-  assert.equal(codexDone?.status, "done");
   assert.equal(codexDone?.model, "provider/omp-codex-model");
-  assert.equal(codexDone?.thinking, "thinkingMax");
-  assert.equal(codexDone?.tokens, 1820);
-  assert.equal(codexDone?.cost, 0.05);
-  assert.equal(codexDone?.outputLines, 1);
+  assert.equal(codexDone?.thinking, "max");
+  assert.deepEqual(reports[0].usage, { input: 1500, output: 320, totalTokens: 1820, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(reports[0].cost, 0.05);
 
   const prRules = readFileSync(new URL("../review-triage/PR-REVIEW.md", entry), "utf8").trim();
   const simplifyRules = readFileSync(new URL("../simplify/SIMPLIFY.md", entry), "utf8").trim();
   const record = (member: string) => JSON.parse(readFileSync(join(fixture, `${member}.json`), "utf8"));
-  const expectedBytes = Buffer.from(packet, "utf8");
-  for (const member of ["omp-codex", "omp-muse", "omp"]) {
+  const defaults = member => record(member).profiles.map(profile => profile.modelRoles.default);
+  assert.deepEqual(defaults("omp"), []);
+  assert.deepEqual(defaults("omp-codex"), ["fixture/codex:high"]);
+  assert.deepEqual(defaults("omp-grok"), [null, "fixture/grok:high"]);
+  assert.deepEqual(defaults("omp-claude-fable"), [null, "fixture/claude:high", "fixture/claude-fable:high"]);
+  for (const member of ["omp-codex", "omp-muse", "omp", "omp-grok", "omp-claude-fable"]) {
     const { args, cwd: work, entries, prompt, inheritedControl, mcp, settings } = record(member);
     const value = (flag: string) => args[args.indexOf(flag) + 1];
     const agent = value("--agent");
@@ -307,7 +322,7 @@ if (member === "omp-cancel") {
     assert.deepEqual(entries, [], "reviewer cwd contains project inputs");
     assert.equal(existsSync(work), false, "completed reviewer cwd not removed");
     assert.deepEqual(inheritedControl, [], "project-owned launch overrides reached the runner");
-    assert.ok(agent.startsWith(`"${join(member === "omp" ? bin : wrappers, member)}" `), "runner selected the wrong wrapper");
+    assert.ok(agent.startsWith(`"${join(bin, "omp")}" `), "only the trusted OMP executable may run");
     assert.ok(agent.includes('"--mode" "acp"'));
     for (const flag of ["--no-tools", "--no-extensions", "--no-context-files", "--no-rules", "--no-skills", "--no-title", "--offline"]) {
       assert.ok(agent.includes(`"${flag}"`), `missing agent restriction ${flag}`);
@@ -355,7 +370,9 @@ if (member === "omp-cancel") {
   assert.deepEqual(agyRec.mcp.mcpServers, []);
 
   // Topic mode always injects simplification principles and omits PR review rules for both OMP and agy.
-  const [topicResult, agyTopicResult] = await runCouncil(["omp-codex", "agy"], "Brainstorm a simpler caching design", undefined, undefined, undefined, [], "topic");
+  const topic = Buffer.from("Brainstorm a simpler caching design");
+  const [topicResult, agyTopicResult] = await Promise.all(["omp-codex", "agy"].map(member =>
+    runReviewer(member, topic, { signal, mode: "topic" })));
   assert.equal(topicResult.report, "omp-codex completed independent review 雪", topicResult.error);
   assert.equal(agyTopicResult.report, "agy completed independent review 雪", agyTopicResult.error);
   const topicAgent = record("omp-codex").args[record("omp-codex").args.indexOf("--agent") + 1];
@@ -373,39 +390,37 @@ if (member === "omp-cancel") {
   const savedPath = process.env.PATH;
   try {
     process.env.PATH = `${agyOnlyBin}:${systemPath}`;
-    const [soloAgy, missingOmp] = await runCouncil(["agy", "omp"], "Solo agy check");
+    const soloAgy = await runReviewer("agy", topic, { signal });
+    const missingOmp = await runReviewer("omp", topic, { signal });
     assert.equal(soloAgy.report, "agy completed independent review 雪", soloAgy.error);
     assert.match(missingOmp.error, /omp is not installed/i);
     rmSync(join(agyOnlyBin, "agy"));
-    const [missingAgy] = await runCouncil(["agy"], "Missing agy check");
+    const missingAgy = await runReviewer("agy", topic, { signal });
     assert.match(missingAgy.error, /agy is not installed/i);
   } finally {
     process.env.PATH = savedPath;
   }
 
   // A >1 MiB review packet echoed in outbound session/prompt must not trip the 1 MiB report limit.
-  const largePacket = "z".repeat(1_300_000);
-  const [largeResult] = await runCouncil(["omp-codex"], largePacket);
+  const largeResult = await runReviewer("omp-codex", Buffer.alloc(1_300_000, "z"), { signal });
   assert.equal(largeResult.report, "omp-codex completed independent review 雪", largeResult.error);
 
   // Accumulated agent_message_chunk exceeding 1 MiB must still be rejected without partial output.
-  const [oversize] = await runCouncil(["omp-oversize"], packet);
+  const oversize = await runReviewer("omp-oversize", expectedBytes, { signal });
   assert.match(oversize.error, /1 MiB report limit/i);
   assert.equal(oversize.report, undefined);
 
   // An exit-0 cancelled stopReason must not keep partial text.
-  const cancelledEvents: Array<Record<string, unknown>> = [];
-  const [stopCancelled] = await runCouncil(["omp-cancelled"], packet, undefined, e => cancelledEvents.push({ ...e }));
+  const stopCancelled = await runReviewer("omp-cancelled", expectedBytes, { signal });
   assert.match(stopCancelled.error, /cancelled/i);
   assert.equal(stopCancelled.report, undefined);
-  assert.equal(cancelledEvents.at(-1)?.status, "aborted");
 
   const controller = new AbortController();
-  const running = runCouncil(["omp-cancel"], packet, controller.signal);
+  const running = runReviewer("omp-cancel", expectedBytes, { signal: controller.signal });
   for (let i = 0; i < 200 && !existsSync(join(fixture, "omp-cancel.json")); i++) await Bun.sleep(10);
   const started = existsSync(join(fixture, "omp-cancel.json"));
   controller.abort();
-  const [cancelled] = await running;
+  const cancelled = await running;
   assert.ok(started, "cancellation case never reached the runner");
   assert.deepEqual(Buffer.from(record("omp-cancel").prompt, "base64"), expectedBytes);
   assert.match(cancelled.error, /cancelled/i);

@@ -6,13 +6,10 @@ test_root="$(mktemp -d "${TMPDIR:-/tmp}/omp-council-command.XXXXXX")"
 trap 'rm -rf "$test_root"' EXIT
 
 bun - "$repo_root/modules/omp/extensions/council/index.ts" "$test_root" <<'TS'
-import { mock } from "bun:test";
 import assert from "node:assert/strict";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-
-mock.module("@oh-my-pi/pi-tui/theme/runtime", () => ({ currentTheme() { assert.fail("commands do not draw tool rows"); } }));
 
 const [, , entry, root] = process.argv;
 const home = join(root, "home");
@@ -34,7 +31,7 @@ const schema = new Proxy(() => schema, { get: () => schema });
 extension({
   on: (name, fn) => hooks.set(name, fn),
   registerCommand: name => assert.notEqual(name, "council", "an ordinary command shadows the native skill in autocomplete"),
-  registerTool() {}, registerTranscriptPresenter() {}, zod: schema,
+  registerTool() {}, zod: schema,
 });
 async function prompt() {
   const systemPrompt = ["fixture policy"];

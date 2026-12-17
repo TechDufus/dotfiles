@@ -19,6 +19,7 @@ export interface CouncilScope {
 
 export interface CouncilDetails {
 	stage: "running" | "done";
+	jobId?: string;
 	scope: CouncilScope;
 	cabinet?: string;
 	updatedAt: number;
@@ -142,6 +143,19 @@ function memberTask(member: ReviewProgress): string {
 	}
 }
 
+export function councilProgress(members: ReviewProgress[]): string {
+	return members.map(member => {
+		const model = member.model ? ` · ${sanitizeLine(member.model, 100)}` : "";
+		return `${member.member}: ${memberTask(member)}${model}`;
+	}).join("\n");
+}
+
+function councilTitle(details: CouncilDetails): string {
+	const cabinet = details.cabinet ? ` ${details.cabinet}` : "";
+	const job = details.stage === "running" && details.jobId ? ` · proc://${details.jobId}` : "";
+	return `Council${cabinet}${job}`;
+}
+
 function memberTool(member: ReviewProgress, updatedAt: number): Record<string, unknown> | undefined {
 	if (member.status !== "running") return undefined;
 	const age = member.phaseStartedAt !== undefined ? Math.max(0, updatedAt - member.phaseStartedAt) : undefined;
@@ -213,8 +227,7 @@ export function compactCouncil(details: unknown) {
 		if (member.model) row.push({ t: ` · ${sanitizeLine(member.model, 100)}`, s: "dim" });
 		return row;
 	});
-	const cabinet = details.cabinet ? ` ${details.cabinet}` : "";
-	const label = `Council${cabinet} · ${formatScope(details.scope)} · ${settled}/${rows.length} settled`;
+	const label = `${councilTitle(details)} · ${formatScope(details.scope)} · ${settled}/${rows.length} settled`;
 	return { compact: { label, rows } };
 }
 
@@ -249,8 +262,7 @@ export function renderCouncilResult(
 	const expanded = options?.expanded === true;
 	const reports = details.stage === "done" && !options?.isPartial ? parseReports(result, details) : new Map<string, string>();
 
-	const headerSpans: Array<{ t: string; s?: string }> = [{ t: "Council", s: "toolTitle strong" }];
-	if (details.cabinet) headerSpans.push({ t: ` ${details.cabinet}`, s: "muted" });
+	const headerSpans: Array<{ t: string; s?: string }> = [{ t: councilTitle(details), s: "toolTitle strong" }];
 	headerSpans.push({ t: ` · ${formatScope(details.scope)}`, s: "dim" });
 
 	let done = 0, failed = 0, aborted = 0, active = 0;

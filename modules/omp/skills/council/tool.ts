@@ -1,16 +1,17 @@
 import { realpathSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionAsyncJobRunContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { gitRoot } from "./executables";
 import { capturePacket, PACKET_LIMIT } from "./packet";
-import { compactCouncil, type CouncilDetails, type CouncilScope, formatBytes, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
-import { type CouncilMode, type ReviewMemberStatus, type ReviewProgress, runCouncil } from "./review";
+import { compactCouncil, type CouncilDetails, type CouncilScope, councilProgress, formatBytes, preloadTui, renderCouncilCall, renderCouncilResult } from "./render";
+import { type CouncilMode, type ReviewMemberStatus, type ReviewProgress, type ReviewResult, runCouncil } from "./review";
 import { nonEmpty, nonEmptyList, selectMembers } from "./roster";
 import { type ResolvedTarget, resolveTarget } from "./target";
-import { withReviewWorkspace } from "./workspace";
+import { type ReviewWorkspace, withReviewWorkspace } from "./workspace";
 
 const PROGRESS_COALESCE_MS = 150;
+const RESULT_ENTRY = "dotfiles.council.result";
 
 type DeliveredReport = {
 	member: string;
@@ -67,25 +68,96 @@ function formatDeliveredReports(delivered: DeliveredReport[]): string {
 	return lines.join("\n");
 }
 
-function statusSummary(members: ReviewProgress[]): string {
-	let settled = 0;
-	for (const member of members) {
-		if (member.status === "done" || member.status === "failed" || member.status === "aborted") settled++;
+async function deliverReports(reports: ReviewResult[], card: CouncilDetails, session: ExtensionContext["sessionManager"]) {
+	const delivered: DeliveredReport[] = [];
+	for (const [index, entry] of reports.entries()) {
+		if (entry.report === undefined) {
+			delivered.push({ member: entry.member, status: card.members[index].status, error: entry.error });
+			continue;
+		}
+		(card.reports ??= {})[entry.member] = entry.report;
+		let id: string | undefined;
+		try { id = await session.saveArtifact(entry.report); } catch {
+			// A failed save must not lose this member's report.
+		}
+		delivered.push({
+			member: entry.member, status: "done",
+			lines: countLines(entry.report), bytes: Buffer.byteLength(entry.report, "utf8"),
+			...(id ? { artifact: `local://${id}.log` } : { report: entry.report }),
+		});
 	}
-	return `Council reviewing (${settled}/${members.length} settled)`;
+	return formatDeliveredReports(delivered);
+}
+
+function trackProgress(card: CouncilDetails, job: ExtensionAsyncJobRunContext, refresh: () => void) {
+	const byMember = new Map(card.members.map(entry => [entry.member, entry]));
+	let timer: NodeJS.Timeout | undefined;
+	const emit = () => {
+		clearTimeout(timer);
+		timer = undefined;
+		if (job.isShutdown()) return;
+		card.updatedAt = Date.now();
+		void job.reportProgress(councilProgress(card.members)).catch(() => {});
+		refresh();
+	};
+	emit();
+	return {
+		update(progress: ReviewProgress) {
+			const entry = byMember.get(progress.member)!;
+			const changed = entry.status !== progress.status || entry.phase !== progress.phase
+				|| entry.model !== progress.model || entry.thinking !== progress.thinking;
+			Object.assign(entry, progress);
+			const elapsed = Date.now() - card.updatedAt;
+			if (changed || elapsed >= PROGRESS_COALESCE_MS) emit();
+			else timer ??= setTimeout(emit, PROGRESS_COALESCE_MS - elapsed);
+		},
+		finish() {
+			clearTimeout(timer);
+			// Workspace setup can fail or be cancelled before any reviewer starts.
+			for (const entry of card.members) {
+				if (entry.status === "pending" || entry.status === "running") {
+					entry.status = job.signal.aborted ? "aborted" : "failed";
+				}
+			}
+			card.stage = "done";
+			card.updatedAt = Date.now();
+		},
+	};
 }
 
 export function registerReviewTool(pi: ExtensionAPI): void {
 	void preloadTui();
+	// The tool's receipt is immutable. Keep the live card separate and restore
+	// completed cards from session entries, without sending reports to the model twice.
+	const cards = new Map<string, CouncilDetails>();
+	const restore = (_event: unknown, ctx: ExtensionContext) => {
+		if (ctx.agent.kind !== "main") return;
+		cards.clear();
+		for (const entry of ctx.sessionManager.getBranch()) {
+			if (entry.type !== "custom" || entry.customType !== RESULT_ENTRY) continue;
+			const saved = entry.data as { callId: string; card: CouncilDetails };
+			cards.set(saved.callId, saved.card);
+		}
+	};
+	pi.on("session_start", restore);
+	pi.on("session_switch", restore);
+	pi.on("session_branch", restore);
+	pi.on("session_tree", restore);
+	const cardFor = (details: unknown) => {
+		if (details && typeof details === "object" && "councilCallId" in details && typeof details.councilCallId === "string") {
+			return cards.get(details.councilCallId);
+		}
+		return details;
+	};
 	pi.registerTranscriptPresenter(block => {
-		if (block.type === "toolCall" && block.toolName === "council_review") return compactCouncil(block.result?.details);
+		if (block.type === "toolCall" && block.toolName === "council_review") return compactCouncil(cardFor(block.result?.details));
 	});
 	const z = pi.zod;
 	let active = false;
 	pi.registerTool({
 		name: "council_review",
 		label: "Council",
-		description: "Run the selected council on tracked working changes, a local branch against a base, a GitHub PR, or a design/brainstorming topic. Packet access sends the brief (and diff/excerpts when applicable); source access lets reviewers read/search pinned tracked source (and page large diffs/discussions).",
+		description: "Start a background council on tracked working changes, a local branch against a base, a GitHub PR, or a design/brainstorming topic. Packet access sends the brief (and diff/excerpts when applicable); source access lets reviewers read/search pinned tracked source (and page large diffs/discussions). Reports arrive as a job result; use wait if blocked.",
 		loadMode: "essential",
 		mergeCallAndResult: true,
 		parameters: z.object({
@@ -102,27 +174,26 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 			members: z.array(z.string()).optional().describe("Explicit rostered recipients; omit or pass [] when selecting a cabinet."),
 		}).strict(),
 		renderCall: args => renderCouncilCall(args),
-		renderResult: (result, options) => renderCouncilResult(result, options),
-		async execute(_id, { brief, context, cabinet, members, target, access }, signal, update, ctx) {
+		renderResult: (result, options) => renderCouncilResult({ ...result, details: cardFor(result.details) }, options),
+		async execute(callId, { brief, context, cabinet, members, target, access }, signal, _update, ctx) {
 			if (ctx.agent.kind !== "main") {
 				return text("Council review is only available in the main session. Nothing was sent.");
 			}
 			if (active) return text("A council review is already in progress. Nothing was sent for this call.");
 			const cancelled = () => text("Council review cancelled. Nothing was sent.");
 			if (signal?.aborted) return cancelled();
+			if (!ctx.startAsyncJob) return text("Council requires an OMP session with background jobs. Nothing was sent.");
 			const normCabinet = nonEmpty(cabinet);
 			const normMembers = nonEmptyList(members);
 			let root: string | undefined;
+			let dispatched = false;
 			active = true;
-			let flushTimer: NodeJS.Timeout | undefined;
-			const clearFlushTimer = () => {
-				if (flushTimer !== undefined) {
-					clearTimeout(flushTimer);
-					flushTimer = undefined;
+			const release = async () => {
+				try {
+					if (root) await rm(root, { recursive: true, force: true });
+				} finally {
+					active = false;
 				}
-			};
-			const setWorking = (message: string | undefined) => {
-				try { ctx.ui?.setWorkingMessage?.(message); } catch {}
 			};
 			try {
 				await preloadTui();
@@ -162,7 +233,6 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 					pinned = await resolveTarget(ctx.cwd, target, root, signal);
 					patch = mode === "review" && access === "source" ? join(root, "changes.patch") : undefined;
 					packet = await capturePacket(pinned, context ?? [], brief, patch, signal, access === "source");
-					if (signal?.aborted) return cancelled();
 					if (!packet) return text("No tracked changes in the selected scope. Nothing was sent.");
 					scope = { kind: target.kind, label: pinned.label, head: pinned.head, ...(pinned.base ? { base: pinned.base } : {}) };
 					summaryFooter = pinned.base
@@ -171,92 +241,48 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 					excludedRoots = pinned.roots;
 				}
 
-				const cabinetLabel = normMembers === undefined ? normCabinet : undefined;
-				const states: ReviewProgress[] = recipients.map(member => ({ member, status: "pending" }));
-				const byMember = new Map(states.map(entry => [entry.member, entry]));
-				const snapshot = (stage: CouncilDetails["stage"], reportMap?: Record<string, string>): CouncilDetails => ({
-					stage,
-					scope,
-					...(cabinetLabel ? { cabinet: cabinetLabel } : {}),
-					updatedAt: Date.now(),
-					members: states.map(entry => ({ ...entry })),
-					...(reportMap && Object.keys(reportMap).length > 0 ? { reports: reportMap } : {}),
-				});
-				let lastEmit = 0;
-				const emitNow = () => {
-					clearFlushTimer();
-					lastEmit = Date.now();
+				if (signal?.aborted) return cancelled();
+				const label = normCabinet ? `Council ${normCabinet}` : "Council";
+				// Freeze the target before returning control to the agent. From here
+				// the job owns the workspace and reviewers, never the submitting turn.
+				const jobId = ctx.startAsyncJob(label, async job => {
+					const card: CouncilDetails = {
+						stage: "running", scope, cabinet: normCabinet, jobId: job.jobId, updatedAt: Date.now(),
+						members: recipients.map(member => ({ member, status: "pending" })),
+					};
+					cards.set(callId, card);
+					const refresh = () => {
+						try { ctx.ui.refreshTranscript([callId]); } catch {
+							// A closed view must not interrupt the job.
+						}
+					};
+					const progress = trackProgress(card, job, refresh);
 					try {
-						update?.({
-							content: [{ type: "text" as const, text: statusSummary(states) }],
-							details: snapshot("running"),
-						});
-					} catch {
-						// Partial UI updates must not abort the review.
-					}
-				};
-				const onProgress = (progress: ReviewProgress) => {
-					const entry = byMember.get(progress.member);
-					if (!entry) return;
-					const statusChanged = entry.status !== progress.status;
-					const discrete = statusChanged
-						|| entry.phase !== progress.phase
-						|| entry.model !== progress.model
-						|| entry.thinking !== progress.thinking;
-					Object.assign(entry, progress);
-					if (statusChanged) setWorking(statusSummary(states));
-					const elapsed = Date.now() - lastEmit;
-					if (discrete || elapsed >= PROGRESS_COALESCE_MS) {
-						emitNow();
-					} else if (flushTimer === undefined) {
-						flushTimer = setTimeout(emitNow, PROGRESS_COALESCE_MS - elapsed);
-						flushTimer.unref?.();
-					}
-				};
-
-				setWorking(statusSummary(states));
-				emitNow();
-				const reports = pinned && access === "source"
-					? await withReviewWorkspace(pinned, patch, signal,
-						ws => runCouncil(recipients, packet, signal, onProgress, ws, excludedRoots, mode))
-					: await runCouncil(recipients, packet, signal, onProgress, undefined, excludedRoots, mode);
-				clearFlushTimer();
-
-				const sessionManager = ctx.sessionManager;
-				const reportMap: Record<string, string> = {};
-				const delivered: DeliveredReport[] = [];
-				for (const entry of reports) {
-					const status = byMember.get(entry.member)?.status ?? (entry.report !== undefined ? "done" : "failed");
-					if (entry.report !== undefined) {
-						reportMap[entry.member] = entry.report;
-						const bytes = Buffer.byteLength(entry.report, "utf8");
-						const lines = countLines(entry.report);
-						let id: string | undefined;
-						if (typeof sessionManager?.saveArtifact === "function") {
-							try { id = await sessionManager.saveArtifact(entry.report); } catch {}
+						const run = (ws?: ReviewWorkspace) =>
+							runCouncil(recipients, packet, job.signal, progress.update, ws, excludedRoots, mode);
+						const reports = pinned && access === "source"
+							? await withReviewWorkspace(pinned, patch, job.signal, run)
+							: await run();
+						if (job.isShutdown()) return "Council session ended.";
+						return `${await deliverReports(reports, card, ctx.sessionManager)}\n\n${summaryFooter}`;
+					} finally {
+						progress.finish();
+						if (!job.isShutdown()) {
+							try { pi.appendEntry(RESULT_ENTRY, { callId, card }); } catch {
+								// Losing replay of the card must not discard the job result.
+							}
+							refresh();
 						}
-						if (typeof id === "string" && id.length > 0) {
-							delivered.push({ member: entry.member, status: "done", artifact: `local://${id}.log`, lines, bytes });
-						} else {
-							delivered.push({ member: entry.member, status: "done", report: entry.report, lines, bytes });
-						}
-					} else {
-						delivered.push({ member: entry.member, status, error: entry.error });
+						await release();
 					}
-				}
-
+				}, { intent: recipients.join(", ") });
+				dispatched = true;
 				return {
-					content: [
-						{ type: "text" as const, text: formatDeliveredReports(delivered) },
-						{ type: "text" as const, text: summaryFooter },
-					],
-					details: snapshot("done", reportMap),
+					...text(`${label} started (proc://${jobId}): ${recipients.join(", ")}. Reports arrive automatically. Use wait if blocked; do not dispatch again.`),
+					details: { councilCallId: callId, jobId },
 				};
 			} finally {
-				clearFlushTimer();
-				setWorking(undefined);
-				active = false;
-				if (root) await rm(root, { recursive: true, force: true });
+				if (!dispatched) await release();
 			}
 		},
 	});

@@ -115,6 +115,8 @@ The compact council card shows one line per reviewer in roster order: status ico
 
 The live watch card pins above the composer (`aboveEditor` dock slot) so it stays visible across turns and is unaffected by Tern’s **Fold work**. Click anywhere on the watch card (or click `Config` / run `/watch config`) to open a live settings popup where gate mode, merge-on-ready policy & method, quiet window, poll interval, max wait cap, auto-push cap, and trusted reviewers apply immediately to that running watch with no follow-up commands. Press `Ctrl+Alt+W` or click `Details` to open the full dashboard overlay; wave summaries stay in the transcript via `pr_watch_record`. Both render from native `@oh-my-pi/pi-tui` / TSP nodes across Tern and terminal OMP. When a wave needs approval, a PR is ready to merge (`ask`), or the watcher auto-pauses, `/watch` reports OMP's blocked program status (`OSC 7501`) and terminal notification so Tern desktop, the needs-attention inbox, paired mobile notifications/Live Activity, and non-Tern terminals alert until cleared.
 
+If GitHub still shows the old PR head immediately after a push, `/watch` briefly rechecks it without asking again or repeating the push. Replies that cite a fix and their resolutions wait for GitHub to confirm the commit. If the old head persists or a different commit replaces the fix, check the PR branch before retrying with `/watch approve replies`.
+
 Watch shows publication receipts separately from triage verdicts. A queued reply isn't posted, a reply doesn't resolve a thread, and marking a review request reviewed doesn't submit a formal GitHub review. Check the dashboard for your GitHub review state and the wave for confirmed replies, resolutions and pushed head.
 
 ## Rex

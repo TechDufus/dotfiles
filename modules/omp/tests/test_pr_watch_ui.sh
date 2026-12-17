@@ -569,7 +569,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     localCommit: localHead,
     verdicts: [
       { itemId: "ca-1", threadId: "t-a", verdict: "valid-simple", summary: "Fix", reply: "Fixed in 2222222", resolve: true, fixedCommit: localHead },
-      { itemId: "ca-2", threadId: "t-a", verdict: "question", summary: "Answer", reply: "Yes" },
+      { itemId: "ca-2", threadId: "  ", fixedCommit: "  ", verdict: "question", summary: "Answer", reply: "Yes" },
     ],
   }, undefined, undefined, uiCtx);
 
@@ -1335,7 +1335,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
       "call-2",
       {
         summary: "Reviewed bbb2222",
-        verdicts: [{ itemId: "RRE_9", verdict: "reviewed", summary: "Empty array case fixed", reply }],
+        verdicts: [{ itemId: "RRE_9", threadId: "", fixedCommit: "", verdict: "reviewed", summary: "Empty array case fixed", reply }],
       },
       undefined,
       undefined,

@@ -8,6 +8,7 @@ bun_bin="$(command -v bun)"
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as flushTasks } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const repoRoot = process.argv[2];
@@ -855,6 +856,59 @@ assert.equal(describeWatchAttention(controller.getState()), undefined);
   controller.host.onStateChange = savedCb;
 }
 
+// Simulate a successful git push while the PR API is still reporting the old tip.
+publishPush = false;
+for (const outcome of ["published", "moved", "stopped"]) {
+  const comment = { author: "sam", authorAssociation: "MEMBER", body: "Check guard",
+    createdAt: "2026-12-08T11:00:00Z", updatedAt: "2026-12-08T11:00:00Z" };
+  currentSnapshot = makeSnapshot({
+    threads: [{ id: "t-lag", isResolved: false, isOutdated: false, path: "guard.ts", line: 1,
+      comments: [{ ...comment, id: "inline" }] }],
+    reviews: [{ ...comment, id: "review", state: "COMMENTED", submittedAt: comment.createdAt }],
+  });
+  await controller.start(undefined, parseWatchArgs("--auto").config);
+  await controller.pollNow(true);
+  checkoutHead = "e".repeat(40);
+  const before = { pushes: pushes.length, replies: replies.length, resolved: resolved.length };
+  const recording = controller.recordWave({
+    summary: "Guard fixed", push: true, localCommit: checkoutHead,
+    verdicts: [
+      { itemId: "review", threadId: "", fixedCommit: "", verdict: "question", summary: "Answer", reply: "See guard.ts" },
+      { itemId: "inline", threadId: " ", fixedCommit: checkoutHead, verdict: "valid-simple", summary: "Fixed", reply: "Fixed in eeeeeee", resolve: true },
+    ],
+  });
+  await flushTasks();
+  assert.equal(pushes.length, before.pushes + 1);
+  assert.equal(replies.length, before.replies);
+  assert.equal(resolved.length, before.resolved);
+  assert.equal(describeWatchAttention(controller.getState()), undefined, "old PR data should not prompt for approval");
+  if (outcome === "stopped") {
+    controller.stop("Stopped during publication");
+    await assert.rejects(recording, /Stopped during publication/);
+    assert.equal(clock.pendingCount(), 0);
+    assert.equal(replies.length, before.replies);
+    continue;
+  }
+  currentSnapshot = { ...currentSnapshot, headRefOid: outcome === "published" ? checkoutHead : "f".repeat(40) };
+  await clock.advance(15_000);
+  const result = await recording;
+  assert.equal(pushes.length, before.pushes + 1, "publication rechecks never push twice");
+  assert.deepEqual(replies.slice(before.replies).filter(r => r.kind === "pr"), [{ kind: "pr", body: "See guard.ts" }]);
+  if (outcome === "published") {
+    assert.deepEqual(replies.slice(before.replies).filter(r => r.kind === "thread"), [
+      { kind: "thread", threadId: "t-lag", body: "Fixed in eeeeeee" },
+    ]);
+    assert.deepEqual(resolved.slice(before.resolved), ["t-lag"]);
+    assert.equal(result.pendingApprovalCount, 0);
+    assert.equal(controller.getState().phase, "polling");
+  } else {
+    assert.equal(replies.length, before.replies + 1, "a different tip cannot authorize the fix reply");
+    assert.equal(resolved.length, before.resolved);
+    assert.equal(result.pendingApprovalCount, 1);
+  }
+  controller.stop();
+}
+
 // A push receipt is not PR publication, and approval cannot override missing evidence.
 for (const mode of ["ask", "auto"]) {
   const comment = {
@@ -872,7 +926,6 @@ for (const mode of ["ask", "auto"]) {
   await controller.pollNow(true);
   assert.equal(controller.getState().phase, "evaluating");
 
-  publishPush = false;
   checkoutHead = "e".repeat(40);
   const pushedBefore = pushes.length;
   const repliedBefore = replies.length;
@@ -899,10 +952,17 @@ for (const mode of ["ask", "auto"]) {
     assert.equal(resolved.length, resolvedBefore);
   }
 
-  const recorded = await controller.recordWave({ ...wave, verdicts: [current, unrelated] });
+  // Leave the old head in place past the publication window for both push paths.
+  const recording = controller.recordWave({ ...wave, verdicts: [current, unrelated] });
+  await flushTasks();
+  await clock.advance(15_000);
+  const recorded = await recording;
   assert.equal(recorded.appliedCount, 0);
   assert.equal(pushes.length, pushedBefore + (mode === "auto" ? 1 : 0));
-  const blocked = await controller.approvePending();
+  const approving = controller.approvePending();
+  await flushTasks();
+  await clock.advance(15_000);
+  const blocked = await approving;
   assert.equal(blocked.applied, 0);
   assert.match(blocked.summary, /2 held.*verified PR head/);
   assert.equal(pushes.length, pushedBefore + 1);

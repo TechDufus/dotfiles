@@ -8,6 +8,7 @@ import {
 	resolveMergeMethod,
 	WATCH_HELP_TEXT,
 	WatchController,
+	type RecordWaveInput,
 } from "../../skills/review-triage/engine";
 import { createGitHubClient } from "../../skills/review-triage/github";
 import {
@@ -771,7 +772,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			localCommit: z.string().optional().describe("Verified local commit OID implementing the valid-simple fixes."),
 			verdicts: z.array(z.object({
 				itemId: z.string().min(1).describe("Exact itemId from the watch batch."),
-				threadId: z.string().optional().describe("Review thread GraphQL node ID when replying/resolving an inline thread."),
+				threadId: z.string().optional().describe("Optional cross-check for inline feedback only. The watch targets the thread fetched for itemId."),
 				path: z.string().optional().describe("Repo-relative file path for inline threads."),
 				line: z.number().int().positive().optional().describe("Line number for inline threads."),
 				author: z.string().optional().describe("Reviewer GitHub login."),
@@ -788,24 +789,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 			renderWatchRecordResult(result, opts),
 		async execute(
 			_id,
-			params: {
-				summary: string;
-				push?: boolean;
-				localCommit?: string;
-				verdicts: Array<{
-					itemId: string;
-					threadId?: string;
-					path?: string;
-					line?: number;
-					author?: string;
-					verdict: "valid-simple" | "valid-complex" | "declined" | "question" | "reviewed";
-					summary: string;
-					reasoning?: string;
-					reply?: string;
-					resolve?: boolean;
-					fixedCommit?: string;
-				}>;
-			},
+			params: RecordWaveInput,
 			_signal,
 			_update,
 			ctx: ExtensionContextLike,

@@ -613,14 +613,15 @@ export function evaluateActionPolicy(params: {
 		if (!item) throw new Error(`Unknown feedback item: ${raw.itemId}.`);
 		const isOutdated = item.isOutdated === true;
 		const threadId = item.kind === "thread_comment" ? item.threadId : undefined;
-		if (raw.threadId !== undefined && raw.threadId !== threadId) {
+		const suppliedThread = raw.threadId?.trim();
+		if (suppliedThread && suppliedThread !== threadId) {
 			throw new Error(`Thread ID does not match fetched feedback item ${item.id}.`);
 		}
 		if (!threadId && (item.kind === "thread_comment" || raw.resolve === true)) {
 			throw new Error(`Feedback item ${item.id} has no inline review thread to target.`);
 		}
-		const fixedCommit = raw.fixedCommit?.trim();
-		if (fixedCommit !== undefined && !COMMIT_REFERENCE.test(fixedCommit)) {
+		const fixedCommit = raw.fixedCommit?.trim() || undefined;
+		if (fixedCommit && !COMMIT_REFERENCE.test(fixedCommit)) {
 			throw new Error(`Invalid fix commit for ${item.id}; use a commit SHA with at least 7 hex digits.`);
 		}
 		const reasoning = raw.reasoning?.trim() || undefined;
@@ -637,9 +638,9 @@ export function evaluateActionPolicy(params: {
 		const verdict: ThreadVerdict = {
 			itemId: raw.itemId,
 			threadId,
-			path: raw.path ?? item.path,
+			path: raw.path?.trim() || item.path,
 			line: raw.line ?? item.line,
-			author: raw.author ?? item.author,
+			author: raw.author?.trim() || item.author,
 			trusted: item.trusted,
 			isOutdated,
 			verdict: raw.verdict,
@@ -1500,7 +1501,7 @@ export class WatchController {
 			holdCommitActions(policy, checkoutError ?? "The requested push failed; reconcile or approve the push before retrying.");
 		}
 		const pendingApproval = policy.requiresApproval;
-		const evidence = await this.fetchActionEvidence(policy.autoExecutable);
+		const evidence = await this.fetchActionEvidence(policy.autoExecutable, pushedOid ? expectedRemoteHead : undefined);
 		if (!this.state) throw new Error("Watch stopped while recording the wave.");
 		for (const verdict of policy.autoExecutable.sort(resolutionsLast)) {
 			const reason = this.remoteActionHold(verdict, evidence);
@@ -1577,12 +1578,37 @@ export class WatchController {
 		};
 	}
 
-	private async fetchActionEvidence(verdicts: ThreadVerdict[]): Promise<PrSnapshot | string | undefined> {
+	private async fetchActionEvidence(verdicts: ThreadVerdict[], prePushHead?: string): Promise<PrSnapshot | string | undefined> {
 		if (!this.state || !verdicts.some(v => v.fixedCommit || v.resolveAllowed)) return undefined;
+		const { target } = this.state;
+		const { github, cwd, timers } = this.host;
+		const signal = this.abortController!.signal;
 		try {
-			const snapshot = await this.host.github.fetchSnapshot(this.state.target, this.host.cwd, this.abortController?.signal);
-			return snapshot.state === "OPEN" ? snapshot : "The pull request is no longer open.";
+			let snapshot = await github.fetchSnapshot(target, cwd, signal);
+			// GitHub can briefly serve the old PR after a successful push. Retry only
+			// that read, once per wave rather than per thread. Never replay a write.
+			for (const ms of [500, 1_500, 3_000, 5_000]) {
+				if (!prePushHead || snapshot.state !== "OPEN" || snapshot.headRefOid !== prePushHead) break;
+				signal.throwIfAborted();
+				const { promise, resolve, reject } = Promise.withResolvers<void>();
+				const timer = timers.setTimeout(resolve, ms);
+				const cancel = () => {
+					timers.clearTimer(timer);
+					reject(signal.reason);
+				};
+				signal.addEventListener("abort", cancel, { once: true });
+				await promise;
+				signal.removeEventListener("abort", cancel);
+				snapshot = await github.fetchSnapshot(target, cwd, signal);
+			}
+			signal.throwIfAborted();
+			if (snapshot.state !== "OPEN") return "The pull request is no longer open.";
+			if (prePushHead && snapshot.headRefOid === prePushHead) {
+				return "The verified PR head is still the pre-push commit. Check the remote branch before retrying.";
+			}
+			return snapshot;
 		} catch (err) {
+			signal.throwIfAborted();
 			return `Could not verify the PR head and threads: ${err instanceof Error ? err.message : String(err)}`;
 		}
 	}
@@ -1743,7 +1769,7 @@ export class WatchController {
 			const holdReasons = new Set<string>();
 			const remaining: ThreadVerdict[] = [];
 			if (scope === "all" || scope === "replies") {
-				const evidence = await this.fetchActionEvidence(eligibleVerdicts);
+				const evidence = await this.fetchActionEvidence(eligibleVerdicts, pushedOid ? plan.expectedRemoteHead : undefined);
 				for (const verdict of plan.verdicts.sort(resolutionsLast)) {
 					if (!this.state || !this.state.pendingPlan) break;
 					if (verdict.status === "applied") continue;

@@ -1,5 +1,5 @@
 default: deep
 cabinets:
   deep: [omp-astra, omp-sol, agy, omp-muse, omp-grok]
-  quick: [omp-sol, omp-muse, omp-grok]
+  quick: [omp-astra, omp-sol, agy, omp-grok]
   personal: [omp-claude, omp-gemini]

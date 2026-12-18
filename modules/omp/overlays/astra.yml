@@ -1,12 +1,12 @@
 ---
 defaultThinkingLevel: xhigh
+# Only default, smol and advisor are pinned; OMP fills the other chat roles
+# within enabledModels (slow/vision follow default, task the session model,
+# tiny/commit/memory/widget follow smol).
+# smol stays pinned: unset, it would inherit default.
 modelRoles:
   default: openai-codex/gpt-6.3-astra
   smol: openai-codex/gpt-6-luna:low
-  tiny: "@smol"
-  task: openai-codex/gpt-6.2-sol
-  vision: openai-codex/gpt-6.1-terra:high
-  commit: openai-codex/gpt-6.1-terra:low
   advisor: openai-codex/gpt-6.1-terra:medium
 enabledModels:
   - openai-codex/*

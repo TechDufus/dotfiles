@@ -2,8 +2,19 @@ modelRoles:
   default: inkling/inkling-2-mini
   smol: inkling/inkling-2-mini
   slow: inkling/inkling-2-mini
+  judge: typesafe/jev-latest
+retry:
+  fallbackChains:
+    judge: []
 enabledModels:
   - inkling/inkling-2-mini
+models:
+  noSpotlight: true
+spotlight:
+  experiment:
+    enabled: true
+    holdout: 0
+    scoreFree: 1
 setupVersion: 3
 defaultThinkingLevel: medium
 hideThinkingBlock: true

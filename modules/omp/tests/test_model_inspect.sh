@@ -50,7 +50,7 @@ theme: { dark: do-not-print-fixture }
 `;
 await writeFile(config, globalYaml);
 const project = join(cwd, ".omp", "config.yml");
-const projectYaml = "modelRoles: { task: fixture/project, image: absent/image }\n";
+const projectYaml = "modelRoles: { task: fixture/project, image: absent/image, judge: stencil/jev-latest }\n";
 await writeFile(project, projectYaml);
 await writeFile(join(cwd, "environment.yml"), "modelRoles: { vision: fixture/base }\n");
 await writeFile(join(agent, "overlays", "astra.yml"), "modelRoles: { default: fixture/astra }\n");
@@ -58,7 +58,7 @@ await writeFile(join(agent, "overlays", "sol.yml"), "modelRoles: { default: fixt
 await writeFile(join(agent, "overlays", "claude.yml"), "modelRoles: { default: fixture/claude, plan: fixture/claude }\n");
 await writeFile(join(agent, "overlays", "claude-fable.yml"), "modelRoles: { default: fixture/fable }\n");
 const profileConfig = join(inkling, "config.yml");
-const profileYaml = "modelRoles: { default: fixture/profile, plan: fixture/profile }\n";
+const profileYaml = "modelRoles: { default: fixture/profile, plan: fixture/profile, judge: typesafe/jev-latest }\n";
 await writeFile(profileConfig, profileYaml);
 await writeFile(join(inkling, "models.yml"), "providers: {}\n");
 await writeFile(join(agent, "models.yml"), JSON.stringify({ providers: {
@@ -131,6 +131,7 @@ try {
   const base = launcher(report, "omp");
   assert.match(base, /default: fixture\/base \[global\]/);
   assert.match(base, /task: fixture\/project \[project\]/);
+  assert.match(base, /judge: stencil\/jev-latest \[project/);
   assert.match(base, /smol: fixture\/project \[environment PI_SMOL_MODEL\]/);
   assert.match(base, /extra: @not-defined .*missing role @not-defined/);
   assert.match(base, /cycle: @cycle .*alias cycle/);
@@ -141,6 +142,7 @@ try {
   assert.match(sol, /environment\.yml → reset\.yml → astra\.yml → sol\.yml/);
   assert.match(sol, /default: fixture\/sol \[overlay override\]/);
   assert.match(sol, /task: OMP default \[overlay cleared\]/, "base roles never leak into a wrapper");
+  assert.match(sol, /judge: typesafe\/jev-latest \[overlay override/, "a project cannot route the work judge to Stencil");
   assert.match(sol, /future: absent\/model:high \[global; inherited; /);
   const fable = launcher(report, "omp-claude-fable");
   assert.match(fable, /environment\.yml → reset\.yml → claude\.yml → claude-fable\.yml/);
@@ -153,8 +155,9 @@ try {
 
   const profile = launcher(report, "omp-inkling");
   assert.match(profile, /inkling profile; bundled only catalog/);
-  assert.match(profile, /default: fixture\/profile \[global; missing from offline catalog: fixture\/profile\]/);
-  assert.match(profile, /task: fixture\/project \[project; missing from offline catalog/);
+  assert.match(profile, /default: fixture\/profile \[overlay; same as launcher base; missing from offline catalog: fixture\/profile\]/);
+  assert.match(profile, /judge: typesafe\/jev-latest \[overlay override/);
+  assert.match(profile, /task: fixture\/project \[project; inherited; missing from offline catalog/);
   assert.doesNotMatch(profile, /extra:|not-defined/);
 
   await writeFile(join(agent, "overlays", "claude-fable.yml"), "modelRoles: { default: fixture/changed }\n");

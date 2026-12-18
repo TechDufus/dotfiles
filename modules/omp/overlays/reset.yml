@@ -1,8 +1,6 @@
 ---
-# Applied first by every managed wrapper. The base config.yml is the Stencil
-# (personal) launcher: clear any role a /models assignment wrote there so it never
-# leaks into another plan's wrapper, and keep Spotlight from ranking tool output
-# with the Stencil credential outside plain `omp`.
+# Applied first by every plan wrapper. Clear base assignments and keep judge
+# requests on direct TypeSafe, even if a project selects Stencil or Jev fails.
 modelRoles:
   default: null
   smol: null
@@ -19,7 +17,15 @@ modelRoles:
   web: null
   speech: null
   dictation: null
-  judge: null
+  judge: typesafe/jev-latest
+retry:
+  fallbackChains:
+    judge: []
+# Keep the local trimming policy above project settings, too.
+models:
+  noSpotlight: true
 spotlight:
   experiment:
-    enabled: false
+    enabled: true
+    holdout: 0
+    scoreFree: 1

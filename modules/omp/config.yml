@@ -1,7 +1,11 @@
-# Plain `omp` is the Stencil (personal) launcher: roles stay unset so OMP picks
-# them from the Stencil catalog. Other plans live in overlays/ wrappers.
+# Plain `omp` uses Stencil. The chat picker doesn't scope judge requests.
 enabledModels:
   - stencil/*
+modelRoles:
+  judge: stencil/jev-latest
+retry:
+  fallbackChains:
+    judge: []
 compaction:
   methodOrder:
     - snapcompact
@@ -23,9 +27,15 @@ disabledProviders:
   - opencode
   - amazon-bedrock
   - ollama
+# Only Stencil sessions may use cloud Spotlight for search or compaction.
+models:
+  noSpotlight: true
+# Trim tool results locally on every plan, without random holdouts.
 spotlight:
   experiment:
     enabled: true
+    holdout: 0
+    scoreFree: 1
 bashInterceptor:
   enabled: true
 edit:

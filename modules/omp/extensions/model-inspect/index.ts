@@ -166,6 +166,7 @@ export default function modelInspect(pi: ExtensionAPI): void {
 						// Match the shell function's guard, even if PI_CONFIG_DIR relocates OMP itself.
 						const models = join(home, ".omp", "profiles", "inkling", "agent", "models.yml");
 						if (!(await stat(models).catch(() => undefined))?.isFile()) return `${name}: unavailable (Inkling profile is not installed)`;
+						overlays = [join(dirname(models), "config.yml")];
 					} else if (name !== "omp") {
 						const installed = await installedOverlays(name, home);
 						if (typeof installed === "string") return `${name}: ${installed}`;

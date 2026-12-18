@@ -400,9 +400,9 @@ async function profileArgs(home: string, member: string, tempRoot: string): Prom
   let model: unknown;
   for (const name of names) {
     const file = `${name}.yml`;
-    const data = Bun.YAML.parse(await readFile(join(home, ".omp", "agent", "overlays", file), "utf8"));
-    // REVIEW_SETTINGS and --no-spotlight already disable Spotlight for every reviewer.
-    if (name === "reset" && data && typeof data === "object" && "spotlight" in data) delete data.spotlight;
+    const overlay = Bun.YAML.parse(await readFile(join(home, ".omp", "agent", "overlays", file), "utf8"));
+    // Reviewers have their own auxiliary-model policy. Only take role resets.
+    const data = name === "reset" ? { modelRoles: overlay?.modelRoles } : overlay;
     if (!data || typeof data !== "object" || !("modelRoles" in data) || !data.modelRoles ||
         typeof data.modelRoles !== "object" || Array.isArray(data.modelRoles) ||
         Object.keys(data).some(key => !["modelRoles", "enabledModels", "defaultThinkingLevel"].includes(key))) {

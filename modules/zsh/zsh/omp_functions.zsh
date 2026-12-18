@@ -8,5 +8,6 @@ omp-inkling() {
     print -ru2 "omp-inkling: no inkling profile on this machine (~/.omp/profiles/inkling/agent/models.yml)"
     return 1
   fi
-  command omp --profile=inkling "$@"
+  # Give the profile's local model and direct judge precedence over project settings.
+  command omp --profile=inkling --config "$HOME/.omp/profiles/inkling/agent/config.yml" "$@"
 }

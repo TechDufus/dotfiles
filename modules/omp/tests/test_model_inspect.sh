@@ -32,7 +32,7 @@ for (const name of await readdir(join(module, "bin"))) {
   await copyFile(join(module, "bin", name), join(install, name));
   await chmod(join(install, name), 0o755);
 }
-await copyFile(join(module, "overlays", "reset-roles.yml"), join(agent, "overlays", "reset-roles.yml"));
+await copyFile(join(module, "overlays", "reset.yml"), join(agent, "overlays", "reset.yml"));
 
 const config = join(agent, "config.yml");
 const globalYaml = `setupVersion: 3
@@ -53,7 +53,8 @@ const project = join(cwd, ".omp", "config.yml");
 const projectYaml = "modelRoles: { task: fixture/project, image: absent/image }\n";
 await writeFile(project, projectYaml);
 await writeFile(join(cwd, "environment.yml"), "modelRoles: { vision: fixture/base }\n");
-await writeFile(join(agent, "overlays", "codex.yml"), "modelRoles: { default: fixture/codex }\n");
+await writeFile(join(agent, "overlays", "astra.yml"), "modelRoles: { default: fixture/astra }\n");
+await writeFile(join(agent, "overlays", "sol.yml"), "modelRoles: { default: fixture/sol }\n");
 await writeFile(join(agent, "overlays", "claude.yml"), "modelRoles: { default: fixture/claude, plan: fixture/claude }\n");
 await writeFile(join(agent, "overlays", "claude-fable.yml"), "modelRoles: { default: fixture/fable }\n");
 const profileConfig = join(inkling, "config.yml");
@@ -63,7 +64,7 @@ await writeFile(join(inkling, "models.yml"), "providers: {}\n");
 await writeFile(join(agent, "models.yml"), JSON.stringify({ providers: {
   fixture: {
     baseUrl: "http://127.0.0.1:1/v1", auth: "none", api: "openai-completions",
-    models: ["base", "codex", "claude", "fable", "profile", "project"].map(id =>
+    models: ["base", "astra", "sol", "claude", "fable", "profile", "project"].map(id =>
       ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 12000, maxTokens: 1000 })),
   },
 } }));
@@ -136,12 +137,13 @@ try {
   assert.match(base, /future: absent\/model:high .*missing from offline catalog: absent\/model/);
   assert.doesNotMatch(report, /do-not-print-fixture/);
 
-  const codex = launcher(report, "omp-codex");
-  assert.match(codex, /environment\.yml → codex\.yml/);
-  assert.match(codex, /default: fixture\/codex \[overlay override\]/);
-  assert.match(codex, /task: fixture\/project \[project; inherited\]/);
+  const sol = launcher(report, "omp-sol");
+  assert.match(sol, /environment\.yml → reset\.yml → astra\.yml → sol\.yml/);
+  assert.match(sol, /default: fixture\/sol \[overlay override\]/);
+  assert.match(sol, /task: OMP default \[overlay cleared\]/, "base roles never leak into a wrapper");
+  assert.match(sol, /future: absent\/model:high \[global; inherited; /);
   const fable = launcher(report, "omp-claude-fable");
-  assert.match(fable, /environment\.yml → reset-roles\.yml → claude\.yml → claude-fable\.yml/);
+  assert.match(fable, /environment\.yml → reset\.yml → claude\.yml → claude-fable\.yml/);
   assert.match(fable, /default: fixture\/fable \[overlay override\]/);
   assert.match(fable, /plan: fixture\/claude \[overlay override\]/);
   assert.match(fable, /task: OMP default \[overlay cleared\]/);
@@ -158,7 +160,7 @@ try {
   await writeFile(join(agent, "overlays", "claude-fable.yml"), "modelRoles: { default: fixture/changed }\n");
   const only = (await request("prompt", { message: "/model-inspect omp-claude-fable" })).message!;
   assert.match(launcher(only, "omp-claude-fable"), /default: fixture\/changed/);
-  assert.doesNotMatch(only, /^omp-codex /m, "focused inspection does not render unrelated launchers");
+  assert.doesNotMatch(only, /^omp-sol /m, "focused inspection does not render unrelated launchers");
   assert.equal((await request("get_state")).data.model.id, state.model.id);
   assert.deepEqual((await request("get_messages")).data.messages, []);
   assert.equal(await readFile(config, "utf8"), globalYaml);

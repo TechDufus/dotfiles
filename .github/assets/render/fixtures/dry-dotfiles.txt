@@ -53,12 +53,13 @@ ln -sf /home/techdufus/.config/mise/conf.d/omp/lsp.json ~/.omp/agent/lsp.json
 ln -sf /home/techdufus/.config/mise/conf.d/omp/RULES.md ~/.omp/agent/RULES.md
 ln -sf /home/techdufus/.config/mise/conf.d/omp/WATCHDOG.md ~/.omp/agent/WATCHDOG.md
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/herd.yml ~/.omp/agent/overlays/herd.yml
-ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/reset-roles.yml ~/.omp/agent/overlays/reset-roles.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/reset.yml ~/.omp/agent/overlays/reset.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/astra.yml ~/.omp/agent/overlays/astra.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/sol.yml ~/.omp/agent/overlays/sol.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/cursor.yml ~/.omp/agent/overlays/cursor.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/claude.yml ~/.omp/agent/overlays/claude.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/claude-terra.yml ~/.omp/agent/overlays/claude-terra.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/claude-fable.yml ~/.omp/agent/overlays/claude-fable.yml
-ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/codex.yml ~/.omp/agent/overlays/codex.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/google.yml ~/.omp/agent/overlays/google.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/grok.yml ~/.omp/agent/overlays/grok.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/muse.yml ~/.omp/agent/overlays/muse.yml
@@ -77,7 +78,8 @@ ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-cursor ~/.local/bin/omp-c
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-claude ~/.local/bin/omp-claude
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-claude-terra ~/.local/bin/omp-claude-terra
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-claude-fable ~/.local/bin/omp-claude-fable
-ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-codex ~/.local/bin/omp-codex
+ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-astra ~/.local/bin/omp-astra
+ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-sol ~/.local/bin/omp-sol
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-google ~/.local/bin/omp-google
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-grok ~/.local/bin/omp-grok
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-muse ~/.local/bin/omp-muse

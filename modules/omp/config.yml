@@ -1,11 +1,7 @@
-modelRoles:
-  default: openai-codex/gpt-6.3-astra
-  smol: openai-codex/gpt-6-luna:low
-  tiny: "@smol"
-  task: openai-codex/gpt-6.2-sol
-  vision: openai-codex/gpt-6.1-terra:high
-  commit: openai-codex/gpt-6.1-terra:low
-  advisor: openai-codex/gpt-6.1-terra:medium
+# Plain `omp` is the Stencil (personal) launcher: roles stay unset so OMP picks
+# them from the Stencil catalog. Other plans live in overlays/ wrappers.
+enabledModels:
+  - stencil/*
 compaction:
   methodOrder:
     - snapcompact
@@ -18,7 +14,6 @@ theme:
 symbolPreset: nerd
 extensionRenderers:
   transcriptPresenters: true
-defaultThinkingLevel: xhigh
 advisor:
   enabled: true
 disabledProviders:

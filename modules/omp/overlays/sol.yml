@@ -1,0 +1,4 @@
+---
+# Stacks on astra.yml: same Codex roles and picker scope, Sol as the main model.
+modelRoles:
+  default: openai-codex/gpt-6.2-sol:max

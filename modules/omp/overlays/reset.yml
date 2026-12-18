@@ -1,0 +1,25 @@
+---
+# Applied first by every managed wrapper. The base config.yml is the Stencil
+# (personal) launcher: clear any role a /models assignment wrote there so it never
+# leaks into another plan's wrapper, and keep Spotlight from ranking tool output
+# with the Stencil credential outside plain `omp`.
+modelRoles:
+  default: null
+  smol: null
+  slow: null
+  vision: null
+  plan: null
+  commit: null
+  tiny: null
+  memory: null
+  task: null
+  advisor: null
+  widget: null
+  image: null
+  web: null
+  speech: null
+  dictation: null
+  judge: null
+spotlight:
+  experiment:
+    enabled: false

@@ -1,0 +1,6 @@
+#!/bin/sh
+exec omp \
+  --config "${HOME}/.omp/agent/overlays/reset.yml" \
+  --config "${HOME}/.omp/agent/overlays/astra.yml" \
+  --config "${HOME}/.omp/agent/overlays/sol.yml" \
+  "$@"

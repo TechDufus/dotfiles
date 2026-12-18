@@ -52,7 +52,6 @@ ln -sf /home/techdufus/.config/mise/conf.d/omp/cabinets.yml ~/.omp/agent/cabinet
 ln -sf /home/techdufus/.config/mise/conf.d/omp/lsp.json ~/.omp/agent/lsp.json
 ln -sf /home/techdufus/.config/mise/conf.d/omp/RULES.md ~/.omp/agent/RULES.md
 ln -sf /home/techdufus/.config/mise/conf.d/omp/WATCHDOG.md ~/.omp/agent/WATCHDOG.md
-ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/herd.yml ~/.omp/agent/overlays/herd.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/reset.yml ~/.omp/agent/overlays/reset.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/astra.yml ~/.omp/agent/overlays/astra.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/sol.yml ~/.omp/agent/overlays/sol.yml
@@ -64,9 +63,8 @@ ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/google.yml ~/.omp/agent/
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/grok.yml ~/.omp/agent/overlays/grok.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/muse.yml ~/.omp/agent/overlays/muse.yml
 ln -sf /home/techdufus/.config/mise/conf.d/omp/overlays/gemini.yml ~/.omp/agent/overlays/gemini.yml
-ln -sf /home/techdufus/.config/mise/conf.d/omp/extensions/* into ~/.omp/agent/extensions/ (13 files)
+ln -sf /home/techdufus/.config/mise/conf.d/omp/extensions/* into ~/.omp/agent/extensions/ (12 files)
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/test-audit ~/.omp/agent/skills/test-audit
-ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/herdr-workflow ~/.omp/agent/skills/herdr-workflow
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/semantic-compression ~/.omp/agent/skills/semantic-compression
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/simplify ~/.omp/agent/skills/simplify
 ln -sf /home/techdufus/.config/mise/conf.d/omp/skills/verification ~/.omp/agent/skills/verification
@@ -91,7 +89,7 @@ ln -sf /home/techdufus/.config/mise/conf.d/worktrunk/config.toml ~/.config/workt
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/zshenv ~/.zshenv
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/zshrc ~/.zshrc
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/p10k.zsh ~/.p10k.zsh
-ln -sf /home/techdufus/.config/mise/conf.d/zsh/zsh/* into ~/.config/zsh/ (40 files)
+ln -sf /home/techdufus/.config/mise/conf.d/zsh/zsh/* into ~/.config/zsh/ (39 files)
 ln -sf /home/techdufus/.config/mise/conf.d/k9s/config.yaml ~/.config/k9s/config.yaml
 ln -sf /home/techdufus/.config/mise/conf.d/k9s/plugins.yaml ~/.config/k9s/plugins.yaml
 ln -sf /home/techdufus/.config/mise/conf.d/k9s/aliases.yaml ~/.config/k9s/aliases.yaml

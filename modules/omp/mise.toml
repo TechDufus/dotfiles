@@ -9,7 +9,6 @@
 "~/.omp/agent/RULES.md" = { source = "RULES.md" }
 "~/.omp/agent/WATCHDOG.md" = { source = "WATCHDOG.md" }
 
-"~/.omp/agent/overlays/herd.yml" = { source = "overlays/herd.yml" }
 "~/.omp/agent/overlays/reset.yml" = { source = "overlays/reset.yml" }
 "~/.omp/agent/overlays/astra.yml" = { source = "overlays/astra.yml" }
 "~/.omp/agent/overlays/sol.yml" = { source = "overlays/sol.yml" }
@@ -26,7 +25,6 @@
 
 # herdr, worktrunk and Impeccable skills are cloned by [bootstrap.repos] below and linked by bootstrap:omp.
 "~/.omp/agent/skills/test-audit" = { source = "skills/test-audit" }
-"~/.omp/agent/skills/herdr-workflow" = { source = "skills/herdr-workflow" }
 "~/.omp/agent/skills/semantic-compression" = { source = "skills/semantic-compression" }
 "~/.omp/agent/skills/simplify" = { source = "skills/simplify" }
 "~/.omp/agent/skills/verification" = { source = "skills/verification" }
@@ -80,7 +78,7 @@ run = "./bootstrap.sh"
 [tasks."test:omp"]
 description = "Run the omp extension tests"
 run = [
-  "bash tests/test_herd_extension.sh", "bash tests/test_commit_ui_extension.sh",
+  "bash tests/test_commit_ui_extension.sh",
   "bash tests/test_council_command.sh", "bash tests/test_council_targets.sh",
   "bash tests/test_council_workspace.sh", "bash tests/test_council_tool.sh",
   "bash tests/test_council_dispatch.sh", "bash tests/test_pr_watch_engine.sh",

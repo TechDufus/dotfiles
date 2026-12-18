@@ -61,59 +61,71 @@ const profileConfig = join(inkling, "config.yml");
 const profileYaml = "modelRoles: { default: fixture/profile, plan: fixture/profile, judge: typesafe/jev-latest }\n";
 await writeFile(profileConfig, profileYaml);
 await writeFile(join(inkling, "models.yml"), "providers: {}\n");
-await writeFile(join(agent, "models.yml"), JSON.stringify({ providers: {
-  fixture: {
-    baseUrl: "http://127.0.0.1:1/v1", auth: "none", api: "openai-completions",
-    models: ["base", "astra", "sol", "claude", "fable", "profile", "project"].map(id =>
-      ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 12000, maxTokens: 1000 })),
-  },
-} }));
+const chatProvider = (ids: string[]) => ({
+  baseUrl: "http://127.0.0.1:1/v1", auth: "none", api: "openai-completions",
+  models: ids.map(id => ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 12000, maxTokens: 1000 })),
+});
+const models = join(agent, "models.yml");
+const fixture = chatProvider(["base", "astra", "sol", "claude", "fable", "profile", "project"]);
+await writeFile(models, JSON.stringify({ providers: { fixture } }));
 
 const env = {
   PATH: process.env.PATH!, HOME: home, XDG_CONFIG_HOME: join(root, "config"), XDG_CACHE_HOME: join(root, "cache"),
   XDG_DATA_HOME: join(root, "data"), XDG_STATE_HOME: join(root, "state"), MISE_DATA_DIR: join(root, "mise"),
-  // An explicit empty OMP_PROFILE wins over PI_PROFILE. These overlays are relative to cwd.
-  OMP_PROFILE: "", PI_PROFILE: "inkling", PI_CONFIG_FILES: "environment.yml", PI_SMOL_MODEL: "fixture/project",
 };
 const sandbox = process.platform === "darwin" ? Bun.which("sandbox-exec") : null;
-const child = Bun.spawn([
-  ...(sandbox ? [sandbox, "-p", "(version 1) (allow default) (deny network*)"] : []),
-  omp, "--mode", "rpc", "--no-session",
-], { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 8000 });
-const stderr = new Response(child.stderr).text();
-const output = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
-let pending = "";
-async function nextFrame() {
-  while (!pending.includes("\n")) {
-    const { value, done } = await output.read();
-    assert.ok(!done, "OMP closed before replying");
-    pending += value;
-  }
-  const end = pending.indexOf("\n");
-  const frame = JSON.parse(pending.slice(0, end));
-  pending = pending.slice(end + 1);
-  return frame;
-}
-let id = 0;
-let nativeModels = false;
-async function request(type: string, rest = {}) {
-  const requestId = String(++id);
-  child.stdin.write(JSON.stringify({ type, id: requestId, ...rest }) + "\n");
-  child.stdin.flush();
-  let response;
-  let message: string | undefined;
-  while (!response || (type === "prompt" && !message)) {
-    const frame = await nextFrame();
-    if (frame.type === "available_commands_update") {
-      nativeModels ||= frame.commands.some(command => command.source === "builtin" && command.aliases?.includes("models"));
+type Request = (type: string, rest?: object) => Promise<{ data: any; message?: string; nativeModels: boolean }>;
+async function withSession(dir: string, overrides: Record<string, string>, check: (request: Request) => Promise<void>) {
+  const child = Bun.spawn([
+    ...(sandbox ? [sandbox, "-p", "(version 1) (allow default) (deny network*)"] : []),
+    omp, "--mode", "rpc", "--no-session",
+  ], { cwd: dir, env: { ...env, ...overrides }, stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 8000 });
+  const stderr = new Response(child.stderr).text();
+  const output = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  async function nextFrame() {
+    while (!pending.includes("\n")) {
+      const { value, done } = await output.read();
+      assert.ok(!done, "OMP closed before replying");
+      pending += value;
     }
-    if (frame.type === "extension_ui_request" && frame.method === "notify") message = frame.message;
-    if (frame.type === "response" && frame.id === requestId) {
-      assert.equal(frame.success, true, frame.error);
-      response = frame;
-    }
+    const end = pending.indexOf("\n");
+    const frame = JSON.parse(pending.slice(0, end));
+    pending = pending.slice(end + 1);
+    return frame;
   }
-  return { data: response.data, message };
+  let id = 0;
+  let nativeModels = false;
+  async function request(type: string, rest = {}) {
+    const requestId = String(++id);
+    child.stdin.write(JSON.stringify({ type, id: requestId, ...rest }) + "\n");
+    child.stdin.flush();
+    let response;
+    let message: string | undefined;
+    while (!response || (type === "prompt" && !message)) {
+      const frame = await nextFrame();
+      if (frame.type === "available_commands_update") {
+        nativeModels ||= frame.commands.some(command => command.source === "builtin" && command.aliases?.includes("models"));
+      }
+      if (frame.type === "extension_ui_request" && frame.method === "notify") message = frame.message;
+      if (frame.type === "response" && frame.id === requestId) {
+        assert.equal(frame.success, true, frame.error);
+        response = frame;
+      }
+    }
+    return { data: response.data, message, nativeModels };
+  }
+  try {
+    await check(request);
+  } catch (error) {
+    child.kill();
+    const errorOutput = (await stderr).trim();
+    if (errorOutput) console.error(errorOutput);
+    throw error;
+  } finally {
+    child.stdin.end();
+    await child.exited;
+  }
 }
 function launcher(report: string, name: string): string {
   const section = report.split("\n\n").find(section => section.startsWith(`${name} (`) || section.startsWith(`${name}:`));
@@ -121,13 +133,16 @@ function launcher(report: string, name: string): string {
   return section;
 }
 
-try {
+await withSession(cwd, {
+  // An explicit empty OMP_PROFILE wins over PI_PROFILE. These overlays are relative to cwd.
+  OMP_PROFILE: "", PI_PROFILE: "inkling", PI_CONFIG_FILES: "environment.yml", PI_SMOL_MODEL: "fixture/project",
+}, async request => {
   const state = (await request("get_state")).data;
   assert.equal(state.model.id, "base", "test must start a real OMP session with the base model");
   const result = await request("prompt", { message: "/model-inspect" });
   assert.ok(result.message, "the extension command must return a report without an agent turn");
   const report = result.message;
-  assert.ok(nativeModels, "model-inspect must not replace the bundled /models command");
+  assert.ok(result.nativeModels, "model-inspect must not replace the bundled /models command");
   const base = launcher(report, "omp");
   assert.match(base, /default: fixture\/base \[global\]/);
   assert.match(base, /task: fixture\/project \[project\]/);
@@ -169,14 +184,20 @@ try {
   assert.equal(await readFile(config, "utf8"), globalYaml);
   assert.equal(await readFile(project, "utf8"), projectYaml);
   assert.deepEqual((await readdir(inkling)).sort(), ["config.yml", "models.yml"], "inspection does not start or initialize the named profile");
-} catch (error) {
-  child.kill();
-  const errorOutput = (await stderr).trim();
-  if (errorOutput) console.error(errorOutput);
-  throw error;
-} finally {
-  child.stdin.end();
-  await child.exited;
-}
+});
 console.log("Offline OMP model inspection passed: overlay order, inheritance, profiles, references, and read-only command dispatch");
+
+// Use the shipped config outside the fixture project. Keep the working fixture/base
+// provider available so an empty scope that opens the whole picker also fails.
+const stencilIds = ["openai/fixture-astra", "anthropic/fixture-opus"];
+await copyFile(join(module, "config.yml"), config);
+await writeFile(models, JSON.stringify({ providers: { fixture, stencil: chatProvider(stencilIds) } }));
+await withSession(root, { STENCIL_CLOUD_URL: "http://127.0.0.1:1" }, async request => {
+  const { model } = (await request("get_state")).data;
+  assert.equal(model?.provider, "stencil", "plain omp must start on a Stencil chat model");
+  const { rows } = (await request("get_model_picker")).data;
+  assert.ok(rows.every(row => row.provider === "stencil"), "other chat providers must stay out of the picker");
+  for (const id of stencilIds) assert.ok(rows.some(row => row.id === id), `missing Stencil model ${id}`);
+});
+console.log("Plain OMP startup and Stencil-only chat picker passed");
 TS

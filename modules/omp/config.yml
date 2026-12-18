@@ -1,6 +1,7 @@
 # Plain `omp` uses Stencil. The chat picker doesn't scope judge requests.
 enabledModels:
-  - stencil/*
+  # Stencil chat IDs include a vendor segment, e.g. openai/gpt-6.3-astra.
+  - stencil/**
 modelRoles:
   judge: stencil/jev-latest
 retry:

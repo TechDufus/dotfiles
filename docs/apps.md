@@ -22,7 +22,7 @@ Managed OMP configuration preserves deliberate routing, capability, trust-bounda
 
 Shared `devtools` installs [ovnfs](https://github.com/stencil-hq/ovnfs) on both supported profiles. Omarchy also installs `fuse3`; macOS uses its built-in NFS support. OMP detects ovnfs by default without managed backend/path overrides. Subagent filesystem isolation remains opt-in per task with `isolated: true`; installing ovnfs does not isolate every subagent automatically.
 
-Plain `omp` uses Stencil (`/login` → Stencil). Its picker is scoped to `stencil/*`, with chat roles and thinking level left to OMP. Its judge is `stencil/jev-latest`. Use a plan wrapper for work: switching the chat model alone does not change the judge.
+Plain `omp` uses Stencil (`/login` → Stencil). Its chat picker is scoped to `stencil/**`, including vendor-prefixed models like `stencil/openai/gpt-6.3-astra`. OMP chooses the chat roles and thinking level. Its judge is `stencil/jev-latest`. Use a plan wrapper for work: switching the chat model alone does not change the judge.
 
 The plan wrappers and `omp-inkling` use `typesafe/jev-latest` directly. `find` can send search terms and code excerpts to the judge. There is no automatic fallback to another judge provider. `omp-inkling` gives its profile settings precedence over project settings and uses isolated sign-ins. Sign in to TypeSafe separately in that profile if you need `find` there.
 

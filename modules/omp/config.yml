@@ -78,6 +78,7 @@ display:
       - request.ttft
       - request.rate
       - request.delta
+steeringTarget: aside
 composer:
   tokenRate: true
 dev:

@@ -4,6 +4,7 @@ enabledModels:
   - stencil/**
 modelRoles:
   judge: stencil/jev-latest
+  default: stencil/google/gemini-4-neon:medium
 retry:
   fallbackChains:
     judge: []

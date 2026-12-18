@@ -29,9 +29,8 @@ function __secret_var_name_valid() {
   esac
 }
 
-# Extract the variables the recipe explicitly declares, preserving first-seen
-# order.  The recipe itself is trusted and executable; this inventory limits
-# the cache to its declared exports rather than the producer environment.
+# Preflight every possible target, including declarations in inactive branches.
+# The producer narrows this allowlist to the exports made by this run.
 function __get_secret_vars() {
   emulate -L zsh
   local __secret_internal_secret_file="$HOME/.config/zsh/vars.secret"
@@ -106,29 +105,6 @@ function __secret_inventory_difference() {
     __secret_var_name_valid "$__secret_internal_name" || return 1
     [[ -n "${__secret_internal_retained[$__secret_internal_name]-}" ]] || print -r -- "$__secret_internal_name"
   done <<< "$__secret_internal_old_inventory"
-}
-
-function __secret_inventory_same() {
-  emulate -L zsh
-  local __secret_internal_expected="$1"
-  local __secret_internal_actual="$2"
-  local __secret_internal_name
-  local -A __secret_internal_expected_names __secret_internal_actual_names
-
-  while IFS= read -r __secret_internal_name; do
-    __secret_var_name_valid "$__secret_internal_name" || return 1
-    [[ -z "${__secret_internal_expected_names[$__secret_internal_name]-}" ]] || return 1
-    __secret_internal_expected_names[$__secret_internal_name]=1
-  done <<< "$__secret_internal_expected"
-  while IFS= read -r __secret_internal_name; do
-    __secret_var_name_valid "$__secret_internal_name" || return 1
-    [[ -z "${__secret_internal_actual_names[$__secret_internal_name]-}" ]] || return 1
-    __secret_internal_actual_names[$__secret_internal_name]=1
-  done <<< "$__secret_internal_actual"
-  (( ${#__secret_internal_expected_names} == ${#__secret_internal_actual_names} )) || return 1
-  for __secret_internal_name in ${(k)__secret_internal_expected_names}; do
-    [[ -n "${__secret_internal_actual_names[$__secret_internal_name]-}" ]] || return 1
-  done
 }
 
 function __secret_names_can_be_set() {
@@ -672,28 +648,33 @@ function __secret_write_cache_from_recipe() {
   local __secret_internal_output="$1" __secret_internal_inventory="$2"
   local __secret_internal_secret_file="$HOME/.config/zsh/vars.secret"
   local __secret_internal_name __secret_internal_value
+  local -a __secret_internal_exports=()
   local __SECRET_INTERNAL_TMP_ROOT="${__secret_internal_output:h}"
   local -x TMPDIR="$__SECRET_INTERNAL_TMP_ROOT"
 
   [[ -f "$__secret_internal_secret_file" ]] || return 1
   __secret_reset_pending_reads
   {
+    # Only clear the producer's copies. An inherited value must not turn a
+    # skipped declaration into a cached export.
+    __secret_unset_vars "$__secret_internal_inventory" || return 1
     source "$__secret_internal_secret_file" > /dev/null 2>&1 || return 1
     __secret_await_op_reads || return 1
     {
-      print -r -- '# zsh-secret-cache-format: 1'
+      print -r -- '# zsh-secret-cache-format: 1' || return 1
       while IFS= read -r __secret_internal_name; do
-        __secret_var_name_valid "$__secret_internal_name" || return 1
+        (( ${+parameters[$__secret_internal_name]} )) || continue
+        [[ "${parameters[$__secret_internal_name]}" == *export* ]] || return 1
+        __secret_internal_exports+=("$__secret_internal_name")
         print -r -- "# zsh-secret-name: $__secret_internal_name" || return 1
       done <<< "$__secret_internal_inventory"
-      while IFS= read -r __secret_internal_name; do
-        (( ${+parameters[$__secret_internal_name]} )) || return 1
-        [[ "${parameters[$__secret_internal_name]}" == *export* ]] || return 1
+      for __secret_internal_name in "${__secret_internal_exports[@]}"; do
         __secret_internal_value="${(P)__secret_internal_name}"
         print -r -- "export ${__secret_internal_name}=${(qq)__secret_internal_value}" || return 1
-      done <<< "$__secret_internal_inventory"
+      done
     } > "$__secret_internal_output" || return 1
     chmod -- 600 "$__secret_internal_output" || return 1
+    print -rl -- "${__secret_internal_exports[@]}"
   } always {
     __secret_reset_pending_reads
   }
@@ -743,13 +724,13 @@ function __secret_refresh() {
   setopt localtraps
   trap 'return 130' INT
   trap 'return 143' TERM
-  local __secret_internal_inventory __secret_internal_cache __secret_internal_cache_dir __secret_internal_lock_fd
+  local __secret_internal_candidates __secret_internal_inventory __secret_internal_cache __secret_internal_cache_dir __secret_internal_lock_fd
   local __secret_internal_old_inventory='' __secret_internal_all_inventory __secret_internal_removed_inventory __secret_internal_generated_inventory
   local __secret_internal_cache_tmp='' __secret_internal_restore_tmp=''
   local __secret_internal_imported=0 __secret_internal_published=0
 
-  __secret_internal_inventory="$(__get_secret_vars)" || return 1
-  __secret_inventory_names_valid "$__secret_internal_inventory" || return 1
+  __secret_internal_candidates="$(__get_secret_vars)" || return 1
+  __secret_inventory_names_valid "$__secret_internal_candidates" || return 1
   __secret_prepare_cache_path || return 1
   __secret_internal_cache="$__SECRET_INTERNAL_REPLY"
   __secret_internal_cache_dir="${__secret_internal_cache:h}"
@@ -760,16 +741,16 @@ function __secret_refresh() {
       __secret_cache_file_safe "$__secret_internal_cache" || return 1
       __secret_internal_old_inventory="$(__secret_cache_inventory_file "$__secret_internal_cache")" || return 1
     fi
+    __secret_names_can_be_set "$__secret_internal_candidates" || return 1
+    __secret_names_can_be_unset "$__secret_internal_old_inventory" || return 1
+    __secret_internal_cache_tmp="$(umask 077; mktemp "$__secret_internal_cache_dir/.secrets.zsh.XXXXXX")" || return 1
+    __secret_internal_inventory="$(__secret_write_cache_from_recipe "$__secret_internal_cache_tmp" "$__secret_internal_candidates" 2>/dev/null)" || return 1
+    __secret_internal_generated_inventory="$(__secret_cache_inventory_file "$__secret_internal_cache_tmp")" || return 1
+    [[ "$__secret_internal_inventory" == "$__secret_internal_generated_inventory" ]] || return 1
     __secret_internal_all_inventory="$(__secret_inventory_merge "$__secret_internal_old_inventory" "$__secret_internal_inventory")" || return 1
     __secret_internal_removed_inventory="$(__secret_inventory_difference "$__secret_internal_old_inventory" "$__secret_internal_inventory")" || return 1
-    __secret_names_can_be_set "$__secret_internal_inventory" || return 1
-    __secret_names_can_be_unset "$__secret_internal_removed_inventory" || return 1
-    __secret_internal_cache_tmp="$(umask 077; mktemp "$__secret_internal_cache_dir/.secrets.zsh.XXXXXX")" || return 1
     __secret_internal_restore_tmp="$(umask 077; mktemp "$__secret_internal_cache_dir/.secrets.restore.XXXXXX")" || return 1
     __secret_snapshot_vars "$__secret_internal_restore_tmp" "$__secret_internal_all_inventory" || return 1
-    ( __secret_write_cache_from_recipe "$__secret_internal_cache_tmp" "$__secret_internal_inventory" ) > /dev/null 2>&1 || return 1
-    __secret_internal_generated_inventory="$(__secret_cache_inventory_file "$__secret_internal_cache_tmp")" || return 1
-    __secret_inventory_same "$__secret_internal_inventory" "$__secret_internal_generated_inventory" || return 1
     # Complete the short in-memory/disk commit without a partial signal rollback.
     trap '' INT TERM
     __secret_internal_imported=1

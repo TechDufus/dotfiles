@@ -403,6 +403,37 @@ assert_private_cache
 
 echo "ok Darwin batches one wave and preserves exact token bytes"
 
+# A platform-specific read can be absent, inherited from outside the cache,
+# or managed by the previous refresh. Only the last case owns the stale value.
+new_case conditional-exports
+write_recipe <<'ZSH'
+export TEST_SHARED=fixture-shared
+if [[ "$OSTYPE" != darwin* ]]; then
+  __secret_export_op_read TEST_PLATFORM --account "$OP_ACCOUNT" "op://fixture/wave-alpha" || return 1
+fi
+ZSH
+if ! run_zsh <<'ZSH'
+source "$HOME/.config/zsh/vars.secret_functions.zsh"
+OSTYPE=darwin
+secret --quiet || exit 1
+[[ "$TEST_SHARED" == fixture-shared && "$(secret --list)" == TEST_SHARED ]] || exit 1
+export TEST_PLATFORM=unmanaged
+secret --quiet || exit 1
+[[ "$TEST_PLATFORM" == unmanaged && "$(secret --list)" == TEST_SHARED ]] || exit 1
+OSTYPE=linux-gnu
+secret --quiet || exit 1
+[[ "$TEST_PLATFORM" == fixture-wave-alpha ]] || exit 1
+OSTYPE=darwin
+secret --quiet || exit 1
+(( ! ${+TEST_PLATFORM} )) || exit 1
+ZSH
+then
+  fail "conditional refresh mishandled an absent, inherited or previously cached export"
+fi
+assert_cache_exports TEST_SHARED
+expect_operation_count 'run:' 1
+echo "ok refresh caches only active declarations and retires previously managed exports"
+
 # Cache metadata powers inspection and clearing.  These actions must never
 # reach op and must not reveal fixture values.
 new_case metadata-actions

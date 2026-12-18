@@ -43,9 +43,9 @@ async function prompt() {
 
 await writeFile(file, "default: deep\ncabinets: {deep: [omp, agy, omp-muse]}\n");
 assert.match(await prompt(), /deep.*default.*omp, agy, omp-muse/);
-await writeFile(file, "default: other\ncabinets: {other: [omp-codex]}\n");
+await writeFile(file, "default: other\ncabinets: {other: [omp-sol]}\n");
 const fresh = await prompt();
-assert.match(fresh, /other.*default.*omp-codex/);
+assert.match(fresh, /other.*default.*omp-sol/);
 assert.doesNotMatch(fresh, /deep|shadow|omp-muse/);
 
 const request = "other review branch topic against main -- preserve   whitespace\nin focus";

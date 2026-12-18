@@ -121,13 +121,15 @@ try {
   testFile(join(bin, "agy"), "#!/bin/sh\nexit 1\n");
   const overlays = join(home, ".omp", "agent", "overlays");
   mkdirSync(overlays, { recursive: true });
-  writeFileSync(join(overlays, "codex.yml"), "modelRoles: {default: council-test/fixture}\n");
+  symlinkSync(join(council, "../../overlays/reset.yml"), join(overlays, "reset.yml"));
+  writeFileSync(join(overlays, "astra.yml"), "modelRoles: {default: council-test/not-selected}\n");
+  writeFileSync(join(overlays, "sol.yml"), "modelRoles: {default: council-test/fixture}\n");
   testFile(join(bin, "acpx"), `#!${process.execPath}
     import {existsSync, writeFileSync} from 'node:fs';
     import {basename} from 'node:path';
     const agent = process.argv[process.argv.indexOf('--agent')+1];
     const policy = JSON.parse(process.argv[process.argv.indexOf('--permission-policy')+1]);
-    const member = agent.includes("/profile-codex.yml") ? "omp-codex" : basename(agent.match(/^"([^"]+)"/)[1]);
+    const member = agent.includes("/profile-sol.yml") ? "omp-sol" : basename(agent.match(/^"([^"]+)"/)[1]);
     const marker = ${JSON.stringify(fixture)} + '/' + member;
     process.on('SIGINT', () => setTimeout(() => {
       writeFileSync(marker + '.closed', String(existsSync(process.cwd())));
@@ -194,10 +196,10 @@ try {
     } finally {
       await client.close();
     }
-    const review = Promise.all(["omp", "omp-codex", "agy"].map(member =>
+    const review = Promise.all(["omp", "omp-sol", "agy"].map(member =>
       runReviewer(member, Buffer.from("fixture review"), { signal: controller.signal, workspace, excludedRoots: [repo] })));
     try {
-      const readyFiles = [join(fixture, "omp.ready"), join(fixture, "omp-codex.ready"), join(fixture, "agy.ready")];
+      const readyFiles = [join(fixture, "omp.ready"), join(fixture, "omp-sol.ready"), join(fixture, "agy.ready")];
       for (let i = 0; i < 300 && !readyFiles.every(existsSync); i++) await Bun.sleep(10);
       for (const ready of readyFiles) assert.equal(JSON.parse(readFileSync(ready, "utf8")).cwd, opened);
       assert.deepEqual(JSON.parse(readFileSync(join(fixture, "agy.ready"), "utf8")).policy, {
@@ -210,7 +212,7 @@ try {
       const reports = await review;
       assert.ok(reports.every(({ error }) => /cancelled/i.test(error ?? "")));
     }
-    for (const member of ["omp", "omp-codex", "agy"]) {
+    for (const member of ["omp", "omp-sol", "agy"]) {
       assert.equal(readFileSync(join(fixture, `${member}.closed`), "utf8"), "true");
       const { pid } = JSON.parse(readFileSync(join(fixture, `${member}.ready`), "utf8"));
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
@@ -307,7 +309,7 @@ async function probeInstalledAcpx(workspace: { cwd: string; mcpConfig: string })
   const config = join(agent, "config.yml");
   writeFileSync(config, JSON.stringify({ modelRoles: { default: "council-test/not-selected" }, setupVersion: 3 }));
   try {
-    const review = await runReviewer("omp-codex", Buffer.from("Exercise the offline fixture."), {
+    const review = await runReviewer("omp-sol", Buffer.from("Exercise the offline fixture."), {
       signal: AbortSignal.timeout(8000), workspace, excludedRoots: [repo],
     });
     assert.equal(review.report, "fixture-done", review.error);

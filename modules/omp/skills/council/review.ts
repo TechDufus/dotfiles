@@ -392,7 +392,8 @@ function dispatch(
 async function profileArgs(home: string, member: string, tempRoot: string): Promise<string[]> {
   if (member === "omp") return [];
   const profile = member.slice("omp-".length);
-  const names = profile === "codex" ? [] : ["reset-roles"];
+  const names = ["reset"];
+  if (profile === "sol") names.push("astra");
   if (profile.startsWith("claude-")) names.push("claude");
   names.push(profile);
   const args: string[] = [];
@@ -400,6 +401,8 @@ async function profileArgs(home: string, member: string, tempRoot: string): Prom
   for (const name of names) {
     const file = `${name}.yml`;
     const data = Bun.YAML.parse(await readFile(join(home, ".omp", "agent", "overlays", file), "utf8"));
+    // REVIEW_SETTINGS and --no-spotlight already disable Spotlight for every reviewer.
+    if (name === "reset" && data && typeof data === "object" && "spotlight" in data) delete data.spotlight;
     if (!data || typeof data !== "object" || !("modelRoles" in data) || !data.modelRoles ||
         typeof data.modelRoles !== "object" || Array.isArray(data.modelRoles) ||
         Object.keys(data).some(key => !["modelRoles", "enabledModels", "defaultThinkingLevel"].includes(key))) {

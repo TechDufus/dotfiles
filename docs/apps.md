@@ -89,7 +89,7 @@ Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [
 - `/council <topic or design question>` — brainstorm or evaluate an idea without needing a Git diff, optionally grounded in pinned `HEAD` source via source access or excerpts.
 - `/skill:council quick review` — the explicit native spelling; use this form for `omp -p`. The extension supplies the review tool, not a second slash command.
 
-OMP reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. A name like `omp-codex` selects model settings from `~/.omp/agent/overlays/` without executing a wrapper script. `agy` launches `agy acp` directly with Gemini 4 Neon (`xhigh`) using your Antigravity CLI sign-in and a disposable read-only custom agent (`tools: []`). Council doesn't require `task.perCallModel`.
+OMP reviewers use the default OMP profile's saved provider sign-ins, not credentials exported only in a shell. A name like `omp-sol` selects model settings from `~/.omp/agent/overlays/` without executing a wrapper script. `agy` launches `agy acp` directly with Gemini 4 Neon (`xhigh`) using your Antigravity CLI sign-in and a disposable read-only custom agent (`tools: []`). Council doesn't require `task.perCallModel`.
 
 Every council run (reviews and topic brainstorming alike) applies the shared [simplification principles](../modules/omp/skills/simplify/SIMPLIFY.md) in both the lead skill and each isolated reviewer's system prompt; [PR comment and resolution rules](../modules/omp/skills/review-triage/PR-REVIEW.md) are added only for diff/PR reviews.
 

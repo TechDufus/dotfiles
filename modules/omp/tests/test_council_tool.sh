@@ -9,6 +9,9 @@ home="$root/home"
 agent="$home/.omp/agent"
 mkdir -p "$agent/skills" "$agent/overlays" "$root/bin" "$root/work"
 ln -s "$repo_root/modules/omp/skills/council" "$agent/skills/council"
+for profile in reset astra sol; do
+  ln -s "$repo_root/modules/omp/overlays/$profile.yml" "$agent/overlays/$profile.yml"
+done
 
 env -i HOME="$home" TMPDIR="$root" PATH="$root/bin:/usr/bin:/bin" \
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$bun_bin" - "$root" <<'TS'
@@ -22,19 +25,18 @@ const home = process.env.HOME;
 const repo = join(root, "work");
 const bin = join(root, "bin");
 const roster = join(home, ".omp/agent/cabinets.yml");
-const standard = "default: deep\ncabinets: {deep: [omp-codex, agy]}\n";
+const standard = "default: deep\ncabinets: {deep: [omp-sol, agy]}\n";
 const ledger = join(bin, "calls");
 await writeFile(ledger, "");
 await writeFile(roster, standard);
 const noProvider = "#!/bin/sh\nexit 99\n";
 await writeFile(join(bin, "omp"), noProvider, { mode: 0o700 });
 await writeFile(join(bin, "agy"), noProvider, { mode: 0o700 });
-await writeFile(join(home, ".omp/agent/overlays/codex.yml"), "modelRoles: {default: fixture/codex}\n");
 await writeFile(join(bin, "acpx"), `#!/bin/sh
 set -eu
 while [ "$#" -gt 0 ] && [ "$1" != '--agent' ]; do shift; done
 case "$2" in
-  *'/omp" '*) member=omp-codex; model='openai-codex/gpt-6.2-sol'; thinking='max' ;;
+  *'/omp" '*) member=omp-sol; model='openai-codex/gpt-6.2-sol'; thinking='max' ;;
   *'/agy" "acp"'*) member=agy; model='gemini-4-neon'; thinking='xhigh' ;;
   *) exit 98 ;;
 esac
@@ -53,7 +55,7 @@ if [ -f "$dir/big" ]; then
     console.log(JSON.stringify({method:"session/update",params:{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}}));
   ' "$member"
 else
-  [ "$member" = omp-codex ] || exit 37
+  [ "$member" = omp-sol ] || exit 37
   printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Independent report from %s"}}}}\\n' "$member" "$member"
 fi
 printf '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn","usage":{"inputTokens":750,"outputTokens":150,"totalTokens":900},"cost":{"amount":0.02}}}\\n'
@@ -146,13 +148,13 @@ assert.deepEqual(await calls(), [], "unavailable or full job managers never laun
 
 const partial = await invoke({}, undefined, params, "agy");
 assert.match(partial.output, /agy: not started.*job limit/);
-assert.match(await partial.agents.get("omp-codex").completion, /Independent report/);
-assert.deepEqual(await calls(), ["omp-codex"]);
+assert.match(await partial.agents.get("omp-sol").completion, /Independent report/);
+assert.deepEqual(await calls(), ["omp-sol"]);
 await writeFile(ledger, "");
 
 // Hold both ACP processes across a forced turn interruption. Stopping one native
 // job must not kill its sibling or drop the remaining agent's transcript.
-const gate = join(bin, "gate-omp-codex");
+const gate = join(bin, "gate-omp-sol");
 const otherGate = join(bin, "gate-agy");
 for (const file of [gate, otherGate]) assert.equal(Bun.spawnSync(["mkfifo", file]).exitCode, 0);
 const pipe = await open(gate, "r+");
@@ -161,8 +163,8 @@ const deadline = setTimeout(() => { throw new Error("Timed out waiting for gated
 try {
   const turn = new AbortController();
   const live = await dispatch({}, turn.signal);
-  const codex = live.agents.get("omp-codex"), agy = live.agents.get("agy");
-  assert.match(live.output, /omp-codex: agent:\/\/Native1/);
+  const codex = live.agents.get("omp-sol"), agy = live.agents.get("agy");
+  assert.match(live.output, /omp-sol: agent:\/\/Native1/);
   assert.match(live.output, /agy: agent:\/\/Native2/);
   await Promise.all([codex.reasoning, agy.reasoning]);
   turn.abort("Interrupted by user");
@@ -175,8 +177,8 @@ try {
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   await pipe.write("continue\n");
   const report = await codex.completion;
-  assert.match(report, /Independent report from omp-codex/);
-  assert.deepEqual(await calls(), ["agy", "omp-codex"], "forcing guidance did not replace either reviewer");
+  assert.match(report, /Independent report from omp-sol/);
+  assert.deepEqual(await calls(), ["agy", "omp-sol"], "forcing guidance did not replace either reviewer");
   assert.equal(codex.messages[0].content[0].text, report);
   assert.equal(codex.messages[0].usage.totalTokens, 900);
   assert.equal(codex.messages[0].usage.cost.total, 0.02);
@@ -191,9 +193,9 @@ try {
 await writeFile(ledger, "");
 
 const result = await invoke({}, undefined, { ...params, cabinet: "deep", members: [] });
-assert.deepEqual(await calls(), ["agy", "omp-codex"]);
+assert.deepEqual(await calls(), ["agy", "omp-sol"]);
 assert.match(result.output, /Council deep/);
-const codexInput = await readFile(join(bin, "input-omp-codex"), "utf8");
+const codexInput = await readFile(join(bin, "input-omp-sol"), "utf8");
 const agyInput = await readFile(join(bin, "input-agy"), "utf8");
 assert.equal(codexInput, agyInput, "all reviewers receive the identical frozen packet");
 assert.ok(codexInput.startsWith(brief), "packet begins with the brief");
@@ -220,7 +222,7 @@ await writeFile(join(repo, "caller.txt"), "unrelated staged\nunrelated staged ex
 git("add", "caller.txt");
 await writeFile(tracked, "unrelated unstaged\n");
 const branch = await invoke({}, undefined, { ...params, target: { kind: "branch", branch: "topic", base: "main" } });
-const branchPacket = await readFile(join(bin, "input-omp-codex"), "utf8");
+const branchPacket = await readFile(join(bin, "input-omp-sol"), "utf8");
 assert.match(branchPacket, /^\+branch change$/m);
 assert.match(branchPacket, /^selected caller marker$/m, "excerpt comes from the topic head");
 assert.doesNotMatch(branchPacket, /base-only|unrelated staged|unrelated unstaged/);
@@ -250,11 +252,11 @@ try {
   );
   assert.deepEqual(await calls(), []);
   const topicBrief = "Compare event-driven vs polling designs; keep the simplest primitive.";
-  const topicResult = await invoke({ cwd: plainDir }, undefined, { target: { kind: "topic" }, access: "packet", brief: topicBrief, members: ["omp-codex"] });
-  assert.deepEqual(await calls(), ["omp-codex"], "topic council works outside Git and excludes session cwd executables from PATH");
-  assert.equal(await readFile(join(bin, "input-omp-codex"), "utf8"), topicBrief);
+  const topicResult = await invoke({ cwd: plainDir }, undefined, { target: { kind: "topic" }, access: "packet", brief: topicBrief, members: ["omp-sol"] });
+  assert.deepEqual(await calls(), ["omp-sol"], "topic council works outside Git and excludes session cwd executables from PATH");
+  assert.equal(await readFile(join(bin, "input-omp-sol"), "utf8"), topicBrief);
   assert.match(topicResult.output, /Topic council\nAccess: packet/);
-  const topicAgent = await readFile(join(bin, "agent-omp-codex"), "utf8");
+  const topicAgent = await readFile(join(bin, "agent-omp-sol"), "utf8");
   assert.match(topicAgent, /Simplification principles/);
   assert.doesNotMatch(topicAgent, /PR findings and GitHub conversations/);
 } finally {
@@ -268,10 +270,10 @@ const groundedTopic = await invoke({}, undefined, {
   access: "packet",
   brief: "Brainstorm simplifying caller handling",
   context: [{ path: "caller.txt", start: 2, end: 2 }],
-  members: ["omp-codex"],
+  members: ["omp-sol"],
 });
-assert.deepEqual(await calls(), ["omp-codex"]);
-const groundedInput = await readFile(join(bin, "input-omp-codex"), "utf8");
+assert.deepEqual(await calls(), ["omp-sol"]);
+const groundedInput = await readFile(join(bin, "input-omp-sol"), "utf8");
 assert.match(groundedInput, /Council target: Topic/);
 assert.match(groundedInput, /^base-only excerpt$/m, "topic excerpt comes from committed HEAD, not dirty index/worktree");
 assert.doesNotMatch(groundedInput, /unrelated staged|unrelated unstaged|Tracked Git diff/);
@@ -293,10 +295,10 @@ for (const [name, agent] of large.agents) {
 assert.equal(Bun.spawnSync(["mkfifo", gate]).exitCode, 0);
 const closingPipe = await open(gate, "r+");
 try {
-  const closing = await dispatch({}, undefined, { ...params, members: ["omp-codex"] });
-  const agent = closing.agents.get("omp-codex");
+  const closing = await dispatch({}, undefined, { ...params, members: ["omp-sol"] });
+  const agent = closing.agents.get("omp-sol");
   await agent.reasoning;
-  const pid = Number(await readFile(join(bin, "pid-omp-codex"), "utf8"));
+  const pid = Number(await readFile(join(bin, "pid-omp-sol"), "utf8"));
   await hooks.get("session_shutdown")({}, closing.ctx);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   await assert.rejects(agent.completion, { name: "AbortError" });

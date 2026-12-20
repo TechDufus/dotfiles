@@ -4,7 +4,7 @@
 # Never prints secret values; always exits 0.
 set -uo pipefail
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 GIT_BOOTSTRAP=$SCRIPT_DIR/../git/bootstrap.py
 ACCOUNT=my.1password.com
 GIT_DIR=$HOME/.config/git

@@ -4,7 +4,7 @@ modelRoles:
   default: anthropic/claude-opus-5-6
   smol: anthropic/claude-sonnet-5-6:low
   task: "@smol:high"
-  slow: "@default:max"
+  slow: "@default:xhigh"
   plan: "@slow"
   advisor: "@smol:medium"
 enabledModels:

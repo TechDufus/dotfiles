@@ -8,13 +8,6 @@ modelRoles:
 retry:
   fallbackChains:
     judge: []
-compaction:
-  methodOrder:
-    - snapcompact
-    - remote
-    - handoff
-    - shake
-    - soft
 theme:
   dark: dark-catppuccin
 symbolPreset: nerd

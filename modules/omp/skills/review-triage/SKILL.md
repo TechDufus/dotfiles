@@ -1,7 +1,6 @@
 ---
 name: review-triage
-description: Verify PR review comments against the codebase, classify validity, simplify fixes, and prepare or apply safe responses.
-condition: Use when evaluating pull request review feedback, either standalone or triggered by /watch.
+description: Verify pull request review comments against the codebase, classify validity, simplify fixes, and prepare or apply safe responses; standalone or triggered by /watch.
 ---
 
 # Review triage

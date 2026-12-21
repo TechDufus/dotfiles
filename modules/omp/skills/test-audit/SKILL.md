@@ -1,7 +1,6 @@
 ---
 name: test-audit
-description: Authoring gates and evidence-led audits for tests that protect real behavior, independent contracts, and credible regressions.
-condition: Use whenever writing, changing, reviewing, or auditing tests, including subsystem-wide test-audit campaigns.
+description: Gates and audits for tests that protect real behavior, independent contracts, and credible regressions. Use whenever writing, changing, reviewing, or auditing tests, including subsystem-wide audit campaigns.
 ---
 
 # Test audit

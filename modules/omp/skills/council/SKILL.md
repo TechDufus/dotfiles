@@ -1,7 +1,6 @@
 ---
 name: council
-description: Convene the user's named council to review working changes, a branch, or a pull request, or to brainstorm and evaluate a design or idea.
-condition: Use when the user asks for a council or cabinet review or brainstorm, not for ordinary code reviews.
+description: Convene the user's named council (cabinet) to review changes, a branch, or a pull request, or to brainstorm a design. Use only when the user asks for a council or cabinet, not for ordinary code reviews.
 ---
 
 # Council

@@ -1,14 +1,13 @@
 ---
 name: verification
-description: Verifying effective state and idempotence for Ansible role, playbook, and repository-managed configuration changes.
-condition: Use for Ansible role/playbook or repository-managed configuration changes that need applied-state or idempotence verification.
+description: Prove the effective state and idempotence of configuration-management changes (mise dotfiles and bootstrap tasks, Ansible roles and playbooks, other declarative config) before reporting them done.
 ---
 
-# Ansible and managed-configuration verification
+# Managed-configuration verification
 
 Demonstrate effective state with the evidence that is safe and applicable:
 
-- Apply the changed role or playbook when applicable, then confirm a subsequent run is idempotent.
+- Apply the change to an isolated target (scratch HOME/XDG/mise directories, a container, or a VM), then confirm a second run changes nothing. Apply to a live machine only when the user authorizes it.
 - Inspect the exact managed configuration value or the resulting runtime behavior.
 - For a bug fix, a reproduction showing that the original failure is gone may provide the needed proof.
 

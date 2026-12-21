@@ -1,7 +1,6 @@
 ---
 name: repro
-description: Reproduce and diagnose bugs, regressions, performance changes, or behavior that differs across environments. Establish a failing baseline and verify the same scenario after a fix.
-condition: Use for reproduction requests, unexplained failures, or investigations where local results differ from what a user or another environment observes.
+description: Reproduce and diagnose bugs, regressions, unexplained failures, or behavior that differs across environments; establish a failing baseline and verify the same scenario after a fix.
 ---
 
 # Reproduce and diagnose

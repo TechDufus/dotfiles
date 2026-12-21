@@ -1,6 +1,6 @@
 ---
 name: repo-doctrine
-description: Bootstrap or audit a repository's agent guidance - evidence-based AGENTS.md, enforcement in linters and omp rules, agent-verifiable surfaces, and robomp .omp/robo fragments. Use when onboarding a repo to agent-heavy development, when a repo has no or thin AGENTS.md, or when preparing it for a triage/fix/review bot.
+description: Bootstrap or audit a repository's agent guidance - evidence-based AGENTS.md, lint and omp-rule enforcement, agent-verifiable surfaces, robomp .omp/robo fragments. Use when onboarding a repo to agent-heavy work or a triage/fix/review bot.
 ---
 
 # Repo Doctrine

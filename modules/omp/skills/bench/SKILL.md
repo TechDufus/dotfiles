@@ -1,7 +1,6 @@
 ---
 name: bench
-description: Measure and compare real before/after performance, latency, memory, or quality with the bench tool; inspect saved runs or visualize tabular results.
-condition: Use when benchmarking changes, checking whether an edit improved or regressed performance or quality, comparing revisions, or visualizing result tables with Bench.
+description: Measure before/after performance, latency, memory, or quality with the bench tool; compare revisions, inspect saved runs, or visualize result tables.
 ---
 
 # Bench

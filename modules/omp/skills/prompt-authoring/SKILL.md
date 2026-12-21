@@ -1,6 +1,6 @@
 ---
 name: prompt-authoring
-description: Author or edit anything a model reads (AGENTS.md, RULES.md, omp rules, skills, slash commands, agent definitions, tool descriptions, robomp .omp/robo fragments). Covers where each piece of guidance belongs, house prompt style (RFC 2119, tags, positioning), tool-prompt anatomy, and evidence-based pruning.
+description: Write or edit anything a model reads (AGENTS.md, RULES.md, omp rules, skills, slash commands, agent definitions, tool descriptions, robomp fragments). Covers where guidance belongs, prompt style, tool-prompt anatomy, and evidence-based pruning.
 ---
 
 # Prompt Authoring
@@ -24,7 +24,9 @@ Choose the narrowest surface that reliably fires. Every global always-on line co
 
 Global = true in every repo you touch. If a rule needs a repo's command, path, or label name, it's project guidance: put a placeholder in a template, not a global file.
 
-Before adding anything: `omp ttsr list` shows the built-in style rules; don't restate them. The default omp system prompt already covers clean cutovers, contract-only tests, verification, and no stubs; NEVER duplicate those either.
+Before adding anything: `omp ttsr list` shows the built-in style rules; don't restate them. The default omp system prompt already covers clean cutovers, contract-only tests, verification, and no stubs; NEVER duplicate those either. The same goes for `WATCHDOG.md`: the default advisor prompt already watches for drift, premature "done", thin verification, and local workarounds.
+
+**Skill frontmatter:** only `name` and `description` reach the model, and the description sits in every session's skill index. Put the when-to-use trigger in the description and keep it near 200 characters. omp ignores other keys such as `condition` for skills, so a trigger placed there is invisible.
 
 ## 2. Normative language
 
@@ -110,6 +112,7 @@ Body: what happened, why it matters, what to do instead, allowed exceptions.
 ## Checklist
 
 - The surface matches the table in §1; nothing duplicates built-in rules or the default system prompt.
+- Skill descriptions carry the trigger; no `condition` key.
 - RFC keywords in caps; no ornamental tags; critical rules at both ends.
 - Bullets stay short; examples are runnable; the canonical example comes last.
 - Rules are tested with `omp ttsr test` on a positive and a negative sample.

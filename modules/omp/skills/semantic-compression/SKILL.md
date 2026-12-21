@@ -1,6 +1,6 @@
 ---
 name: semantic-compression
-description: Aggressively remove grammatical scaffolding LLMs reconstruct while preserving meaning-carrying content. Output may be fragments. Use when compressing text for prompts, reducing token count, preparing context for LLM input, or making documentation more token-efficient. Applies LLM-aware compression rules that delete predictable grammar while preserving semantics.
+description: Compress text for LLM input by deleting grammatical scaffolding a model reconstructs while keeping meaning-carrying content; output may be fragments. Use for prompts, context, or token-heavy docs.
 ---
 
 # Semantic Compression

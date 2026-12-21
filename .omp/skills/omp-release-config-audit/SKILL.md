@@ -1,7 +1,6 @@
 ---
 name: omp-release-config-audit
-description: Audit recent OMP releases against project configuration, effective runtime behavior, optional features, extensions, and maintenance drift using source-backed evidence.
-condition: Use when reviewing OMP upgrades or release changes for compatibility with this repository's configuration, profiles, overlays, extensions, skills, or maintenance.
+description: Audit OMP releases against this repository's OMP configuration, profiles, overlays, extensions, and skills using source-backed evidence. Use when reviewing OMP upgrades or release changes for compatibility.
 ---
 
 # OMP release and configuration audit

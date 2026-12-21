@@ -1,6 +1,6 @@
 ---
 name: dog-food
-description: Exhaustive parallel dogfooding of a library, CLI, SDK, runtime, or app - three independent builder agents use it as external consumers on different platforms, drive the real artifact, file friction reports, then 4-8 subsystem agents fix every finding and the parent validates end to end. Use when asked to dogfood, stress-test developer experience, or audit friction across web/TUI/native/CLI.
+description: Parallel dogfooding - three independent agents use a library, CLI, SDK, or app as outside consumers on different platforms and report friction, then subsystem agents fix every finding. Use when asked to dogfood or stress-test developer experience.
 ---
 
 # Dog-food

@@ -1,7 +1,6 @@
 ---
 name: commit
-description: Preparing and creating local commits at meaningful verified checkpoints or on explicit request; covers staged diff review, secrets checks, and conventional commit messages.
-condition: User requests a commit or commit message, or larger work reaches a coherent verified atomic checkpoint.
+description: Create local commits on request or at coherent verified checkpoints, with staged-diff review, a secrets check, and a conventional commit message.
 ---
 
 # Commit playbook

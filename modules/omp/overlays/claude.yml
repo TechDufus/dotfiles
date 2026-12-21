@@ -1,8 +1,8 @@
 ---
 defaultThinkingLevel: high
 modelRoles:
-  default: anthropic/claude-opus-5-5
-  smol: anthropic/claude-sonnet-5-5:low
+  default: anthropic/claude-opus-5-6
+  smol: anthropic/claude-sonnet-5-6:low
   task: "@smol:high"
   slow: "@default:max"
   plan: "@slow"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Upstream herdr/worktrunk/Impeccable skills, marketplace plugins and herdr's omp lifecycle integration. Fail-soft.
+# Upstream Impeccable skill and marketplace plugins. Fail-soft.
 set -uo pipefail
 
 share_dir="$HOME/.local/share/dotfiles"
@@ -29,8 +29,6 @@ link_skill() {
   ln -sfn "$src" "$dest" || warn "cannot link $dest"
 }
 
-link_skill herdr
-link_skill worktrunk
 link_skill impeccable .agents/skills/impeccable
 
 # install_plugin <name@marketplace> <marketplace-source>
@@ -51,17 +49,5 @@ install_plugin() {
 }
 
 install_plugin omp-cloud@omp-cloud TechDufus/omp-cloud
-
-# Herdr resolves Pi and OMP from PI_CODING_AGENT_DIR alike and refuses to install
-# OMP when they collide; select OMP via PI_CONFIG_DIR instead.
-if command -v herdr >/dev/null 2>&1; then
-  if status=$(PI_CODING_AGENT_DIR="" PI_CONFIG_DIR="$HOME/.omp" herdr integration status 2>&1); then
-    if [[ $status != *"omp: current ("* ]]; then
-      PI_CODING_AGENT_DIR="" PI_CONFIG_DIR="$HOME/.omp" herdr integration install omp || warn "herdr omp integration install failed"
-    fi
-  fi
-else
-  echo "omp: herdr not found, skipping integration"
-fi
 
 exit 0

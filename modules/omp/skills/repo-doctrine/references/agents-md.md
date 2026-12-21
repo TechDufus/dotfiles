@@ -25,7 +25,7 @@ Run everything through `<task runner>` (`<just --list | mise tasks | make help>`
 | Regenerate artifacts | `<cmd>` |
 
 - <Build-cache facts, e.g. "never set a custom CARGO_TARGET_DIR; it forces a full rebuild".>
-- <Fresh-checkout facts, e.g. "run `<install>` in a new worktree before trusting lint failures".>
+- <Fresh-checkout facts, e.g. "run `<install>` in a new ovnfs checkout before trusting lint failures".>
 
 ## Where policy lives
 

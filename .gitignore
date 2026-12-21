@@ -22,9 +22,6 @@ modules/claude/agents/raft-*.md
 modules/claude/hooks/peon-ping/
 modules/claude/skills/peon-ping-*/
 
-# Herdr-managed Claude integration artifacts
-modules/claude/hooks/herdr-agent-state.sh
-
 # Crush directory
 .crush/
 

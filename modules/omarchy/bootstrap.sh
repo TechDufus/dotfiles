@@ -22,8 +22,3 @@ if ! jq -e 'map(select(. != "")) | length == 0' <<<"$errors" >/dev/null; then
   echo "$errors" >&2
   exit 1
 fi
-
-# fcitx5 reads keyboard.conf only at start.
-if [ "$(systemctl --user is-active omarchy-fcitx5.service || true)" = "active" ]; then
-  systemctl --user restart omarchy-fcitx5.service
-fi

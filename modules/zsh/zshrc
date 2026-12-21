@@ -32,7 +32,7 @@ if ! is_agent_shell && is_tty; then
   fi
 fi
 
-# Herdr (and tmux, if present) can preserve an exported FPATH from an older
+# Long-lived pane hosts (tmux, Tern) can preserve an exported FPATH from an older
 # Homebrew zsh install. Keep fpath shell-local before plugins autoload.
 typeset +x FPATH
 typeset -gU fpath
@@ -178,5 +178,5 @@ if command -v zoxide >/dev/null 2>&1; then
   eval "$(zoxide init zsh)"
 fi
 
-# Keep fpath shell-local so Herdr/tmux panes never inherit stale zsh function paths.
+# Keep fpath shell-local so tmux/Tern panes never inherit stale zsh function paths.
 typeset +x FPATH

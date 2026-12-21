@@ -7,6 +7,7 @@
 # retired
 "~/.config/zsh/nvm_config.zsh" = { mode = "absent" }
 "~/.config/zsh/dotfiles_completions.zsh" = { mode = "absent" }
+"~/.config/zsh/worktrunk_functions.zsh" = { mode = "absent" }
 
 [tasks."test:zsh"]
 description = "Run the zsh shell tests"

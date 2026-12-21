@@ -12,12 +12,12 @@ ghelp() {
   echo -e "  ${YELLOW}gstash${NC}      - Interactive stash manager (apply/pop/drop/branch)"
   echo ""
   
-  echo -e "${BOLD}${GREEN}Worktree Commands:${NC}"
-  echo -e "  ${YELLOW}wt${NC}          - Worktrunk worktree manager"
-  echo -e "  ${YELLOW}wto${NC} [branch] - Switch/pick worktree and run omp -c"
-  echo -e "  ${YELLOW}wton${NC} <branch>- Create worktree and run omp -c"
-  echo -e "  ${YELLOW}wt.help${NC}     - Show Worktrunk helper usage"
-  echo -e "  ${YELLOW}gw${NC}          - Raw git worktree escape hatch"
+  echo -e "${BOLD}${GREEN}Isolated Checkouts (ovnfs):${NC}"
+  echo -e "  ${YELLOW}ovnfs new${NC} --name <n> [--rev <ref>] - Copy-on-write checkout of this repo; prints its path"
+  echo -e "  ${YELLOW}ovnfs ls${NC}    - List checkouts"
+  echo -e "  ${YELLOW}ovnfs diff${NC} <n> [-p] - Show a checkout's changes"
+  echo -e "  ${YELLOW}ovnfs land${NC} <n> - Copy its commits onto this branch"
+  echo -e "  ${YELLOW}ovnfs rm${NC} <n> - Discard a checkout"
   echo ""
 
   echo -e "${BOLD}${GREEN}Git Bisect Commands:${NC}"

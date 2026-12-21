@@ -1,15 +1,13 @@
 [dotfiles]
 "~/.config/hypr/dotfiles" = { source = "hypr", mode = "symlink-each" }
-# Copied: fcitx5's config tool saves by temp-file rename, which would replace a link.
-"~/.config/fcitx5/conf/keyboard.conf" = { source = "fcitx5/keyboard.conf", mode = "copy" }
 # Required from autostart.lua (not hyprland.lua) so Omarchy's refresh of hyprland.lua cannot drop it;
 # hyprland.lua loads hypr.autostart before default.hypr.toggles.
 "~/.config/hypr/autostart.lua/dotfiles" = { block = 'require("hypr.dotfiles.main")' }
 "~/.config/omarchy/hooks/post-update.d/dotfiles-plugin-update.hook" = { source = "plugin-update.hook" }
 
 [tasks."bootstrap:omarchy"]
-description = "Reload Hyprland, validate its config, restart fcitx5"
-sources = ["hypr/*.lua", "fcitx5/keyboard.conf"]
+description = "Reload Hyprland and validate its config"
+sources = ["hypr/*.lua"]
 outputs = { auto = true }
 run = "./bootstrap.sh"
 

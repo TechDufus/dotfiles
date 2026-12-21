@@ -26,7 +26,7 @@ Decide whether each PR is worth merging. For worthy ones, prepare a rebased bran
    - `worthy`: proceed. When in doubt, choose `worthy`; the human decides on a real branch.
 
 ### Checkout and rebase
-- `github` `op: pr_checkout`. NEVER use raw `gh pr checkout`; `pr_checkout` wires the branch for a later push.
+- `ovnfs new --name pr-<N> --rev origin/<default>` (prints the checkout path), then run `gh pr checkout <N>` inside it. The PR branch tracks its head, so the user can push from that checkout later. NEVER check a PR out in the main tree.
 - `git fetch origin <default> && git rebase origin/<default>`. Resolve mechanical conflicts (formatting, imports, adjacent lines). On a semantic conflict, abort and report it.
 - Untrusted PR that changes dependencies, lockfiles, or build scripts: review those changes statically first, then install with scripts disabled.
 

@@ -36,7 +36,7 @@ Follow `skill://repro` steps 1–4 (observation, environment, discriminator, cau
 ovnfs new --name fix-issue-<N> --rev origin/<default-branch>   # prints the checkout path
 git -C <path> switch -c fix/issue-<N>
 ```
-Without ovnfs: `git worktree add -b fix/issue-<N> ../fix-issue-<N> origin/<default-branch>`. Move the repro test into the checkout and remove it from the main tree.
+Move the repro test into the checkout and remove it from the main tree.
 
 ### d. Fix
 - Confirm the test fails in the checkout, then fix the root cause.

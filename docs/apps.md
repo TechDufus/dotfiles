@@ -43,7 +43,7 @@ Each plan wrapper applies `overlays/reset.yml` first to clear inherited roles an
 
 `omp-claude-sol` was renamed to `omp-claude-terra`, `omp-codex` to `omp-sol`, and `overlays/reset-roles.yml` to `overlays/reset.yml`. On older installs, `~/.local/bin/omp-claude-sol`, `~/.local/bin/omp-codex`, `~/.omp/agent/overlays/claude-sol.yml`, `~/.omp/agent/overlays/codex.yml`, and `~/.omp/agent/overlays/reset-roles.yml` may remain as dangling symlinks because targeted mise apply creates the new names without pruning the old paths. Inspect these paths before removing them; remove only obsolete managed symlinks, not custom files.
 
-`bootstrap:omp` installs and updates the user-wide Herdr, Worktrunk, and [Impeccable](https://impeccable.style/) skills from upstream Git checkouts in `~/.local/share/dotfiles/`, linked into `~/.omp/agent/skills/`. Existing non-symlink destinations are preserved. To refresh these skills without running the other module bootstraps, run from HOME:
+`bootstrap:omp` installs and updates the user-wide [Impeccable](https://impeccable.style/) skill from an upstream Git checkout in `~/.local/share/dotfiles/`, linked into `~/.omp/agent/skills/`. An existing non-symlink destination is preserved. To refresh it without running the other module bootstraps, run from HOME:
 
 ```bash
 MISE_TASK_RUN_AUTO_INSTALL=false MISE_AUTO_ENV=true mise run bootstrap:omp
@@ -68,7 +68,7 @@ The module links global guidance that applies in every repository. Project files
 - **Commands** (`~/.omp/agent/commands/`): `/triage`, `/fix-issues`, `/review-prs`, `/cleanup`.
   - `/triage` proposes labels and comments and applies only what you approve.
   - `/fix-issues` reproduces each issue before fixing it, and commits in one ovnfs checkout per issue.
-  - `/review-prs` classifies PRs, then rebases worthy ones and fixes only their merge blockers.
+  - `/review-prs` classifies PRs, then rebases worthy ones in ovnfs checkouts and fixes only their merge blockers.
   - `/cleanup` makes one behavior-preserving cleanup pass and commits it locally. Use `/skill:simplify` for ranked suggestions without changes.
 
   None of them push, merge, or post.

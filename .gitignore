@@ -28,11 +28,13 @@ modules/claude/skills/peon-ping-*/
 # Claude session snapshots (personal work state)
 .claude/snapshots/
 
-# OMP runtime state is ignored; project skills and the context file are repository-managed.
+# OMP runtime state is ignored; project skills, rules, and the context file are repository-managed.
 .omp/*
 !.omp/AGENTS.md
 !.omp/skills/
 !.omp/skills/**
+!.omp/rules/
+!.omp/rules/**
 
 # OMP advisory config locks follow managed symlinks into this module.
 modules/omp/**/config.yml.lock

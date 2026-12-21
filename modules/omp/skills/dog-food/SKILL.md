@@ -33,7 +33,7 @@ Dogfood the product twice: first as an outside user discovering friction, then a
 ## Phase 1: Scope
 
 - **One shared app** that stresses most of the surface. A TODO app works: CRUD, editing, lists with stable identity, filtering and search, keyboard and pointer input, focus and scrolling, overlays, themes, timers and reminders, large or unicode content, rapid input, packaging. Same core requirements for every builder, then "go beyond": bulk operations, history, shortcuts, edge cases.
-- **Platforms:** pick clients that differ materially (web/browser, terminal/TUI, native/windowed, CLI/SDK). For each one, record the docs entry point, the install path, a canonical example, the drive tool (browser tool, PTY or herdr pane, the product's control protocol), and the run command.
+- **Platforms:** pick clients that differ materially (web/browser, terminal/TUI, native/windowed, CLI/SDK). For each one, record the docs entry point, the install path, a canonical example, the drive tool (the browser tool, a PTY session, or the product's own control protocol), and the run command.
 - **Paths:** `/tmp/dog-food-<epoch>-<platform>/`. Builders never share files.
 
 ## Phase 2: Builder wave

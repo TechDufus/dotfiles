@@ -69,7 +69,7 @@ The module links global guidance that applies in every repository. Project files
   - `/triage` proposes labels and comments and applies only what you approve.
   - `/fix-issues` reproduces each issue before fixing it, and commits in one ovnfs checkout per issue.
   - `/review-prs` classifies PRs, then rebases worthy ones and fixes only their merge blockers.
-  - `/cleanup` makes one behavior-preserving cleanup pass.
+  - `/cleanup` makes one behavior-preserving cleanup pass and commits it locally. Use `/skill:simplify` for ranked suggestions without changes.
 
   None of them push, merge, or post.
 - **Skills:**

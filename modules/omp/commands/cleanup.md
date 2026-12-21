@@ -5,7 +5,7 @@ argument-hint: "[path or package to focus]"
 
 # Cleanup
 
-Each run picks one target, finishes it completely, verifies it, and reports. The command is stateless: derive everything from the current tree and assume earlier runs left it consistent. Repeat it to keep cleaning.
+Each run picks one target, finishes it completely, verifies it, commits it locally, and reports. The command is stateless: derive everything from the current tree and assume earlier runs left it consistent. Repeat it to keep cleaning. To see ranked candidates without any changes, use `skill://simplify` (Hunt) instead.
 
 `$ARGUMENTS`: optional path, package, or module to focus on. Default: the repo's primary source tree.
 
@@ -13,7 +13,7 @@ Each run picks one target, finishes it completely, verifies it, and reports. The
 - Behavior-preserving only. The CLI, public API, wire formats, and rendered output NEVER change.
 - Every run MUST deliver one quality win you can name. Prefer deletion; report the line-count delta.
 - Finish the cutover in this run: migrate every copy and callsite, then delete the originals. NEVER leave shims, aliases, or re-exports.
-- NEVER touch generated, vendored, or lockfile content. NEVER commit.
+- NEVER touch generated, vendored, or lockfile content. NEVER push.
 - Nothing clears the bar → output exactly `CLEAN: no target above threshold` and stop.
 </critical>
 
@@ -45,11 +45,11 @@ The bar: you can name the win in one sentence. For example, a whole duplicate im
 
 ## 4. Verify
 
-The repo's static check (typecheck, lint, build), then the tests of the touched area only.
+The repo's static check (typecheck, lint, build), then the tests of the touched area only. Once both are green, make one local commit per `skill://commit`.
 
 ## 5. Report
 
 - **Target:** what you picked and which smell class.
 - **Actions:** what was deleted, merged, split, or moved; the named win; the line delta.
-- **Verification:** the exact commands and their results.
+- **Verification:** the exact commands and their results, plus the commit SHA.
 - **Risk:** what a reviewer should check.

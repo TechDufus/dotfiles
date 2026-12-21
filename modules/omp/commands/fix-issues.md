@@ -24,9 +24,9 @@ Give each subagent the issue number, title, a body summary, the repo commands, a
 - Search PRs and commits for the issue number and symptom. If a reasonable PR exists, stop and report `existing-pr #M`. NEVER build a competing fix.
 
 ### b. Reproduce on the default branch, before any checkout
-1. State the failure hypothesis in 1–2 sentences.
-2. Write one focused failing test: `repro-issue-<N>-<slug>` in the repo's test layout.
-3. Run only that test and confirm it fails the way the issue describes.
+Follow `skill://repro` steps 1–4 (observation, environment, discriminator, cause). Then:
+1. Write one focused failing test: `repro-issue-<N>-<slug>` in the repo's test layout.
+2. Run only that test and confirm it fails the way the issue describes.
 
 - Can't reproduce → delete the test. Report `unreproduced`: the hypothesis, the evidence, and exactly what is missing (version, OS, config, a repro snippet).
 - Not a bug (intended behavior, user setup, upstream) → report `not-a-bug` with an explanation ready to post on the issue.
@@ -46,13 +46,7 @@ Without ovnfs: `git worktree add -b fix/issue-<N> ../fix-issue-<N> origin/<defau
 - Fix only the reported bug, not nearby smells.
 
 ### e. Commit (never push)
-```
-fix(<scope>): <past-tense summary>
-
-<root cause and fix, 1-3 lines>
-
-Fixes #<N>
-```
+One commit per `skill://commit`, in the repo's message convention, with the root cause and fix in the body and `Fixes #<N>` as the last line.
 
 ### f. Report
 ```

@@ -268,7 +268,7 @@ export default function bench(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "bench",
 		label: "Bench",
-		description: "Display an arbitrary table or retain real measured results. For measurable changes capture comparable before/after evidence using cheap isolated checks; ask before costly or paid runs, deployments or shared writes. Never invent samples or hide quality regressions. Use history/compare/export to reuse existing evidence without rerunning. No secrets, prompts or logs.",
+		description: "Display an arbitrary table, or record and compare real measured results. For measurable changes, capture comparable before/after evidence with cheap isolated checks; ask before costly or paid runs, deployments, or shared writes. NEVER invent samples or hide quality regressions. Reuse existing evidence with history, compare, or export instead of rerunning. NEVER include secrets, prompts, or logs.",
 		parameters: z.object({
 			action: z.enum(["visualize", "record", "history", "show", "compare", "export"]),
 			data: z.string().max(2097152).optional().describe('visualize: CSV/TSV/Markdown or JSON rows (not retained in Bench history). record: numeric JSON {suite,dataset,environment,metrics:[{name,scenario?,unit,direction:"higher"|"lower",samples:number[],minDelta?}]}. Short non-sensitive IDs only; use independent repeats, not pooled scenarios.'),

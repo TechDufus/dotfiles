@@ -134,7 +134,7 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 					: `- ${recipients[i]}: not started — ${entry.reason instanceof Error ? entry.reason.message : "Registration failed."}`);
 				admitted = registrations.some(entry => entry.status === "fulfilled");
 				lines.push(admitted
-					? "Reports arrive separately. Wait for every started reviewer before one synthesis. Do not redispatch."
+					? "Reports arrive separately. Wait for every started reviewer before one synthesis. NEVER redispatch."
 					: "No reviewers started.");
 				receipt.resolve([`${label} · ${review.scope}`, ...lines].join("\n"));
 				await Promise.allSettled(work);
@@ -155,10 +155,10 @@ export function registerReviewTool(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "council_review",
 		label: "Council",
-		description: "Start one native agent per council reviewer on tracked changes, a branch, a GitHub PR or a topic. Reports arrive separately. Wait for every started reviewer and synthesize once.",
+		description: "Dispatch the council: one reviewer agent per member on working changes, a branch, a GitHub PR, or a topic. Use only when the user asks for a council or cabinet. Reports arrive separately; wait for every started reviewer, then synthesize once.",
 		loadMode: "essential",
 		parameters: z.object({
-			brief: z.string(),
+			brief: z.string().describe("What to review or discuss: the focus, the user's question, and constraints. Reviewers see only this brief and the target evidence, so make it self-contained."),
 			target: z.union([
 				z.object({ kind: z.literal("working"), repo: z.string().optional() }).strict(),
 				z.object({ kind: z.literal("branch"), branch: z.string(), base: z.string(), repo: z.string().optional() }).strict(),

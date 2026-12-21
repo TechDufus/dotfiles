@@ -69,7 +69,7 @@ url = "https://github.com/pbakaus/impeccable.git"
 depth = 1
 
 [tasks."bootstrap:omp"]
-description = "Link the upstream Impeccable skill and install omp marketplace plugins"
+description = "Link the upstream Impeccable skill"
 run = "./bootstrap.sh"
 
 [tasks."test:omp"]

@@ -35,6 +35,11 @@ What changed for machines that ran the Ansible version of this repo (tagged [`an
 - Worktrunk is retired; ovnfs provides isolated checkouts (`ovnfs new`, and OMP's `/wt` and subagent isolation). The `wt`, `wto`, `wton` and `wt.help` shell helpers are gone. On each machine:
   - Remove the `~/.omp/agent/skills/worktrunk` and `~/.config/worktrunk/config.toml` links and the `~/.local/share/dotfiles/worktrunk` checkout. Applying the zsh module removes `~/.config/zsh/worktrunk_functions.zsh`.
   - Uninstall the package once nothing else needs it: `sudo pacman -Rs worktrunk` or `brew uninstall worktrunk`.
+- omp-cloud is retired: `bootstrap:omp` no longer installs the `omp-cloud` plugin and the zsh secrets no longer export `OMP_CLOUD_TOKEN`, so omp sessions lose the `cloud` tool and delegate to local subagents and ovnfs checkouts. On each machine, after copying off any cloud thread results you still want:
+  - Run `omp plugin uninstall omp-cloud@omp-cloud` and `omp plugin marketplace remove omp-cloud`, then restart omp.
+  - Delete `~/.config/omp-cloud/`. It holds service, gateway and vmon tokens and keys.
+  - Remove the `/opt/vmon` install that omp-cloud's development setup made once nothing else uses it.
+  - The service VM and its 1Password item are retired in the homelab repository, not here.
 - The short-lived `bootstrap:sunshine` task is retired; Sunshine setups it made stay. To remove one: `systemctl --user disable --now app-dev.lizardbyte.app.Sunshine.service`, then `omarchy-remove-service-sunshine` for the package, `omarchy-sunshine` UFW rules and Sunshine Admin web app.
 - Go is a mise tool in `devtools`, installed before the `go:` tools that build with it, instead of `pacman:go` / `brew:go`; before this, `omarchy update` (which runs `mise up`) failed on those tools until the packages step had run. The retired system package is not removed automatically: after checking nothing else needs it, remove it with `sudo pacman -Rs go` or `brew uninstall go`. A `go` entry hand-added to `~/.config/mise/config.toml` as a workaround can be dropped too.
 - macOS installs `tlrc`, the tldr-pages Rust client, instead of the `tldr` formula that Homebrew removed. Both provide a `tldr` command, and the old one is not removed automatically: on a Mac that still has it, run `brew uninstall tldr` before the next `dotfiles` run so the new formula can link.

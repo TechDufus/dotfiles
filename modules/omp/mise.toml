@@ -34,6 +34,7 @@
 "~/.omp/agent/skills/bench" = { source = "skills/bench" }
 "~/.omp/agent/skills/commit" = { source = "skills/commit" }
 "~/.omp/agent/skills/council" = { source = "skills/council" }
+"~/.omp/agent/skills/swarm" = { source = "skills/swarm" }
 "~/.omp/agent/skills/review-triage" = { source = "skills/review-triage" }
 "~/.omp/agent/skills/prompt-authoring" = { source = "skills/prompt-authoring" }
 "~/.omp/agent/skills/repo-doctrine" = { source = "skills/repo-doctrine" }

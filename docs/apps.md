@@ -109,6 +109,16 @@ Keep the workload and environment fixed. Partition different scenarios; don't po
 
 Automatic checks and `/bench run` require `sandbox-exec` on macOS or `bubblewrap` (`/usr/bin/bwrap`) with working namespaces on Linux. The harness has no host network and can write only to disposable storage. There is no unsandboxed fallback. Use a reviewed offline harness with system-installed runtimes; keep paid evaluation, deployments and shared writes separate. Remove `inputs.json` to turn off automatic checks.
 
+### Swarm
+
+Use `/skill:swarm` or ask OMP to “swarm” a task. Every swarm uses maximum-effort coordination: the lead splits the work, assigns independent checks for risky decisions, integrates the results, and verifies each phase. It can use native OMP tasks, [cabinet](../modules/omp/cabinets.yml) members through `acpx`, or both. A cabinet is a pool, not a request to launch everyone. Personal profiles require explicit opt-in.
+
+- `/skill:swarm migrate the parser and its callers` — let the lead choose the workers.
+- `/skill:swarm use quick for the migration; have omp-sol trace compatibility risks` — choose a pool and pin one assignment.
+- `/skill:swarm have omp-astra fix the parser and a native task write regression tests` — mix workers directly.
+
+The [swarm skill](../modules/omp/skills/swarm/SKILL.md) tracks ACP assignments as background processes (`proc://`), not Agent Hub entries. Use council for independent opinions on the same question or diff.
+
 ### Council
 
 Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before each user prompt and again at dispatch. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.

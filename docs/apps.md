@@ -51,6 +51,34 @@ MISE_TASK_RUN_AUTO_INSTALL=false MISE_AUTO_ENV=true mise run bootstrap:omp
 
 Start a new OMP session after installation, then invoke Impeccable with `/skill:impeccable critique the settings page` or another subcommand. Installation is user-wide; `init` and `document` create project-specific `PRODUCT.md` and `DESIGN.md` context only when requested. The bootstrap does not enable Impeccable hooks or live mode.
 
+### Shared maintainer guidance
+
+The module links global guidance that applies in every repository. Project files override it: a repo's `.omp/commands/<name>.md` replaces the global command of the same name, and repo facts belong in that repo's `AGENTS.md` and `.omp/`. `/skill:repo-doctrine` writes those project files from the repo's own evidence.
+
+- **Rules** (`~/.omp/agent/rules/`): stream rules fire only when an edit or shell command matches:
+  - test retries or skips;
+  - lint suppressions without a narrow rule and reason;
+  - hand edits to lockfiles and generated code;
+  - snapshot and golden refreshes;
+  - hook, CI, or force-push bypasses;
+  - killing processes by name pattern;
+  - `CHANGELOG.md` edits.
+
+  The lockfile, refresh, bypass, and kill rules stop the action and ask for a fix. The others leave a reminder after the edit. `omp ttsr list` shows them; `mise run test:omp` checks each one against matching and non-matching samples.
+- **Commands** (`~/.omp/agent/commands/`): `/triage`, `/fix-issues`, `/review-prs`, `/cleanup`.
+  - `/triage` proposes labels and comments and applies only what you approve.
+  - `/fix-issues` reproduces each issue before fixing it, and commits in one ovnfs checkout per issue.
+  - `/review-prs` classifies PRs, then rebases worthy ones and fixes only their merge blockers.
+  - `/cleanup` makes one behavior-preserving cleanup pass.
+
+  None of them push, merge, or post.
+- **Skills:**
+  - `prompt-authoring`: where each kind of guidance belongs, and house prompt style.
+  - `repo-doctrine`: a project's AGENTS.md, lint enforcement, and robomp `.omp/robo/` fragments.
+  - `dog-food`: parallel external-consumer dogfooding followed by a fix wave.
+
+The commands and these skills adapt MIT-licensed material from `can1357/oh-my-pi`, `stencil-hq/tern`, and `stencil-hq/slab`. Their notices sit beside them as `LICENSE` files.
+
 ### Reproduce and measure
 
 - `/repro <symptom>` (or `/skill:repro` in print mode) asks for a minimal reproduction, differences between environments, and the evidence that distinguishes a cause from a hypothesis. An investigation doesn't authorize a fix or deployment.

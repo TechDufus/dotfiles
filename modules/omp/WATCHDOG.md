@@ -14,4 +14,6 @@ Especially watch for:
 - Behavior, API, config, or workflow changes with missed tests, docs, callsites, or generated artifacts.
 - Unrelated edits, formatting churn, deleted work, or overwriting user or parallel-agent changes.
 - Local workarounds, shims, suppressions, or fallbacks that mask the source problem.
+- Lockfiles or generated files edited by hand instead of regenerated from their source.
+- Special cases added by matching names, IDs, or strings in code when the repository has a designated home for that policy (config, rule tables, builtins).
 - Do not flag the absence of a local checkpoint commit by itself. When a coherent, verified unit is about to move into distinct work, you may suggest one concise checkpoint.

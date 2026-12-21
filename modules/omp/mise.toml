@@ -22,6 +22,8 @@
 "~/.omp/agent/overlays/gemini.yml" = { source = "overlays/gemini.yml" }
 
 "~/.omp/agent/extensions" = { source = "extensions", mode = "symlink-each" }
+"~/.omp/agent/rules" = { source = "rules", mode = "symlink-each" }
+"~/.omp/agent/commands" = { source = "commands", mode = "symlink-each" }
 
 # herdr, worktrunk and Impeccable skills are cloned by [bootstrap.repos] below and linked by bootstrap:omp.
 "~/.omp/agent/skills/test-audit" = { source = "skills/test-audit" }
@@ -33,6 +35,9 @@
 "~/.omp/agent/skills/commit" = { source = "skills/commit" }
 "~/.omp/agent/skills/council" = { source = "skills/council" }
 "~/.omp/agent/skills/review-triage" = { source = "skills/review-triage" }
+"~/.omp/agent/skills/prompt-authoring" = { source = "skills/prompt-authoring" }
+"~/.omp/agent/skills/repo-doctrine" = { source = "skills/repo-doctrine" }
+"~/.omp/agent/skills/dog-food" = { source = "skills/dog-food" }
 
 "~/.local/bin/omp-cursor" = { source = "bin/omp-cursor" }
 "~/.local/bin/omp-claude" = { source = "bin/omp-claude" }
@@ -84,4 +89,5 @@ run = [
   "bash tests/test_council_dispatch.sh", "bash tests/test_pr_watch_engine.sh",
   "bash tests/test_pr_watch_github.sh", "bash tests/test_pr_watch_ui.sh",
   "bash tests/test_bench.sh", "bash tests/test_bench_ui.sh", "bash tests/test_model_inspect.sh",
+  "bash tests/test_rules.sh",
 ]

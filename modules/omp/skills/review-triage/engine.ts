@@ -77,6 +77,7 @@ export const WATCH_HELP_SECTIONS: readonly WatchHelpSection[] = [
 			{ key: "/watch pause | resume", description: "Pause or resume polling" },
 			{ key: "/watch approve [all|push|replies]", description: "Execute pending gated actions for the latest wave" },
 			{ key: "/watch merge [method|policy]", description: "Merge PR now (squash|merge|rebase) or set policy (off|ask|auto)" },
+			{ key: "/watch update-branch", description: "Update a behind PR branch with its base branch on GitHub" },
 			{ key: "/watch skip", description: "Discard pending gated actions or dismiss merge prompt" },
 			{ key: "/watch mode <ask|auto>", description: "Switch gate on active watch (or combine with PR/options to start)" },
 			{ key: "/watch config", description: "Configure the active watch live (or click the watch card)" },
@@ -89,7 +90,7 @@ export const WATCH_HELP_SECTIONS: readonly WatchHelpSection[] = [
 		title: "Options (on start; any order, = or space)",
 		entries: [
 			{ key: "--ask | ask | mode ask", description: "Ask for /watch approve before pushing or commenting (default)" },
-			{ key: "--auto | auto | mode auto", description: "Post feedback, resolve verified fixes, push trusted simple fixes, and merge your own ready PRs in repos you own" },
+			{ key: "--auto | auto | mode auto", description: "Post feedback, resolve verified fixes, push trusted simple fixes, and auto-merge your own ready PRs" },
 			{ key: "--mode=<ask|auto>", description: "Same as --ask / --auto" },
 			{ key: "--merge[=<off|ask|auto>]", description: "Prompt to merge (or auto-merge) your own PR once approved with green CI & 0 open threads" },
 			{ key: "--auto-merge", description: "Shortcut for --merge=auto (own PRs only unless --merge-others)" },
@@ -149,6 +150,7 @@ export type ParsedWatchCommand =
 	| { kind: "mode"; mode: WatchMode }
 	| { kind: "merge"; method?: MergeMethod }
 	| { kind: "merge_policy"; policy: WatchMergePolicy }
+	| { kind: "update_branch" }
 	| { kind: "approve"; scope: "all" | "push" | "replies" }
 	| { kind: "start"; selector?: string; config: WatchStartConfig };
 
@@ -273,6 +275,10 @@ export function parseWatchArgs(raw: string): ParsedWatchCommand {
 			return { kind: "merge", method: sub };
 		}
 		throw new Error("Usage: /watch merge [squash|merge|rebase | off|ask|auto]");
+	}
+	if (first === "update-branch" || first === "update") {
+		if (tokens.length > 1) throw new Error(`Unexpected arguments to /watch ${first}.`);
+		return { kind: "update_branch" };
 	}
 	if (first === "approve") {
 		if (tokens.length > 2) throw new Error("Usage: /watch approve [all|push|replies]");
@@ -922,7 +928,12 @@ export interface WatchAttention {
 
 export function describeWatchAttention(state: WatchState | undefined): WatchAttention | undefined {
 	if (!state) return undefined;
-	if (state.busy?.action === "approve" || state.busy?.action === "merge" || state.busy?.action === "resume") return undefined;
+	if (
+		state.busy?.action === "approve"
+		|| state.busy?.action === "merge"
+		|| state.busy?.action === "update_branch"
+		|| state.busy?.action === "resume"
+	) return undefined;
 	const pr = `${state.target.name}#${state.target.number}`;
 	if (state.phase === "awaiting_approval" && state.pendingPlan) {
 		const plan = state.pendingPlan;
@@ -1012,9 +1023,11 @@ export class WatchController {
 	private pollAgain = false;
 	private approveInFlight = false;
 	private mergeInFlight = false;
+	private updateBranchInFlight = false;
 	private mergePolicyOverride?: WatchMergePolicy;
 	private dismissedMergeHeadOid: string | undefined;
 	private autoMergeAttemptedHeadOid: string | undefined;
+	private lastMergeBlockerKey: string | undefined;
 	private warnedNonAuthorMerge = false;
 	private consecutiveUnrecordedWaves = 0;
 	private lastViewerReviewId: string | undefined;
@@ -1094,8 +1107,7 @@ export class WatchController {
 
 	private mergePolicyFor(mode: WatchMode, pr: Pick<WatchState, "target" | "viewerLogin" | "prAuthor">): WatchMergePolicy {
 		if (this.mergePolicyOverride) return this.mergePolicyOverride;
-		return mode === "auto" && isPrAuthoredByViewer(pr)
-			&& pr.target.owner.toLowerCase() === pr.viewerLogin.trim().toLowerCase() ? "auto" : "off";
+		return mode === "auto" && isPrAuthoredByViewer(pr) ? "auto" : "off";
 	}
 
 	async start(selector: string | undefined, options: WatchStartConfig): Promise<WatchState> {
@@ -1865,6 +1877,7 @@ export class WatchController {
 		if (!this.state || this.state.phase === "stopped" || this.state.phase === "paused") return;
 		const policy = this.state.config.mergePolicy;
 		if (policy === "off") {
+			this.lastMergeBlockerKey = undefined;
 			this.state.phase = "polling";
 			this.scheduleTimers();
 			return;
@@ -1885,6 +1898,10 @@ export class WatchController {
 			this.state.phase = "polling";
 			this.scheduleTimers();
 			return;
+		}
+
+		if (readiness.ready) {
+			this.lastMergeBlockerKey = undefined;
 		}
 
 		if (readiness.ready && policy === "auto") {
@@ -1909,6 +1926,29 @@ export class WatchController {
 				this.state.phase = "ready_to_merge";
 				this.scheduleTimers();
 				return;
+			}
+		}
+
+		if (
+			!readiness.ready
+			&& readiness.approved
+			&& readiness.checksGreen
+			&& this.state.prState === "OPEN"
+			&& !this.state.isDraft
+			&& this.state.unresolvedCount === 0
+			&& this.state.pendingItems.length === 0
+			&& !this.state.pendingPlan
+			&& !this.state.activeBatch
+			&& this.state.mergeable !== "UNKNOWN"
+			&& readiness.reason
+		) {
+			const blockerKey = `${this.state.knownHeadOid}:${readiness.reason}`;
+			if (this.lastMergeBlockerKey !== blockerKey) {
+				this.lastMergeBlockerKey = blockerKey;
+				const hint = this.state.mergeStateStatus === "BEHIND"
+					? " — run /watch update-branch to sync with base"
+					: "";
+				this.log("warning", `PR ${pr} approved & CI green, but cannot merge: ${readiness.reason}${hint}.`);
 			}
 		}
 
@@ -2004,6 +2044,66 @@ export class WatchController {
 		} finally {
 			this.mergeInFlight = false;
 			if (this.state?.busy?.action === "merge") {
+				this.state.busy = undefined;
+				this.emit();
+			}
+		}
+	}
+
+	async updateBranch(): Promise<{ ok: boolean; note: string }> {
+		if (!this.state || this.state.phase === "stopped") {
+			return { ok: false, note: "No active watch." };
+		}
+		if (this.updateBranchInFlight || this.mergeInFlight) {
+			return { ok: false, note: "Branch update or merge already in progress." };
+		}
+		if (!this.host.github.updateBranch) {
+			return { ok: false, note: "GitHub client does not support updating branches." };
+		}
+		if (this.state.prState !== "OPEN") {
+			return { ok: false, note: `PR is already ${this.state.prState.toLowerCase()}.` };
+		}
+		if (this.state.mergeable === "CONFLICTING") {
+			return { ok: false, note: "PR has merge conflicts; resolve them locally." };
+		}
+
+		const target = this.state.target;
+		const headOid = this.state.knownHeadOid;
+		const baseLabel = this.state.baseBranch || "base";
+		const prLabel = `${target.name}#${target.number}`;
+
+		this.updateBranchInFlight = true;
+		this.state.mergeError = undefined;
+		this.state.busy = { action: "update_branch", label: `Updating branch from ${baseLabel}…` };
+		this.emit();
+
+		try {
+			await this.host.github.updateBranch(target, headOid, this.host.cwd, this.abortController?.signal);
+			if (!this.state || this.state.phase === "stopped") {
+				return { ok: true, note: `Updated ${prLabel} from ${baseLabel}.` };
+			}
+			const msg = `Updated ${this.state.branch} from ${baseLabel} — waiting for CI & mergeability.`;
+			this.lastMergeBlockerKey = undefined;
+			this.autoMergeAttemptedHeadOid = undefined;
+			this.log("success", msg);
+			this.host.onNotify?.(`PR ${prLabel}: ${msg}`, "info");
+			this.persist();
+			this.emit();
+			void this.pollNow(false);
+			return { ok: true, note: msg };
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			if (!this.state || this.state.phase === "stopped") {
+				return { ok: false, note: msg };
+			}
+			this.state.mergeError = msg;
+			this.log("error", `Update branch failed: ${msg}`);
+			this.host.onNotify?.(`Update branch failed for ${prLabel}: ${msg}`, "error");
+			this.persist();
+			return { ok: false, note: msg };
+		} finally {
+			this.updateBranchInFlight = false;
+			if (this.state?.busy?.action === "update_branch") {
 				this.state.busy = undefined;
 				this.emit();
 			}
@@ -2216,8 +2316,10 @@ export class WatchController {
 		this.pollAgain = false;
 		this.approveInFlight = false;
 		this.mergeInFlight = false;
+		this.updateBranchInFlight = false;
 		this.dismissedMergeHeadOid = undefined;
 		this.autoMergeAttemptedHeadOid = undefined;
+		this.lastMergeBlockerKey = undefined;
 		this.warnedNonAuthorMerge = false;
 		this.consecutiveUnrecordedWaves = 0;
 		this.lastViewerReviewId = undefined;

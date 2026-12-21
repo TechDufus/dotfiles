@@ -36,7 +36,7 @@ export interface KeybindingsLike {
 
 type SignalFactory = <T>(initial: T) => ReactiveSignal<T>;
 
-export type WatchAction = "now" | "pause" | "resume" | "details" | "config" | "compact" | "approve" | "merge" | "skip" | "stop";
+export type WatchAction = "now" | "pause" | "resume" | "details" | "config" | "compact" | "approve" | "merge" | "update_branch" | "skip" | "stop";
 export type WatchDashboardTab = "overview" | "waves" | "activity" | "help";
 
 const DASHBOARD_TABS: readonly WatchDashboardTab[] = ["overview", "waves", "activity", "help"];
@@ -50,6 +50,7 @@ function isWatchAction(act: string): act is WatchAction {
 		|| act === "compact"
 		|| act === "approve"
 		|| act === "merge"
+		|| act === "update_branch"
 		|| act === "skip"
 		|| act === "stop";
 }
@@ -226,6 +227,8 @@ interface WatchViewSummary {
 	readonly review: { short: string; full: string; tone: string } | undefined;
 	readonly ci: { short: string; full: string; tone: string } | undefined;
 	readonly mergePolicy: { short: string; full: string; tone: string; held: boolean } | undefined;
+	readonly mergeBlocker: string | undefined;
+	readonly canUpdateBranch: boolean;
 	readonly trustSummary: string;
 	readonly mergeStateLabel: string;
 }
@@ -252,18 +255,53 @@ function summarizeWatchView(state: WatchState): WatchViewSummary {
 				? { short: "running", full: "CI running", tone: "info" }
 				: undefined;
 
+	const mergeBlocker = state.config.mergePolicy !== "off"
+		&& !readiness.ready
+		&& readiness.approved
+		&& readiness.checksGreen
+		&& (readiness.ownPr || state.config.allowMergeOthers)
+		&& state.prState === "OPEN"
+		&& !state.isDraft
+		&& state.unresolvedCount === 0
+		&& state.pendingItems.length === 0
+		&& !state.pendingPlan
+		&& !state.activeBatch
+		? readiness.reason
+		: undefined;
+
+	const canUpdateBranch = state.prState === "OPEN"
+		&& state.mergeStateStatus === "BEHIND"
+		&& state.mergeable !== "CONFLICTING";
+
 	let mergePolicy: WatchViewSummary["mergePolicy"];
 	if (state.config.mergePolicy !== "off") {
 		const held = !readiness.ownPr && !state.config.allowMergeOthers;
+		const blockerShort = mergeBlocker
+			? state.mergeStateStatus === "BEHIND"
+				? "behind"
+				: state.mergeable === "CONFLICTING"
+					? "conflicts"
+					: "blocked"
+			: undefined;
 		const short = held
 			? `${state.config.mergePolicy} (own PRs only)`
-			: `${state.config.mergePolicy} (${readiness.method})`;
+			: blockerShort
+				? `${state.config.mergePolicy} (${blockerShort})`
+				: `${state.config.mergePolicy} (${readiness.method})`;
 		const full = held
 			? `${state.config.mergePolicy} (${readiness.method}) — held: ${readiness.reason}`
-			: !readiness.ownPr && state.config.allowMergeOthers
-				? `${state.config.mergePolicy} (${readiness.method}) — including ${state.prAuthor ? `@${sanitizeLine(state.prAuthor, 30)}'s PR` : "others' PR"}`
-				: `${state.config.mergePolicy} (${readiness.method})`;
-		const tone = held ? "dim" : state.config.mergePolicy === "auto" ? "info strong" : "accent";
+			: mergeBlocker
+				? `${state.config.mergePolicy} (${readiness.method}) — ${mergeBlocker}`
+				: !readiness.ownPr && state.config.allowMergeOthers
+					? `${state.config.mergePolicy} (${readiness.method}) — including ${state.prAuthor ? `@${sanitizeLine(state.prAuthor, 30)}'s PR` : "others' PR"}`
+					: `${state.config.mergePolicy} (${readiness.method})`;
+		const tone = held
+			? "dim"
+			: mergeBlocker
+				? "warning strong"
+				: state.config.mergePolicy === "auto"
+					? "info strong"
+					: "accent";
 		mergePolicy = { short, full, tone, held };
 	}
 
@@ -275,7 +313,7 @@ function summarizeWatchView(state: WatchState): WatchViewSummary {
 
 	const mergeStateLabel = state.mergeStateStatus ? state.mergeStateStatus.toLowerCase() : "unknown";
 
-	return { readiness, counts, review, ci, mergePolicy, trustSummary, mergeStateLabel };
+	return { readiness, counts, review, ci, mergePolicy, mergeBlocker, canUpdateBranch, trustSummary, mergeStateLabel };
 }
 
 interface ButtonOpts {
@@ -306,8 +344,10 @@ function btn(
 
 function watchCardMenu(state: WatchState): unknown[] {
 	const method = resolveMergeMethod(state.config.mergeMethod, state.allowedMergeMethods);
+	const canUpdateBranch = state.prState === "OPEN" && state.mergeStateStatus === "BEHIND" && state.mergeable !== "CONFLICTING";
 	return [
 		...(state.phase === "ready_to_merge" ? [{ id: "merge", label: `Merge PR (${method})` }, "-"] : []),
+		...(canUpdateBranch ? [{ id: "update_branch", label: `Update branch from ${state.baseBranch || "base"}` }, "-"] : []),
 		{ id: "config", label: "Configure watch…", icon: "sliders" },
 		{ id: "details", label: "Open dashboard", icon: "list" },
 		"-",
@@ -354,7 +394,13 @@ export function formatWatchStatus(state: WatchState, now: number): string {
 		case "queued": return `PR ${pr} · wave queued`;
 		case "paused": return `PR ${pr} · watch paused`;
 		case "error": return `PR ${pr} · poll error`;
-		default: return `PR ${pr} · watching (${state.unresolvedCount} open)`;
+		default: {
+			const view = summarizeWatchView(state);
+			if (view.mergeBlocker) {
+				return `PR ${pr} · approved & CI green — ${view.mergeBlocker}`;
+			}
+			return `PR ${pr} · watching (${state.unresolvedCount} open)`;
+		}
 	}
 }
 
@@ -406,7 +452,9 @@ export function renderWatchWidget(
 						? [btn(rt, "approve", busy?.action === "approve" ? "Applying…" : "Approve", { variant: "primary", busy: busy?.action === "approve", disabled: Boolean(busy && busy.action !== "approve") })]
 						: state.phase === "ready_to_merge"
 							? [btn(rt, "merge", busy?.action === "merge" ? "Merging…" : "Merge", { variant: "primary", busy: busy?.action === "merge", disabled: Boolean(busy && busy.action !== "merge") })]
-							: []),
+							: state.phase === "polling" && view.canUpdateBranch
+								? [btn(rt, "update_branch", busy?.action === "update_branch" ? "Updating…" : "Update", { variant: "primary", busy: busy?.action === "update_branch", disabled: Boolean(busy && busy.action !== "update_branch") })]
+								: []),
 					btn(rt, "compact", "Expand", "quiet"),
 					btn(rt, "stop", "Stop", "danger"),
 				],
@@ -517,6 +565,17 @@ export function renderWatchWidget(
 				{
 					t: `Approved & CI green — ready to ${readiness.method}-merge${headShort ? ` ${headShort}` : ""}${state.baseBranch ? ` → ${sanitizeLine(state.baseBranch, 36)}` : ""}`,
 					s: "success",
+				},
+			],
+			truncate: "end",
+		}));
+	} else if (state.phase === "polling" && !busy && view.mergeBlocker) {
+		bodyChildren.push(el(rt, "text", {
+			spans: [
+				{ t: "! ", s: "warning strong" },
+				{
+					t: `Approved & CI green — ${view.mergeBlocker}${view.canUpdateBranch ? ` (click Update branch or /watch update-branch)` : ""}`,
+					s: "warning",
 				},
 			],
 			truncate: "end",
@@ -639,6 +698,12 @@ export function renderWatchWidget(
 		);
 	} else {
 		const polling = busy?.action === "now";
+		const updating = busy?.action === "update_branch";
+		if (state.phase === "polling" && view.canUpdateBranch) {
+			buttons.push(
+				btn(rt, "update_branch", updating ? "Updating…" : "Update branch", { variant: "primary", busy: updating, disabled: Boolean(busy && !updating) }),
+			);
+		}
 		buttons.push(
 			btn(rt, "now", polling ? "Polling…" : "Poll now", { busy: polling, disabled: Boolean(busy && !polling) }),
 			btn(rt, "pause", "Pause", { disabled: Boolean(busy) }),

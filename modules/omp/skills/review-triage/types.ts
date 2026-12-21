@@ -235,7 +235,7 @@ export interface WatchConfig {
 }
 
 export interface WatchBusyState {
-	action: "approve" | "merge" | "now" | "resume";
+	action: "approve" | "merge" | "update_branch" | "now" | "resume";
 	label: string;
 	completed?: number;
 	total?: number;
@@ -314,6 +314,12 @@ export interface GitHubClient {
 		cwd: string,
 		signal?: AbortSignal,
 	): Promise<{ sha?: string }>;
+	updateBranch?(
+		target: PrTarget,
+		expectedHeadOid: string,
+		cwd: string,
+		signal?: AbortSignal,
+	): Promise<{ message?: string }>;
 	inspectCheckout(cwd: string, signal?: AbortSignal): Promise<LocalCheckout>;
 	pushBranch(
 		cwd: string,

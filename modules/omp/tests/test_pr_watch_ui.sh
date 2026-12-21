@@ -943,6 +943,20 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   assert.match(JSON.stringify(readyOverlay.props.children.props.children()), /Ready to Merge/);
   assert.match(JSON.stringify(readyOverlay.props.children.props.children()), /Approved · CI green · clean/);
 
+  // Approved + green CI + BEHIND branch surfaces blocker banner, status, and Update branch button!
+  const behindState = {
+    ...readyState,
+    phase: "polling",
+    mergeStateStatus: "BEHIND",
+    config: { ...readyState.config, mergePolicy: "auto" },
+  };
+  const behindTree = renderWatchWidget(behindState, 145_000, a => actions.push(a), mockRt);
+  assert.match(JSON.stringify(behindTree), /Approved & CI green — Merge blocked \(behind\)/);
+  assert.ok(findNodes(behindTree, n => n.type === "button" && n.props.text === "Update branch" && n.props.variant === "primary" && n.props.actions?.click === "update_branch").length === 1);
+  assert.match(formatWatchStatus(behindState, 145_000), /approved & CI green — Merge blocked \(behind\)/);
+  const behindCompact = renderWatchWidget({ ...behindState, collapsed: true }, 145_000, () => {}, mockRt);
+  assert.ok(findNodes(behindCompact, n => n.type === "button" && n.props.text === "Update" && n.props.variant === "primary" && n.props.actions?.click === "update_branch").length === 1);
+
   // 7c. End-to-end extension wiring: clicking the live watch card opens <prefs> config popup,
   // live edits mutate the running instance immediately, and switching Config <-> Details works seamlessly!
   const cCommands = new Map();

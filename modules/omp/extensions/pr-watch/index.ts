@@ -477,6 +477,11 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					if (!res.ok) notify(res.note, "warning");
 					break;
 				}
+				case "update_branch": {
+					const res = await controller.updateBranch();
+					if (!res.ok) notify(res.note, "warning");
+					break;
+				}
 				case "config":
 					if (activeCtx) await mountOverlay(activeCtx, { kind: "config" });
 					break;
@@ -631,6 +636,15 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 							return;
 						}
 						const res = await controller.mergeNow(false, parsed.method);
+						if (!res.ok) ctx.ui?.notify?.(res.note, "warning");
+						return;
+					}
+					case "update_branch": {
+						if (!controller?.getState()) {
+							ctx.ui?.notify?.("No active PR watch.", "warning");
+							return;
+						}
+						const res = await controller.updateBranch();
 						if (!res.ok) ctx.ui?.notify?.(res.note, "warning");
 						return;
 					}

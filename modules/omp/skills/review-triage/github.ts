@@ -1044,6 +1044,51 @@ export async function mergePullRequest(
 	return { sha };
 }
 
+export async function updatePullRequestBranch(
+	target: PrTarget,
+	expectedHeadOid: string,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<{ message?: string }> {
+	if (!OID_RE.test(expectedHeadOid)) {
+		throw new Error(`Refusing to update branch: invalid expected head commit OID '${expectedHeadOid}'.`);
+	}
+	const { exe: ghExe, paths } = findTrustedExecutable("gh", cwd);
+	const endpoint = `repos/${target.owner}/${target.repo}/pulls/${target.number}/update-branch`;
+	const res = await runCommand(
+		ghExe,
+		[
+			"api",
+			"--hostname", target.host,
+			"--method", "PUT",
+			endpoint,
+			"-f", `expected_head_sha=${expectedHeadOid}`,
+		],
+		cwd,
+		ghBaseEnv(paths, target.host),
+		signal,
+		60_000,
+	);
+	if (res.code !== 0) {
+		let detail = res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`;
+		try {
+			const parsed: unknown = JSON.parse(res.stdout);
+			if (typeof parsed === "object" && parsed !== null && "message" in parsed && typeof parsed.message === "string" && parsed.message) {
+				detail = parsed.message;
+			}
+		} catch {}
+		throw new Error(`GitHub update-branch failed: ${detail}`);
+	}
+	let message: string | undefined;
+	try {
+		const parsed: unknown = JSON.parse(res.stdout);
+		if (typeof parsed === "object" && parsed !== null && "message" in parsed && typeof parsed.message === "string") {
+			message = parsed.message;
+		}
+	} catch {}
+	return { message };
+}
+
 export async function inspectLocalCheckout(cwd: string, signal?: AbortSignal): Promise<LocalCheckout> {
 	const resolved = realpathSync(cwd);
 	const root = gitRoot(resolved);
@@ -1165,6 +1210,7 @@ export function createGitHubClient(): GitHubClient {
 		replyToConversation: replyToPrConversation,
 		resolveThread: resolveReviewThread,
 		mergePullRequest,
+		updateBranch: updatePullRequestBranch,
 		inspectCheckout: inspectLocalCheckout,
 		pushBranch: pushPrBranch,
 	};

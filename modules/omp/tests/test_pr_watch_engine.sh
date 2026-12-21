@@ -142,6 +142,9 @@ assert.equal(parseWatchArgs("#469 --auto-merge --no-merge").config.mergePolicy, 
 assert.equal(parseWatchArgs("#469 --auto-merge").config.allowMergeOthers, false);
 assert.equal(parseWatchArgs("#469 --auto-merge --merge-others").config.allowMergeOthers, true);
 assert.equal(parseWatchArgs("#469 --auto-merge --merge-others --no-merge-others").config.allowMergeOthers, false);
+assert.deepEqual(parseWatchArgs("update-branch"), { kind: "update_branch" });
+assert.deepEqual(parseWatchArgs("update"), { kind: "update_branch" });
+assert.throws(() => parseWatchArgs("update-branch extra"), /Unexpected/);
 assert.throws(() => parseWatchArgs("--merge=bogus"), /Usage/);
 assert.throws(() => parseWatchArgs("--merge-method=fast"), /Usage/);
 
@@ -1064,6 +1067,8 @@ for (const peerKind of ["declined", "external question", "external fix"]) {
     allowedMergeMethods: ["squash", "rebase"],
     threads: [],
   });
+  const mUpdates = [];
+  let updateShouldFail = false;
   const mGithub = {
     async resolveTarget() { return target; },
     async fetchSnapshot() { return mSnap; },
@@ -1074,6 +1079,11 @@ for (const peerKind of ["declined", "external question", "external fix"]) {
       mMerges.push({ number: t.number, oid, method });
       if (mergeShouldFail) throw new Error("Required status check missing");
       return { sha: "362e2cee1d000000000000000000000000000000" };
+    },
+    async updateBranch(t, oid) {
+      mUpdates.push({ number: t.number, oid });
+      if (updateShouldFail) throw new Error("Merge conflict while updating branch");
+      return { message: "Updating pull request branch." };
     },
     async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/fix", head: mSnap.headRefOid, dirty: false }; },
     async pushBranch(_c, _b, h) { return h; },
@@ -1141,16 +1151,17 @@ for (const peerKind of ["declined", "external question", "external fix"]) {
   assert.equal(mStates.at(-1), undefined, "successful merge emits undefined to unmount card");
   assert.equal(mClock.pendingCount(), 0);
 
-  // --auto only implies merge when the viewer is BOTH author and base repository owner.
+  // --auto implies mergePolicy="auto" whenever the viewer is the PR author (including org repos).
   const teamReady = mSnap;
   const ownedReady = { ...mSnap, target: { ...target, owner: "Me", name: "Me/app", url: "https://github.com/Me/app/pull/42" } };
   mMerges.length = 0;
   for (const [args, snapshot, expectedPolicy] of [
-    ["--auto", teamReady, "off"],
     ["--auto --merge-others", { ...ownedReady, prAuthor: "alice" }, "off"],
+    ["--auto", { ...teamReady, prAuthor: "alice" }, "off"],
     ["--auto", { ...ownedReady, prAuthor: undefined }, "off"],
     ["--auto", { ...ownedReady, viewerLogin: "" }, "off"],
     ["--auto --no-merge", ownedReady, "off"],
+    ["--auto --no-merge", teamReady, "off"],
     ["--merge=off --auto", ownedReady, "off"],
     ["--merge --auto", ownedReady, "ask"],
     ["--auto --merge=ask", teamReady, "ask"],
@@ -1163,17 +1174,54 @@ for (const peerKind of ["declined", "external question", "external fix"]) {
     mc.stop();
   }
 
-  mSnap = { ...ownedReady, reviewDecision: "REVIEW_REQUIRED" };
+  // Own PR in an org repo (`team/app`) with --auto defaults mergePolicy="auto" and auto-merges when ready.
+  mSnap = { ...teamReady, reviewDecision: "REVIEW_REQUIRED" };
   await mc.start(undefined, parseWatchArgs("--auto --rebase").config);
-  assert.equal(mc.getState().config.mergePolicy, "auto");
+  assert.equal(mc.getState().config.mergePolicy, "auto", "--auto sets mergePolicy=auto on own PR in org repo");
   assert.equal(mMerges.length, 0, "wait for approval");
-  mSnap = { ...ownedReady, checksState: "PENDING" };
+  mSnap = { ...teamReady, checksState: "PENDING" };
   await mc.pollNow();
   assert.equal(mMerges.length, 0, "approval cannot bypass CI");
-  mSnap = ownedReady;
+  mSnap = teamReady;
   await mc.pollNow();
-  assert.deepEqual(mMerges, [{ number: 42, oid: ownedReady.headRefOid, method: "rebase" }]);
+  assert.deepEqual(mMerges, [{ number: 42, oid: teamReady.headRefOid, method: "rebase" }]);
   assert.equal(mc.getState(), undefined, "implicit auto-merge stops the watch");
+
+  // BEHIND branch: logs blocker once per head OID, does not auto-merge, and updateBranch() updates via GitHub API.
+  mMerges.length = 0;
+  mUpdates.length = 0;
+  mSnap = { ...teamReady, mergeStateStatus: "BEHIND" };
+  await mc.start(undefined, parseWatchArgs("--auto").config);
+  assert.equal(mc.getState().config.mergePolicy, "auto");
+  assert.equal(mc.getState().phase, "polling");
+  assert.equal(mMerges.length, 0, "BEHIND branch does not auto-merge");
+  const blockerLogs1 = mc.getState().events.filter(e => e.tone === "warning" && e.text.includes("Merge blocked (behind)"));
+  assert.equal(blockerLogs1.length, 1, "logs BEHIND merge blocker warning once");
+  await mc.pollNow();
+  const blockerLogs2 = mc.getState().events.filter(e => e.tone === "warning" && e.text.includes("Merge blocked (behind)"));
+  assert.equal(blockerLogs2.length, 1, "does not spam BEHIND blocker warning on repeat poll for same head");
+
+  const updateRes = await mc.updateBranch();
+  assert.equal(updateRes.ok, true);
+  assert.deepEqual(mUpdates, [{ number: 42, oid: teamReady.headRefOid }]);
+  // Wait for follow-up pollNow triggered by updateBranch, then simulate CI passing & CLEAN state.
+  mSnap = { ...teamReady, headRefOid: "4999999999000000000000000000000000000000", mergeStateStatus: "CLEAN" };
+  await mc.pollNow();
+  assert.equal(mMerges.length, 1, "auto-merges once updated branch becomes CLEAN");
+  assert.equal(mc.getState(), undefined);
+
+  // updateBranch failure surfaces error without stopping watch.
+  mMerges.length = 0;
+  mUpdates.length = 0;
+  updateShouldFail = true;
+  mSnap = { ...teamReady, mergeStateStatus: "BEHIND" };
+  await mc.start(undefined, parseWatchArgs("--auto").config);
+  const badUpdate = await mc.updateBranch();
+  assert.equal(badUpdate.ok, false);
+  assert.match(badUpdate.note, /Merge conflict/);
+  assert.match(mc.getState().mergeError, /Merge conflict/);
+  updateShouldFail = false;
+  mc.stop();
 
   mMerges.length = 0;
   mSnap = { ...ownedReady, checksState: "PENDING" };
@@ -1183,9 +1231,9 @@ for (const peerKind of ["declined", "external question", "external fix"]) {
   mc.setMode("ask");
   assert.equal(mc.getState().config.mergePolicy, "off");
   mc.setMode("auto");
-  mSnap = teamReady;
+  mSnap = { ...teamReady, prAuthor: "alice" };
   await mc.pollNow();
-  assert.equal(mc.getState().config.mergePolicy, "off", "a transfer revokes implicit merge");
+  assert.equal(mc.getState().config.mergePolicy, "off", "non-authored PR revokes implicit merge");
   assert.equal(mMerges.length, 0);
   mc.updateConfig({ mergePolicy: "off" });
   mSnap = ownedReady;
@@ -1195,7 +1243,7 @@ for (const peerKind of ["declined", "external question", "external fix"]) {
 
   mSnap = teamReady;
   await mc.start(undefined, parseWatchArgs("--auto --auto-merge").config);
-  assert.equal(mMerges.length, 1, "explicit merge opt-in still works for your PR in another repo");
+  assert.equal(mMerges.length, 1, "explicit merge opt-in still works for your PR in an org repo");
   assert.equal(mc.getState(), undefined);
 
   // Live config switch to mergePolicy="auto" on an already-approved green PR immediately auto-merges & stops!

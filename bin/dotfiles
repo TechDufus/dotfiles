@@ -29,6 +29,7 @@ UI=0 PLAIN=0 ANIM=0 COLOR=0 DRY=0 UPGRADE_MODE=0 ONLY="" SKIP="" PASS=() CONFIG_
 CHILD="" SUDO_PID="" INFO="" PREVIEW_DIR="" PREVIEW_NOTICE="" RIGHT=78 NOW=0 T0=0 RUN_T0=0 HAVE_FRAC=0
 LOG_SCAN=0 STAGE_START=0 STAGE_END=0 CUR_STAGE="" MAPPED_STAGE="" STAGE_INDEX=0 STAGE_TOTAL=6
 FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0 COLS=80 HOST="" SHELL_STATE="" STRIPPED=""
+RAIL="" RAIL_W=0 TICK=""
 RST="" BOLD="" C_TEXT="" C_SUB="" C_OVR="" C_SURF="" C_MAUVE="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED="" C_PEACH=""
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 
@@ -607,9 +608,74 @@ osc() { # osc <state;percent>: terminal tab progress (OSC 9;4)
   return 0
 }
 
-# stage_row <color> <glyph> <label> <detail> <elapsed> -> ROW (4-space indent, label padded to 10)
+# progress_rail <frame-index> -> RAIL, RAIL_W: stage progress for terminals without OSC 9;4
+progress_rail() {
+  local frame=${1:-0} cells=$STAGE_TOTAL filled i cell plain="" out="" max_cells=8 shown=$STAGE_INDEX
+  [ "$shown" -le "$STAGE_TOTAL" ] || shown=$STAGE_TOTAL
+  [ "$cells" -le "$max_cells" ] || cells=$max_cells
+  if [ "$STAGE_TOTAL" -le "$max_cells" ]; then
+    filled=$shown
+  else
+    filled=$((shown * cells / STAGE_TOTAL))
+  fi
+  [ "$filled" -le "$cells" ] || filled=$cells
+  for ((i = 0; i < cells; i++)); do
+    if [ "$i" -lt "$filled" ]; then
+      cell="${C_GREEN}▰${RST}"
+      plain="${plain}▰"
+    elif [ "$i" -eq "$filled" ] && [ "$shown" -lt "$STAGE_TOTAL" ]; then
+      cell="${C_MAUVE}${FRAMES[$((frame % 10))]}${RST}"
+      plain="${plain}${FRAMES[$((frame % 10))]}"
+    else
+      cell="${C_SURF}▱${RST}"
+      plain="${plain}▱"
+    fi
+    out="${out}${cell}"
+  done
+  out="${out} ${C_OVR}${shown}/${STAGE_TOTAL}${RST}"
+  plain="${plain} ${shown}/${STAGE_TOTAL}"
+  RAIL=$out
+  RAIL_W=${#plain}
+}
+
+# ticker_text <text> <width> <tick> -> TICK: scroll overflowing detail, pausing at both ends
+ticker_text() {
+  local text=$1 width=$2 tick=$3 max hold=8 step=2 travel period t off
+  max=$((${#text} - width))
+  if [ "$max" -le 0 ]; then
+    TICK=$text
+    return 0
+  fi
+  travel=$((max * step))
+  period=$((hold + travel + hold))
+  t=$((tick % period))
+  if [ "$t" -lt "$hold" ]; then
+    off=0
+  elif [ "$t" -lt $((hold + travel)) ]; then
+    off=$(((t - hold) / step))
+  else
+    off=$max
+  fi
+  TICK=${text:off:width}
+}
+
+# stage_row <color> <glyph> <label> <detail> <elapsed> [rail] [tick] -> ROW (4-space indent, label padded to 10)
 stage_row() {
-  local room=$((RIGHT - 2 - 17 - 8)) pad
+  local room=$((RIGHT - 2 - 17 - 8)) pad rail=${6:-} tick=${7:-} shown
+  if [ -n "$rail" ] && [ -n "$5" ]; then
+    room=$((room - RAIL_W - 1))
+    [ "$room" -ge 1 ] || room=1
+    if [ -n "$tick" ] && [ "${#4}" -gt "$room" ]; then
+      ticker_text "$4" "$room" "$tick"
+      shown=$TICK
+    else
+      fit "$4" "$room"
+      shown=$FIT
+    fi
+    printf -v pad '%*s' $((room - ${#shown})) ''
+    printf -v ROW '    %s%s%s %s%-10s%s %s%s%s%s %s %s%7s%s' "$1" "$2" "$RST" "$BOLD$C_TEXT" "$3" "$RST" "$C_SUB" "$shown" "$RST" "$pad" "$rail" "$C_OVR" "$5" "$RST"
+    return 0
+  fi
   fit "$4" "$room"
   if [ -n "$5" ]; then
     printf -v pad '%*s' $((room - ${#FIT})) ''
@@ -622,6 +688,16 @@ stage_row() {
 row_out() { # print ROW, replacing a spinner frame when animated
   if [ "$ANIM" = 1 ]; then printf '\r\033[K'; fi
   printf '%s\n' "$ROW"
+}
+
+settle_row() { # settle_row <color> <glyph> <label> <detail> <elapsed>: finish beat, then final row
+  if [ "$ANIM" = 1 ] && [ -n "$5" ]; then
+    stage_row "$C_MAUVE" "$2" "$3" "$4" "$5"
+    printf '\r\033[K%s' "$ROW"
+    sleep 0.08
+  fi
+  stage_row "$1" "$2" "$3" "$4" "$5"
+  row_out
 }
 
 # step <ok|run|warn|fail> <label> <text>: one finished line before or between stages (UI only)
@@ -805,25 +881,31 @@ scan_log() {
 
 spin_bootstrap() { # animate live stage rows while a single 'mise bootstrap' runs
   [ "$ANIM" = 1 ] || return 0
-  local i=0 detail="" label=""
+  local i=0 detail="" label="" dtick=0
   printf '\033[?25l'
   while kill -0 "$CHILD" 2>/dev/null; do
     scan_log 0
     if [ $((i % 3)) -eq 0 ]; then
       if [ -n "$CUR_STAGE" ]; then
         live_detail "$CUR_STAGE"
-        detail=$DETAIL
-      else
+        if [ "$DETAIL" != "$detail" ]; then
+          detail=$DETAIL
+          dtick=0
+        fi
+      elif [ "$detail" != starting ]; then
         detail="starting"
+        dtick=0
       fi
     fi
     label=${CUR_STAGE:-bootstrap}
     now_ms
     fmt_time $((NOW - T0))
-    stage_row "$C_MAUVE" "${FRAMES[$((i % 10))]}" "$label" "$detail" "$FMT"
+    progress_rail "$i"
+    stage_row "$C_MAUVE" "${FRAMES[$((i % 10))]}" "$label" "$detail" "$FMT" "$RAIL" "$dtick"
     printf '\r\033[K%s' "$ROW"
     sleep 0.1
     i=$((i + 1))
+    dtick=$((dtick + 1))
   done
   printf '\033[?25h'
 }
@@ -1111,8 +1193,7 @@ stage_result() { # stage_result <stage> -> RESULT, EXTRA, WARNS, INFOS
 stage_ok() { # stage_ok <stage> <elapsed>
   local line name msg
   stage_result "$1"
-  stage_row "$C_GREEN" ✓ "$1" "$RESULT" "$2"
-  row_out
+  settle_row "$C_GREEN" ✓ "$1" "$RESULT" "$2"
   for line in ${EXTRA[@]+"${EXTRA[@]}"}; do
     fit "$line" $((RIGHT - 10))
     printf '        %s%s%s\n' "$C_OVR" "$FIT" "$RST"
@@ -1132,8 +1213,7 @@ stage_ok() { # stage_ok <stage> <elapsed>
 }
 
 stage_failed() { # stage_failed <stage> <status> <elapsed>
-  stage_row "$C_RED" ✗ "$1" "failed (exit $2)" "$3"
-  row_out
+  settle_row "$C_RED" ✗ "$1" "failed (exit $2)" "$3"
   osc "2;100"
   stage_lines | tail -n 15 | draw_box "$1 · last lines"
 }

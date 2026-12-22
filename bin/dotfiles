@@ -31,7 +31,9 @@ LOG_SCAN=0 STAGE_START=0 STAGE_END=0 CUR_STAGE="" MAPPED_STAGE="" STAGE_INDEX=0
 PLAN=(packages system dotfiles shell tools modules)
 FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0 COLS=80 HOST="" SHELL_STATE="" STRIPPED=""
 # Footer rule as progress bar: FILL glides to TARGET (both in 1/1000 of the width BAR_W).
-BAR="" BAR_W=0 FILL=0 TARGET=0 FOOT="" NOTE="" EL="" HOT=() WARM=() COLD=()
+BAR="" BAR_W=0 FILL=0 TARGET=0 FOOT="" NOTE="" EL="" TICK=0 SHADE=() DIM=5
+# Header box: HEAD_UP = lines from its top edge down to the cursor, 0 once it must not be repainted.
+BOX="" HEAD_UP=0 ROWS=0 RESIZED=0
 RST="" BOLD="" C_TEXT="" C_SUB="" C_OVR="" C_SURF="" C_MAUVE="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED="" C_PEACH=""
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 
@@ -164,6 +166,7 @@ install_prerequisites() {
   local pkg missing=""
   if [ "$1" = macos ]; then
     if ! command -v brew >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/brew ]; then
+      head_stop
       step run prereqs "installing Homebrew"
       /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
       step ok prereqs "Homebrew installed"
@@ -173,6 +176,7 @@ install_prerequisites() {
     fi
     for pkg in git mise; do
       if ! command -v "$pkg" >/dev/null 2>&1; then
+        head_stop
         step run prereqs "installing $pkg"
         brew install "$pkg"
         step ok prereqs "$pkg installed"
@@ -184,6 +188,7 @@ install_prerequisites() {
     command -v "$pkg" >/dev/null 2>&1 || missing="$missing${missing:+ }$pkg"
   done
   if [ -n "$missing" ]; then
+    head_stop
     step run prereqs "installing $missing"
     # Never -Syu here: Omarchy blocks unmanaged system upgrades.
     sudo pacman -S --needed --noconfirm git mise
@@ -279,6 +284,7 @@ check_mise_version() {
   fi
   [ "$rc" -eq 0 ] || return 0 # preserve normal apply's handling of development versions
   if [ "$1" = macos ]; then
+    head_stop
     echo "dotfiles: mise $have is older than $want; running brew upgrade mise"
     brew upgrade mise || echo "dotfiles: brew upgrade mise failed" >&2
     have=$(installed_mise_version)
@@ -556,13 +562,12 @@ ensure_utf8() {
   unset LC_ALL
 }
 
-term_cols() { # -> COLS
-  COLS=""
-  if [ -n "${COLUMNS:-}" ]; then
-    COLS=$COLUMNS
-  elif [ "$ANIM" = 1 ]; then
-    read -r _ COLS < <({ stty size </dev/tty; } 2>/dev/null) || true
+term_size() { # -> COLS, ROWS (0 when unknown)
+  COLS="" ROWS=""
+  if [ "$ANIM" = 1 ]; then
+    read -r ROWS COLS < <({ stty size </dev/tty; } 2>/dev/null) || true
   fi
+  case $ROWS in '' | *[!0-9]*) ROWS=0 ;; esac
   case $COLS in '' | *[!0-9]*) COLS=80 ;; esac
 }
 
@@ -622,25 +627,76 @@ stage_row() {
   fi
 }
 
-row_out() { printf '%s%s\n' "$ROW" "$EL"; }
+row_out() { # print ROW; the header box stops moving before this row would scroll it away
+  if [ "$HEAD_UP" -gt 0 ]; then
+    if [ $((HEAD_UP + 6)) -gt "$ROWS" ]; then head_stop; else HEAD_UP=$((HEAD_UP + 1)); fi
+  fi
+  printf '%s%s\n' "$ROW" "$EL"
+}
 
 # ---- live region: the running stage's row above the footer it settles into ----
 #
 # Each frame leaves the cursor at the start of the running row, so finished rows overwrite the
 # region from the top and the next frame redraws it below them. Everything printed while the
-# region is up must therefore end its lines with $EL.
+# region is up must therefore end its lines with $EL, and go through row_out (or follow
+# head_stop) so that HEAD_UP still points at the header box.
 
-setup_bar() { # the bar's colors per column: mauve to blue, like the ◆ in the README header
-  local i r g b
+# setup_shades: SHADE[level * BAR_W + column], mauve to blue across the layout like the ◆ in the
+# README header, from full strength (level 0) down to resting (level DIM).
+setup_shades() {
+  local i r g b level=0 pct
   BAR_W=$((RIGHT - 2))
-  for ((i = 0; i < BAR_W; i++)); do
-    HOT[i]="" WARM[i]="" COLD[i]=""
-    [ "$COLOR" = 1 ] || continue
-    r=$((203 - 66 * i / (BAR_W - 1))) g=$((166 + 14 * i / (BAR_W - 1))) b=$((247 + 3 * i / (BAR_W - 1)))
-    HOT[i]=$'\033'"[38;2;$r;$g;${b}m"
-    WARM[i]=$'\033'"[38;2;$((r * 65 / 100));$((g * 65 / 100));$((b * 65 / 100))m"
-    COLD[i]=$'\033'"[38;2;$((r * 38 / 100));$((g * 38 / 100));$((b * 38 / 100))m"
+  for pct in 100 84 70 58 48 40; do
+    for ((i = 0; i < BAR_W; i++)); do
+      SHADE[level * BAR_W + i]=""
+      [ "$COLOR" = 1 ] || continue
+      r=$(((203 - 66 * i / (BAR_W - 1)) * pct / 100))
+      g=$(((166 + 14 * i / (BAR_W - 1)) * pct / 100))
+      b=$(((247 + 3 * i / (BAR_W - 1)) * pct / 100))
+      SHADE[level * BAR_W + i]=$'\033'"[38;2;$r;$g;${b}m"
+    done
+    level=$((level + 1))
   done
+}
+
+# trace_box <first> <count> [level] -> BOX: repaint <count> cells of the header's border, clockwise
+# from <first> (0 = top left corner). Without a level they are a light: bright head, fading tail.
+trace_box() {
+  local n p col glyph cell level top="" mid="" low=""
+  BOX=""
+  [ "$HEAD_UP" -gt 0 ] || return 0
+  for ((n = 0; n < $2; n++)); do
+    p=$((($1 + n) % (2 * BAR_W + 2)))
+    level=${3:-$((($2 - 1 - n) / 6))}
+    [ "$level" -le "$DIM" ] || level=$DIM
+    glyph=─
+    if [ "$p" -lt "$BAR_W" ]; then
+      col=$p
+      case $col in 0) glyph=╭ ;; $((BAR_W - 1))) glyph=╮ ;; esac
+    elif [ "$p" -eq "$BAR_W" ]; then
+      col=$((BAR_W - 1)) glyph=│
+    elif [ "$p" -le $((2 * BAR_W)) ]; then
+      col=$((2 * BAR_W - p))
+      case $col in 0) glyph=╰ ;; $((BAR_W - 1))) glyph=╯ ;; esac
+    else
+      col=0 glyph=│
+    fi
+    cell=$'\033'"[$((col + 3))G${SHADE[level * BAR_W + col]}$glyph"
+    if [ "$glyph" = │ ]; then mid+=$cell; elif [ "$p" -lt "$BAR_W" ]; then top+=$cell; else low+=$cell; fi
+  done
+  BOX=$'\033'"[${HEAD_UP}A$top"$'\033[1B'"$mid"$'\033[1B'"$low$RST"$'\033'"[$((HEAD_UP - 2))B"$'\r'
+}
+
+head_stop() { # put the header's border to rest for good
+  trace_box 0 $((2 * BAR_W + 2)) "$DIM"
+  printf '%s' "$BOX"
+  HEAD_UP=0
+}
+
+resized() { # rows only keep their distance to the header while nothing wraps or scrolls off
+  RESIZED=0
+  term_size
+  if [ "$COLS" -lt "$RIGHT" ] || [ $((HEAD_UP + 5)) -gt "$ROWS" ]; then HEAD_UP=0; fi
 }
 
 # plan_stages: PLAN = the stages --only/--skip leave, in the order mise applies them.
@@ -696,7 +752,7 @@ draw_bar() {
   BAR=""
   for ((i = 0; i < BAR_W; i++)); do
     if [ "$i" -lt "$full" ]; then
-      BAR+="${HOT[i]}━"
+      BAR+="${SHADE[i]}━"
     elif [ "$i" -ge "$end" ]; then
       rule $((BAR_W - i))
       BAR+="$C_SURF$REP"
@@ -704,13 +760,13 @@ draw_bar() {
     elif [ "$1" = fail ]; then
       BAR+="${C_RED}━"
     elif [ "$i" -eq "$full" ] && [ $((half % 2)) -eq 1 ]; then
-      BAR+="${HOT[i]}╾"
+      BAR+="${SHADE[i]}╾"
     else
       behind=$((head - i))
       case $behind in
-        0 | 1) BAR+="${HOT[i]}━" ;;
-        -1 | 2 | 3) BAR+="${WARM[i]}─" ;;
-        *) BAR+="${COLD[i]}─" ;;
+        0 | 1) BAR+="${SHADE[i]}━" ;;
+        2 | 3 | 4 | 5) BAR+="${SHADE[(behind - 1) * BAR_W + i]}─" ;;
+        *) BAR+="${SHADE[DIM * BAR_W + i]}─" ;;
       esac
     fi
   done
@@ -726,25 +782,39 @@ draw_footer() {
     "$3" "$4" "$RST" "$BOLD$C_TEXT" "$5" "$RST" "$C_OVR" "$6" "$pad" "$7" "$RST$EL" "$C_OVR" "$NOTE" "$RST"
 }
 
-# paint <rows> <text>: draw text in place and return the cursor to its start, <rows> up. Without
-# wrapping, a terminal narrower than the layout clips a frame instead of scrolling it away.
-paint() { printf '\033[?2026h\033[?7l\r%s\033[J\033[%sA\r\033[?7h\033[?2026l' "$2" "$1"; }
+# paint <rows> <text>: draw text in place and return the cursor to its start, <rows> up, then
+# BOX. Without wrapping, a terminal narrower than the layout clips a frame instead of scrolling it.
+paint() { printf '\033[?2026h\033[?7l\r%s\033[J\033[%sA\r%s\033[?7h\033[?2026l' "$2" "$1" "$BOX"; }
 
-live_frame() { # live_frame <tick> <label> <detail>
+live_frame() { # live_frame <label> <detail>
   local verb=converging position=""
   [ "$DRY" = 0 ] || verb=previewing
   [ -z "$CUR_STAGE" ] || position="$((STAGE_INDEX + 1)) of ${#PLAN[@]}"
   now_ms
   fmt_time $((NOW - T0))
-  stage_row "$C_MAUVE" "${FRAMES[$(($1 / 2 % 10))]}" "$2" "$3" "$FMT"
+  stage_row "$C_MAUVE" "${FRAMES[$((TICK / 2 % 10))]}" "$1" "$2" "$FMT"
   fmt_time $((NOW - RUN_T0))
   glide 4
-  draw_footer live "$1" "$C_MAUVE" ◆ "$verb" "$position" "$FMT"
+  draw_footer live "$TICK" "$C_MAUVE" ◆ "$verb" "$position" "$FMT"
+  [ "$RESIZED" = 0 ] || resized
+  # Five cells a frame, a lap in under two seconds. The last five of the tail are at rest
+  # again, so nothing is left behind.
+  trace_box $((TICK * 5)) 35
   paint 4 "$ROW$EL"$'\n'"$FOOT"
+  TICK=$((TICK + 1))
+}
+
+# The WINCH trap lives only while frames are drawn: it would also cut short a 'wait'.
+live_begin() {
+  RESIZED=1
+  trap 'RESIZED=1' WINCH
+  printf '\033[?25l'
 }
 
 live_clear() { # hand the terminal back: erase the region, show the cursor
-  [ "$ANIM" = 0 ] || printf '\033[?2026l\033[?7h\r\033[J\033[?25h'
+  [ "$ANIM" = 1 ] || return 0
+  printf '\033[?2026l\033[?7h\r\033[J\033[?25h'
+  head_stop
 }
 
 # step <ok|run|warn|fail> <label> <text>: one finished line before or between stages (UI only)
@@ -760,8 +830,7 @@ step() {
 }
 
 draw_header() { # draw_header <profile>
-  local branch="" sha="" meta badge="" width=$((RIGHT - 2)) inner gap top
-  inner=$((width - 2))
+  local branch="" sha="" meta badge="" inner=$((BAR_W - 2)) gap edge="" i left right
   if [ -e "$DOTFILES_DIR/.git" ]; then
     branch=$(git -C "$DOTFILES_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
     sha=$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || true)
@@ -774,12 +843,13 @@ draw_header() { # draw_header <profile>
   fit "$meta" $((inner - 14 - ${#badge}))
   meta=$FIT
   printf -v gap '%*s' $((inner - 14 - ${#meta} - ${#badge})) ''
-  rule $((width - 2))
-  top=$REP
-  printf '\n  %s╭%s╮%s\n' "$C_SURF" "$top" "$RST"
-  printf '  %s│%s %s◆%s %sdotfiles%s  %s%s%s%s%s%s%s %s│%s\n' "$C_SURF" "$RST" "$C_MAUVE" "$RST" "$BOLD$C_TEXT" "$RST" \
-    "$C_SUB" "$meta" "$RST" "$gap" "$C_PEACH" "$badge" "$RST" "$C_SURF" "$RST"
-  printf '  %s╰%s╯%s\n\n' "$C_SURF" "$top" "$RST"
+  left=${SHADE[DIM * BAR_W]} right=${SHADE[DIM * BAR_W + BAR_W - 1]}
+  for ((i = 1; i < BAR_W - 1; i++)); do edge+="${SHADE[DIM * BAR_W + i]}─"; done
+  printf '\n  %s╭%s%s╮%s\n' "$left" "$edge" "$right" "$RST"
+  printf '  %s│%s %s◆%s %sdotfiles%s  %s%s%s%s%s%s%s %s│%s\n' "$left" "$RST" "$C_MAUVE" "$RST" "$BOLD$C_TEXT" "$RST" \
+    "$C_SUB" "$meta" "$RST" "$gap" "$C_PEACH" "$badge" "$RST" "$right" "$RST"
+  printf '  %s╰%s%s╯%s\n\n' "$left" "$edge" "$right" "$RST"
+  if [ "$ANIM" = 1 ] && [ "$ROWS" -ge 9 ] && [ "$COLS" -ge "$RIGHT" ]; then HEAD_UP=4; fi
 }
 
 short_host() { # -> HOST
@@ -876,13 +946,12 @@ live_detail() {
 
 spin() { # spin <label> <detail>: animate until CHILD exits; no-op without a terminal
   [ "$ANIM" = 1 ] || return 0
-  local i=0
-  printf '\033[?25l'
+  live_begin
   while kill -0 "$CHILD" 2>/dev/null; do
-    live_frame "$i" "$1" "$2"
+    live_frame "$1" "$2"
     sleep 0.05
-    i=$((i + 1))
   done
+  trap - WINCH
 }
 
 # scan_log <final>: advance LOG_SCAN across complete lines in $LOG, closing finished stages
@@ -923,20 +992,20 @@ scan_log() {
 
 spin_bootstrap() { # animate live stage rows while a single 'mise bootstrap' runs
   [ "$ANIM" = 1 ] || return 0
-  local i=0 shown=""
+  local shown=""
   DETAIL=starting
-  printf '\033[?25l'
+  live_begin
   while kill -0 "$CHILD" 2>/dev/null; do
-    [ $((i % 2)) -eq 1 ] || scan_log 0
+    [ $((TICK % 2)) -eq 1 ] || scan_log 0
     # A new stage must not wear the last one's detail, so its first frame reads its own.
-    if [ -n "$CUR_STAGE" ] && { [ "$CUR_STAGE" != "$shown" ] || [ $((i % 6)) -eq 0 ]; }; then
+    if [ -n "$CUR_STAGE" ] && { [ "$CUR_STAGE" != "$shown" ] || [ $((TICK % 6)) -eq 0 ]; }; then
       live_detail "$CUR_STAGE"
       shown=$CUR_STAGE
     fi
-    live_frame "$i" "${CUR_STAGE:-bootstrap}" "$DETAIL"
+    live_frame "${CUR_STAGE:-bootstrap}" "$DETAIL"
     sleep 0.05
-    i=$((i + 1))
   done
+  trap - WINCH
 }
 
 # The user part runs `chsh -s`, which may ask for a password. Inspect its state so we can
@@ -1226,7 +1295,8 @@ stage_ok() { # stage_ok <stage> <elapsed>
   row_out
   for line in ${EXTRA[@]+"${EXTRA[@]}"}; do
     fit "$line" $((RIGHT - 10))
-    printf '        %s%s%s\n' "$C_OVR" "$FIT" "$RST$EL"
+    ROW="        $C_OVR$FIT$RST"
+    row_out
   done
   for line in ${INFOS[@]+"${INFOS[@]}"}; do
     name=${line%%$'\t'*}
@@ -1245,6 +1315,7 @@ stage_ok() { # stage_ok <stage> <elapsed>
 stage_failed() { # stage_failed <stage> <status> <elapsed>
   stage_row "$C_RED" ✗ "$1" "failed (exit $2)" "$3"
   row_out
+  head_stop
   osc "2;100"
   stage_lines | tail -n 15 | draw_box "$1 · last lines"
 }
@@ -1253,7 +1324,7 @@ stage_failed() { # stage_failed <stage> <status> <elapsed>
 
 # prime_sudo: ask for the password up front, visibly, so no spinner hides a prompt.
 prime_sudo() {
-  local part need=1
+  local part need=1 room=16 up=$HEAD_UP i
   if [ -n "$ONLY" ]; then
     need=0
     local IFS=,
@@ -1263,8 +1334,22 @@ prime_sudo() {
   fi
   [ "$need" = 1 ] && [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 || return 0
   sudo -n true 2>/dev/null && return 0
+  # With enough empty lines below, nothing sudo prints can scroll, so its conversation can be
+  # erased afterwards and the header box is still where it was.
+  if [ "$up" -gt 0 ] && [ $((up + 1 + room)) -le "$ROWS" ]; then
+    for ((i = 0; i < room; i++)); do printf '\n'; done
+    printf '\033[%sA\0337' "$room"
+  else
+    room=0
+  fi
+  head_stop
   step run sudo "password needed for system changes"
   if sudo -v; then
+    if [ "$room" -gt 0 ]; then
+      printf '\0338\033[J'
+      HEAD_UP=$up
+      step ok sudo authenticated
+    fi
     # Keep the ticket alive for the whole run; output is closed so no pipe waits on the sleep.
     (while kill -0 $$ 2>/dev/null; do
       sudo -n -v 2>/dev/null
@@ -1317,12 +1402,13 @@ ui_init() {
   [ -z "${NO_COLOR:-}" ] || COLOR=0
   setup_colors
   ensure_utf8
-  term_cols
-  RIGHT=$COLS
+  term_size
+  RIGHT=${COLUMNS:-$COLS}
+  case $RIGHT in *[!0-9]*) RIGHT=$COLS ;; esac
   [ "$RIGHT" -le 80 ] || RIGHT=80
   RIGHT=$((RIGHT - 2))
   [ "$RIGHT" -ge 34 ] || RIGHT=34
-  setup_bar
+  setup_shades
   case $LOG in "$HOME"/*) NOTE="log ~${LOG#"$HOME"}" ;; *) NOTE="log $LOG" ;; esac
   [ "$DRY" = 0 ] || NOTE="preview log is temporary; use --plain to retain output"
   now_ms
@@ -1336,7 +1422,7 @@ ui_init() {
 }
 
 ui_footer() { # ui_footer <status>
-  local state=ok color=$C_GREEN glyph=✓ label=converged
+  local state=ok color=$C_GREEN glyph=✓ label=converged level
   now_ms
   fmt_time $((NOW - RUN_T0))
   if [ "$1" -ne 0 ]; then
@@ -1345,12 +1431,16 @@ ui_footer() { # ui_footer <status>
     [ "$DRY" = 0 ] || label="dry run"
     TARGET=1000
   fi
-  while [ "$ANIM" = 1 ] && [ "$state" = ok ] && [ "$FILL" -lt "$TARGET" ]; do
-    glide 2
-    draw_footer ok 0 "$color" "$glyph" "$label in $FMT" "" ""
-    paint 3 "$FOOT"
-    sleep 0.025
-  done
+  if [ "$ANIM" = 1 ] && [ "$state" = ok ]; then
+    [ "$HEAD_UP" = 0 ] || resized
+    for ((level = DIM; level >= 0; level--)); do # the bar fills while the box lights up
+      glide 2
+      draw_footer ok 0 "$color" "$glyph" "$label in $FMT" "" ""
+      trace_box 0 $((2 * BAR_W + 2)) "$level"
+      paint 3 "$FOOT"
+      sleep 0.03
+    done
+  fi
   FILL=$TARGET
   draw_footer "$state" 0 "$color" "$glyph" "$label in $FMT" "" ""
   printf '%s' "$FOOT"

@@ -167,6 +167,7 @@ cat >"$T/stub/sudo" <<'EOF'
 # Records argv; 'sudo -n true' answers with $STUB_SUDO_N (0 = passwordless).
 echo "$*" >>"$SUDO_LOG"
 [ "$*" != "-n true" ] || exit "${STUB_SUDO_N:-0}"
+[ "$*" != -v ] || printf '%b' "${STUB_SUDO_SAYS:-}"
 exit 0
 EOF
 cat >"$T/stub/uname" <<'EOF'
@@ -1128,23 +1129,38 @@ fi
 # left behind must be the one the same run prints without animation, but for times and the
 # fixture repo's commit.
 settled() { sed -E 's/main [0-9a-f]{7,}/main SHA/; s/[0-9]+(\.[0-9])?s/T/g; s/ +/ /g; s/ $//' <<<"$1"; }
-tty_case() { # tty_case <name> <columns> [run_df words]
-  local name=$1 cols=$2 want want_rc
+tty_case() { # tty_case <name> <columns>x<rows> [run_df words]
+  local name=$1 cols=${2%x*} rows=${2#*x} want want_rc
   shift 2
   ui_case "$name-unanimated" COLUMNS="$cols" "$@"
   want=$(settled "$OUT") want_rc=$RC
-  RUNNER=("$HERE/tty_screen.py" --cols "$cols" --rows 40 --)
+  RUNNER=("$HERE/tty_screen.py" --cols "$cols" --rows "$rows" --)
   ui_case "$name" TERM=xterm-256color STUB_STAGE_SLEEP=0.2 "$@"
   RUNNER=()
   expect_rc "$want_rc"
   expect_eq "$(settled "$OUT")" "$want" "screen after the run"
 }
 if command -v python3 >/dev/null 2>&1; then
-  tty_case tty-run 80 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
-  tty_case tty-dry-run 80 --dry-run
-  tty_case tty-failure 80 STUB_FAIL_STAGE=system
+  tty_case tty-run 80x40 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
+  # The header box is animated from below; here it scrolls off the screen halfway.
+  tty_case tty-short 80x14 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
+  tty_case tty-dry-run 80x40 --dry-run
+  tty_case tty-failure 80x40 STUB_FAIL_STAGE=system
   # The log path is never cut, so give it one that fits.
-  tty_case tty-narrow 46 "STUB_MODULES_OUT=$MODULES_OUT" XDG_STATE_HOME="$HOME/.local/state"
+  tty_case tty-narrow 46x40 "STUB_MODULES_OUT=$MODULES_OUT" XDG_STATE_HOME="$HOME/.local/state"
+
+  # sudo's conversation is erased once it succeeds, and the header box above it stays whole.
+  if [ "$(id -u)" -ne 0 ]; then
+    ui_case tty-sudo-unanimated COLUMNS=80 STUB_SUDO_N=1
+    want=$(settled "$OUT")
+    for size in 40 24; do
+      RUNNER=("$HERE/tty_screen.py" --cols 80 --rows "$size" --)
+      ui_case "tty-sudo-$size" TERM=xterm-256color STUB_STAGE_SLEEP=0.2 STUB_SUDO_N=1 \
+        'STUB_SUDO_SAYS=[sudo] password: \nSorry, try again.\n[sudo] password: \n'
+      RUNNER=()
+      expect_eq "$(settled "$OUT")" "${want/→ sudo password needed for system changes/✓ sudo authenticated}" "screen after sudo"
+    done
+  fi
 
   RUNNER=("$HERE/tty_screen.py" --interrupt-at "1 of 6" --)
   ui_case tty-interrupt TERM=xterm-256color STUB_STAGE_SLEEP=5

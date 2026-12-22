@@ -17,7 +17,7 @@ import struct
 import sys
 import termios
 
-TOKEN = re.compile(r"\x1b\[([?0-9;]*)([A-Za-z])|\x1b\][^\x07]*\x07|(.)", re.S)
+TOKEN = re.compile(r"\x1b\[([?0-9;]*)([A-Za-z])|\x1b\][^\x07]*\x07|\x1b([78])|(.)", re.S)
 
 
 class Screen:
@@ -26,6 +26,15 @@ class Screen:
         self.lines: list[list[str]] = [[]]
         self.x = self.y = 0
         self.wrap = self.cursor = True
+        self.saved = (0, 0)  # column, row from the top of the screen
+
+    def top(self) -> int:
+        return max(0, len(self.lines) - self.rows)
+
+    def down_to(self, y: int) -> None:
+        self.y = y
+        while self.y >= len(self.lines):
+            self.lines.append([])
 
     def newline(self) -> None:
         self.y += 1
@@ -50,11 +59,16 @@ class Screen:
         if final == "K" and args in ("", "0"):
             del self.lines[self.y][self.x :]
         elif final == "J" and args in ("", "0"):
+            # The rows stay: erasing does not scroll the screen back.
             del self.lines[self.y][self.x :]
-            del self.lines[self.y + 1 :]
+            for line in self.lines[self.y + 1 :]:
+                line.clear()
         elif final == "A":
-            top = max(0, len(self.lines) - self.rows)
-            self.y = max(top, self.y - int(args or 1))
+            self.y = max(self.top(), self.y - int(args or 1))
+        elif final == "B":
+            self.down_to(min(self.top() + self.rows - 1, self.y + int(args or 1)))
+        elif final == "G":
+            self.x = min(self.cols, int(args or 1)) - 1
         elif final in "hl" and args == "?7":
             self.wrap = final == "h"
         elif final in "hl" and args == "?25":
@@ -66,9 +80,14 @@ class Screen:
 
     def feed(self, text: str) -> None:
         for match in TOKEN.finditer(text):
-            args, final, ch = match.groups()
+            args, final, cursor, ch = match.groups()
             if final:
                 self.csi(args, final)
+            elif cursor == "7":
+                self.saved = (self.x, self.y - self.top())
+            elif cursor == "8":
+                self.x = self.saved[0]
+                self.down_to(self.top() + self.saved[1])
             elif ch == "\n":
                 self.newline()
             elif ch == "\r":
@@ -77,7 +96,7 @@ class Screen:
                 self.put(ch)
 
     def text(self) -> str:
-        return "\n".join("".join(line).rstrip() for line in self.lines)
+        return "\n".join("".join(line).rstrip() for line in self.lines).rstrip("\n")
 
 
 def main() -> int:

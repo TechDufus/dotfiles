@@ -301,6 +301,7 @@ function __secret_await_op_run_batch() {
   unsetopt xtrace verbose
   local __secret_internal_account __secret_internal_expected_var __secret_internal_received_var __secret_internal_value __secret_internal_extra
   local __secret_internal_failed=0
+  local __secret_internal_diagnostic
   local -a __secret_internal_accounts __secret_internal_account_vars
   local -A __secret_internal_seen_accounts __secret_internal_values
 
@@ -339,7 +340,7 @@ function __secret_await_op_run_batch() {
       __secret_internal_failed=1
       break
     }
-    (
+    __secret_internal_diagnostic="$(
       unsetopt xtrace verbose 2>/dev/null
       set -- ${(k)parameters[(R)*-export*]}
       while (( $# )); do
@@ -358,8 +359,18 @@ function __secret_await_op_run_batch() {
           printf "%s\0%s\0" "$1" "${(P)1}" || exit 1
           shift
         done
-      ' zsh "${__secret_internal_account_vars[@]}"
-    ) > "$__SECRET_OP_BATCH_OUT" 2>/dev/null || __secret_internal_failed=1
+      ' zsh "${__secret_internal_account_vars[@]}" 2>&1 > "$__SECRET_OP_BATCH_OUT"
+    )" || {
+      # Never forward op's stderr: it may include a dynamically resolved item
+      # name. Report only matching variable names, or the whole affected batch.
+      for __secret_internal_expected_var in "${__secret_internal_account_vars[@]}"; do
+        if [[ "$__secret_internal_diagnostic" == *"${__SECRET_OP_REF[$__secret_internal_expected_var]}"* ]]; then
+          __secret_internal_failed_targets+=("$__secret_internal_expected_var")
+        fi
+      done
+      (( ${#__secret_internal_failed_targets} )) || __secret_internal_failed_targets=("${__secret_internal_account_vars[@]}")
+      __secret_internal_failed=1
+    }
 
     if (( ! __secret_internal_failed )); then
       {
@@ -436,6 +447,7 @@ function __secret_await_op_reads() {
     __secret_internal_rc="$(<"${__SECRET_OP_RC[$__secret_internal_var]}")" 2>/dev/null || __secret_internal_rc=''
     if [[ "$__secret_internal_rc" != 0 || "${parameters[$__secret_internal_var]-}" == *readonly* ]] ||
        ! __secret_read_file_exact "${__SECRET_OP_OUT[$__secret_internal_var]}"; then
+      __secret_internal_failed_targets=("$__secret_internal_var")
       __secret_internal_failed=1
       break
     fi
@@ -648,7 +660,7 @@ function __secret_write_cache_from_recipe() {
   local __secret_internal_output="$1" __secret_internal_inventory="$2"
   local __secret_internal_secret_file="$HOME/.config/zsh/vars.secret"
   local __secret_internal_name __secret_internal_value
-  local -a __secret_internal_exports=()
+  local -a __secret_internal_exports=() __secret_internal_failed_targets=()
   local __SECRET_INTERNAL_TMP_ROOT="${__secret_internal_output:h}"
   local -x TMPDIR="$__SECRET_INTERNAL_TMP_ROOT"
 
@@ -658,8 +670,11 @@ function __secret_write_cache_from_recipe() {
     # Only clear the producer's copies. An inherited value must not turn a
     # skipped declaration into a cached export.
     __secret_unset_vars "$__secret_internal_inventory" || return 1
-    source "$__secret_internal_secret_file" > /dev/null 2>&1 || return 1
-    __secret_await_op_reads || return 1
+    source "$__secret_internal_secret_file" > /dev/null 2>&1 && __secret_await_op_reads || {
+      # The producer returns only names on either path, never values or errors.
+      print -rl -- "${__secret_internal_failed_targets[@]}"
+      return 1
+    }
     {
       print -r -- '# zsh-secret-cache-format: 1' || return 1
       while IFS= read -r __secret_internal_name; do
@@ -729,33 +744,50 @@ function __secret_refresh() {
   local __secret_internal_cache_tmp='' __secret_internal_restore_tmp=''
   local __secret_internal_imported=0 __secret_internal_published=0
 
+  __secret_internal_stage='vars.secret declarations'
   __secret_internal_candidates="$(__get_secret_vars)" || return 1
   __secret_inventory_names_valid "$__secret_internal_candidates" || return 1
+  __secret_internal_stage='cache path or permissions'
   __secret_prepare_cache_path || return 1
   __secret_internal_cache="$__SECRET_INTERNAL_REPLY"
   __secret_internal_cache_dir="${__secret_internal_cache:h}"
+  __secret_internal_stage='cache lock'
   __secret_acquire_cache_lock "$__secret_internal_cache_dir" || return 1
   __secret_internal_lock_fd="$__SECRET_INTERNAL_REPLY"
   {
     if [[ -e "$__secret_internal_cache" || -L "$__secret_internal_cache" ]]; then
+      __secret_internal_stage='existing cache metadata'
       __secret_cache_file_safe "$__secret_internal_cache" || return 1
       __secret_internal_old_inventory="$(__secret_cache_inventory_file "$__secret_internal_cache")" || return 1
     fi
+    __secret_internal_stage='read-only shell variable'
     __secret_names_can_be_set "$__secret_internal_candidates" || return 1
     __secret_names_can_be_unset "$__secret_internal_old_inventory" || return 1
+    __secret_internal_stage='creating temporary cache'
     __secret_internal_cache_tmp="$(umask 077; mktemp "$__secret_internal_cache_dir/.secrets.zsh.XXXXXX")" || return 1
-    __secret_internal_inventory="$(__secret_write_cache_from_recipe "$__secret_internal_cache_tmp" "$__secret_internal_candidates" 2>/dev/null)" || return 1
+    __secret_internal_stage='running vars.secret or writing temporary cache'
+    # Do not negate this assignment: that also inverts a signal trap's return.
+    __secret_internal_inventory="$(__secret_write_cache_from_recipe "$__secret_internal_cache_tmp" "$__secret_internal_candidates" 2>/dev/null)" || {
+      if __secret_inventory_names_valid "$__secret_internal_inventory"; then
+        __secret_internal_stage="1Password lookup: ${(j:, :)${(f)__secret_internal_inventory}}"
+      fi
+      return 1
+    }
+    __secret_internal_stage='validating generated cache'
     __secret_internal_generated_inventory="$(__secret_cache_inventory_file "$__secret_internal_cache_tmp")" || return 1
     [[ "$__secret_internal_inventory" == "$__secret_internal_generated_inventory" ]] || return 1
     __secret_internal_all_inventory="$(__secret_inventory_merge "$__secret_internal_old_inventory" "$__secret_internal_inventory")" || return 1
     __secret_internal_removed_inventory="$(__secret_inventory_difference "$__secret_internal_old_inventory" "$__secret_internal_inventory")" || return 1
+    __secret_internal_stage='saving previous shell state'
     __secret_internal_restore_tmp="$(umask 077; mktemp "$__secret_internal_cache_dir/.secrets.restore.XXXXXX")" || return 1
     __secret_snapshot_vars "$__secret_internal_restore_tmp" "$__secret_internal_all_inventory" || return 1
+    __secret_internal_stage='applying new cache'
     # Complete the short in-memory/disk commit without a partial signal rollback.
     trap '' INT TERM
     __secret_internal_imported=1
     __secret_source_literal_file "$__secret_internal_cache_tmp" || return 1
     __secret_unset_vars "$__secret_internal_removed_inventory" || return 1
+    __secret_internal_stage='publishing new cache'
     mv -f -- "$__secret_internal_cache_tmp" "$__secret_internal_cache" || return 1
     __secret_internal_cache_tmp=''
     __secret_internal_published=1
@@ -838,7 +870,7 @@ function __secret_list() {
 function secret() {
   emulate -L zsh
   unsetopt xtrace verbose
-  local __secret_internal_action='refresh'
+  local __secret_internal_action='refresh' __secret_internal_stage
   local __secret_internal_quiet=0
   local __secret_internal_inventory __secret_internal_count=0 __secret_internal_name
 
@@ -874,7 +906,7 @@ function secret() {
   case "$__secret_internal_action" in
     refresh)
       if ! __secret_refresh; then
-        (( __secret_internal_quiet )) || print -ru2 -- 'Error: unable to refresh secrets'
+        (( __secret_internal_quiet )) || print -ru2 -- "Error: unable to refresh secrets ($__secret_internal_stage)"
         return 1
       fi
       if (( ! __secret_internal_quiet )); then

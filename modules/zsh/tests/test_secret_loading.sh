@@ -67,10 +67,19 @@ resolve_reference() {
     op://fixture/wave-dependent) printf '%s' 'fixture-wave-dependent' ;;
     op://fixture/failure-alpha) printf '%s' 'fixture-failure-alpha' ;;
     op://fixture/github-token) printf '%s' 'fixture-github-token' ;;
-    op://fixture/failure-bravo) return 17 ;;
+    op://fixture/failure-bravo)
+      printf 'private diagnostic: %s\n' "$1" >&2
+      return 17
+      ;;
     op://fixture/previous-cache) printf '%s' 'fixture-previous-cache' ;;
     op://fixture/readonly-target) printf '%s' 'fixture-readonly-target' ;;
     op://fixture/readonly-other) printf '%s' 'fixture-readonly-other' ;;
+    op://fixture/*) return 70 ;;
+    op://*)
+      # The shipped recipe must work without giving CI vault access.
+      [ -f "$OP_CONFIG_DIR/shipped" ] || return 70
+      printf '%s' fixture-resolved
+      ;;
     *) return 70 ;;
   esac
 }
@@ -142,7 +151,7 @@ case "${1-}" in
         name="${entry%%=*}"
         reference="${entry#*=}"
         case "$reference" in
-          op://fixture/*)
+          op://*)
             export_fixture "$name" "$reference" || exit "$?"
             ;;
         esac
@@ -403,6 +412,28 @@ assert_private_cache
 
 echo "ok Darwin batches one wave and preserves exact token bytes"
 
+# Run the real recipe with only the fixture CLI on the isolated shell's PATH.
+# An unavailable intermediate lookup must be identifiable without its value.
+new_case shipped-recipe
+cp "$repo_root/modules/zsh/zsh/vars.secret" "$home_dir/.config/zsh/vars.secret"
+if ! run_zsh >"$case_dir/shipped.stdout" 2>"$case_dir/shipped.stderr" <<'ZSH'
+source "$HOME/.config/zsh/vars.secret_functions.zsh"
+if secret; then exit 1; fi
+[[ ! -e "$XDG_STATE_HOME/zsh/secrets.zsh" ]] || exit 1
+: > "$OP_CONFIG_DIR/shipped"
+secret --quiet || exit 1
+[[ "$GITHUB_TOKEN" == fixture-resolved && "$AWS_REGION" == fixture-resolved &&
+   "$AWS_DEFAULT_REGION" == "$AWS_REGION" && ${+AWS_CREDS_ITEM} -eq 0 ]] || exit 1
+ZSH
+then
+  fail "shipped recipe did not recover from an unavailable intermediate lookup"
+fi
+diagnostic="$(<"$case_dir/shipped.stderr")"
+[[ ! -s "$case_dir/shipped.stdout" && "$diagnostic" == *AWS_CREDS_ITEM* &&
+   "$diagnostic" != *op://* && "$diagnostic" != *fixture-resolved* ]] ||
+  fail "intermediate failure did not safely identify the failed lookup"
+echo "ok shipped recipe resolves through the fixture CLI and reports a failed intermediate lookup"
+
 # A platform-specific read can be absent, inherited from outside the cache,
 # or managed by the previous refresh. Only the last case owns the stale value.
 new_case conditional-exports
@@ -531,7 +562,10 @@ __secret_await_op_reads || return 1
 export TEST_AFTER_FAILED_AWAIT=must-not-exist
 RECIPE
 
-if secret --quiet; then
+if secret --quiet >"$HOME/quiet.stdout" 2>"$HOME/quiet.stderr"; then
+  exit 1
+fi
+if secret; then
   exit 1
 fi
 [[ "$TEST_WAVE_ALPHA" == fixture-wave-alpha ]] || exit 1
@@ -544,7 +578,13 @@ ZSH
 then
   fail "Linux waves did not commit or roll back transactionally"
 fi
-expect_operation_count 'run:' 3
+diagnostic="$(<"$case_dir/waves.stderr")"
+[[ ! -s "$case_dir/waves.stdout" && "$diagnostic" == *TEST_WAVE_BROKEN* &&
+   "$diagnostic" != *TEST_WAVE_ALPHA* && "$diagnostic" != *op://* &&
+   "$diagnostic" != *'private diagnostic'* && "$diagnostic" != *fixture-wave-* ]] ||
+  fail "batch failure did not safely isolate the reported variable"
+assert_quiet_output "$home_dir/quiet.stdout" "$home_dir/quiet.stderr"
+expect_operation_count 'run:' 4
 assert_private_cache
 
 echo "ok Linux batches conditional await waves and rolls failures back"

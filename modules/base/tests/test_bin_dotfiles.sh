@@ -135,6 +135,7 @@ do
   if [ "$stage" = settings ] && [ -z "$only" ]; then continue; fi
   want_any "$parts" || continue
   echo "mise bootstrap: $header"
+  sleep "${STUB_STAGE_SLEEP:-0}"
   if [ "$stage" = "${STUB_FAIL_STAGE:-}" ]; then
     echo "stub: boom in $stage"
     exit 3
@@ -166,6 +167,7 @@ cat >"$T/stub/sudo" <<'EOF'
 # Records argv; 'sudo -n true' answers with $STUB_SUDO_N (0 = passwordless).
 echo "$*" >>"$SUDO_LOG"
 [ "$*" != "-n true" ] || exit "${STUB_SUDO_N:-0}"
+[ "$*" != -v ] || printf '%b' "${STUB_SUDO_SAYS:-}"
 exit 0
 EOF
 cat >"$T/stub/uname" <<'EOF'
@@ -221,8 +223,9 @@ new_case() {
   MISE_DIR="$C/xdg/config/mise"
 }
 
-OUT="" ERR="" RC=0
+OUT="" ERR="" RC=0 RUNNER=()
 # run_df [NAME=value ...] [args...]: run the real script with a scrubbed environment.
+# RUNNER, when set, is a command that runs it (the terminal cases).
 # NAME=value words (upper-case names) are added to the environment; the rest are script args.
 run_df() {
   local envs=() args=() a
@@ -256,7 +259,7 @@ run_df() {
     SUDO_LOG="$C/sudo.log" \
     STUB_UNAME_S=Linux STUB_UNAME_M=x86_64 \
     ${envs[@]+"${envs[@]}"} \
-    "$BIN" ${args[@]+"${args[@]}"} 2>"$C/stderr"); then
+    ${RUNNER[@]+"${RUNNER[@]}"} "$BIN" ${args[@]+"${args[@]}"} 2>"$C/stderr"); then
     RC=0
   else
     RC=$?
@@ -1120,6 +1123,79 @@ if command -v jq >/dev/null 2>&1; then
   expect_contains "$OUT" "login shell zsh" "shell result"
 else
   echo "SKIP status details: jq missing" >&2
+fi
+
+# On a terminal, frames are drawn over each other. Whatever is animated on the way, the screen
+# left behind must be the one the same run prints without animation, but for times and the
+# fixture repo's commits.
+settled() {
+  sed -E 's/main [0-9a-f]{7,}/main SHA/; s/\([0-9a-f]+ → [0-9a-f]+\)/(OLD → NEW)/; s/[0-9]+(\.[0-9])?s/T/g; s/ +/ /g; s/ $//' <<<"$1"
+}
+tty_case() { # tty_case <name> <columns>x<rows> [run_df words]
+  local name=$1 cols=${2%x*} rows=${2#*x} want want_rc
+  shift 2
+  ui_case "$name-unanimated" COLUMNS="$cols" "$@"
+  want=$(settled "$OUT") want_rc=$RC
+  RUNNER=("$HERE/tty_screen.py" --cols "$cols" --rows "$rows" --)
+  ui_case "$name" TERM=xterm-256color STUB_STAGE_SLEEP=0.2 "$@"
+  RUNNER=()
+  expect_rc "$want_rc"
+  expect_eq "$(settled "$OUT")" "$want" "screen after the run"
+}
+if command -v python3 >/dev/null 2>&1; then
+  tty_case tty-run 80x40 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
+  # The header box is animated from below; here it scrolls off the screen halfway.
+  tty_case tty-short 80x14 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
+  tty_case tty-dry-run 80x40 --dry-run
+  tty_case tty-failure 80x40 STUB_FAIL_STAGE=system
+  # The log path is never cut, so give it one that fits.
+  tty_case tty-narrow 46x40 "STUB_MODULES_OUT=$MODULES_OUT" XDG_STATE_HOME="$HOME/.local/state"
+
+  # Git may ask on the terminal itself (ssh, credentials), which is erased, or print (hooks,
+  # warnings), which is kept. Neither may shift where the header box is drawn.
+  pull_case() { # pull_case <name> [run_df words]
+    new_case "$1"
+    shift
+    setup_remote
+    cat >"$DOTFILES_DIR/.git/hooks/post-merge" <<'EOF'
+#!/bin/sh
+[ -z "${HOOK_SAYS:-}" ] || echo "$HOOK_SAYS"
+[ -z "${HOOK_ASKS:-}" ] || printf '%s\n%s\n' "$HOOK_ASKS" "$HOOK_ASKS" >/dev/tty
+EOF
+    chmod +x "$DOTFILES_DIR/.git/hooks/post-merge"
+    run_df DOTFILES_PROFILE=omarchy DOTFILES_UI=1 "$@"
+  }
+  pull_case tty-pull-unanimated COLUMNS=80
+  expect_contains "$OUT" "pulled 1 commit" "pull row"
+  want=$(settled "$OUT")
+  RUNNER=("$HERE/tty_screen.py" --cols 80 --rows 40 --)
+  pull_case tty-pull-asks TERM=xterm-256color STUB_STAGE_SLEEP=0.2 "HOOK_ASKS=Enter passphrase:"
+  expect_eq "$(settled "$OUT")" "$want" "screen after git asked on the terminal"
+  pull_case tty-pull-prints TERM=xterm-256color STUB_STAGE_SLEEP=0.2 "HOOK_SAYS=hook: updated"
+  expect_eq "$(settled "$OUT")" "${want/ ✓ repo/hook: updated
+ ✓ repo}" "screen after git printed"
+  RUNNER=()
+
+  # sudo's conversation is erased once it succeeds, and the header box above it stays whole.
+  if [ "$(id -u)" -ne 0 ]; then
+    ui_case tty-sudo-unanimated COLUMNS=80 STUB_SUDO_N=1
+    want=$(settled "$OUT")
+    for size in 40 24; do
+      RUNNER=("$HERE/tty_screen.py" --cols 80 --rows "$size" --)
+      ui_case "tty-sudo-$size" TERM=xterm-256color STUB_STAGE_SLEEP=0.2 STUB_SUDO_N=1 \
+        'STUB_SUDO_SAYS=[sudo] password: \nSorry, try again.\n[sudo] password: \n'
+      RUNNER=()
+      expect_eq "$(settled "$OUT")" "${want/→ sudo password needed for system changes/✓ sudo authenticated}" "screen after sudo"
+    done
+  fi
+
+  RUNNER=("$HERE/tty_screen.py" --interrupt-at "1 of 6" --)
+  ui_case tty-interrupt TERM=xterm-256color STUB_STAGE_SLEEP=5
+  RUNNER=()
+  expect_rc 130
+  case $OUT in *"! stopped    interrupted") ;; *) fail "Ctrl-C left more than its own row: '$OUT'" ;; esac
+else
+  echo "SKIP terminal cases: python3 missing" >&2
 fi
 
 for plain_args in "--plain" "-v" "--prompt-secrets" "--self-update" "--bogus" "--only dotfiles --skip tools"; do

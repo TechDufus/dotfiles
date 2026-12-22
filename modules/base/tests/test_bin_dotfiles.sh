@@ -135,6 +135,7 @@ do
   if [ "$stage" = settings ] && [ -z "$only" ]; then continue; fi
   want_any "$parts" || continue
   echo "mise bootstrap: $header"
+  sleep "${STUB_STAGE_SLEEP:-0}"
   if [ "$stage" = "${STUB_FAIL_STAGE:-}" ]; then
     echo "stub: boom in $stage"
     exit 3
@@ -221,8 +222,9 @@ new_case() {
   MISE_DIR="$C/xdg/config/mise"
 }
 
-OUT="" ERR="" RC=0
+OUT="" ERR="" RC=0 RUNNER=()
 # run_df [NAME=value ...] [args...]: run the real script with a scrubbed environment.
+# RUNNER, when set, is a command that runs it (the terminal cases).
 # NAME=value words (upper-case names) are added to the environment; the rest are script args.
 run_df() {
   local envs=() args=() a
@@ -256,7 +258,7 @@ run_df() {
     SUDO_LOG="$C/sudo.log" \
     STUB_UNAME_S=Linux STUB_UNAME_M=x86_64 \
     ${envs[@]+"${envs[@]}"} \
-    "$BIN" ${args[@]+"${args[@]}"} 2>"$C/stderr"); then
+    ${RUNNER[@]+"${RUNNER[@]}"} "$BIN" ${args[@]+"${args[@]}"} 2>"$C/stderr"); then
     RC=0
   else
     RC=$?
@@ -1120,6 +1122,37 @@ if command -v jq >/dev/null 2>&1; then
   expect_contains "$OUT" "login shell zsh" "shell result"
 else
   echo "SKIP status details: jq missing" >&2
+fi
+
+# On a terminal, frames are drawn over each other. Whatever is animated on the way, the screen
+# left behind must be the one the same run prints without animation, but for times and the
+# fixture repo's commit.
+settled() { sed -E 's/main [0-9a-f]{7,}/main SHA/; s/[0-9]+(\.[0-9])?s/T/g; s/ +/ /g; s/ $//' <<<"$1"; }
+tty_case() { # tty_case <name> <columns> [run_df words]
+  local name=$1 cols=$2 want want_rc
+  shift 2
+  ui_case "$name-unanimated" COLUMNS="$cols" "$@"
+  want=$(settled "$OUT") want_rc=$RC
+  RUNNER=("$HERE/tty_screen.py" --cols "$cols" --rows 40 --)
+  ui_case "$name" TERM=xterm-256color STUB_STAGE_SLEEP=0.2 "$@"
+  RUNNER=()
+  expect_rc "$want_rc"
+  expect_eq "$(settled "$OUT")" "$want" "screen after the run"
+}
+if command -v python3 >/dev/null 2>&1; then
+  tty_case tty-run 80 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
+  tty_case tty-dry-run 80 --dry-run
+  tty_case tty-failure 80 STUB_FAIL_STAGE=system
+  # The log path is never cut, so give it one that fits.
+  tty_case tty-narrow 46 "STUB_MODULES_OUT=$MODULES_OUT" XDG_STATE_HOME="$HOME/.local/state"
+
+  RUNNER=("$HERE/tty_screen.py" --interrupt-at "1 of 6" --)
+  ui_case tty-interrupt TERM=xterm-256color STUB_STAGE_SLEEP=5
+  RUNNER=()
+  expect_rc 130
+  case $OUT in *"! stopped    interrupted") ;; *) fail "Ctrl-C left more than its own row: '$OUT'" ;; esac
+else
+  echo "SKIP terminal cases: python3 missing" >&2
 fi
 
 for plain_args in "--plain" "-v" "--prompt-secrets" "--self-update" "--bogus" "--only dotfiles --skip tools"; do

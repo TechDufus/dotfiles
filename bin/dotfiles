@@ -27,9 +27,11 @@ NO_SUDO_PARTS=" repos dotfiles mise-shell-activate macos-defaults macos-launchd-
 
 UI=0 PLAIN=0 ANIM=0 COLOR=0 DRY=0 UPGRADE_MODE=0 ONLY="" SKIP="" PASS=() CONFIG_ARGS=() FORCE_PREVIEW=0
 CHILD="" SUDO_PID="" INFO="" PREVIEW_DIR="" PREVIEW_NOTICE="" RIGHT=78 NOW=0 T0=0 RUN_T0=0 HAVE_FRAC=0
-LOG_SCAN=0 STAGE_START=0 STAGE_END=0 CUR_STAGE="" MAPPED_STAGE="" STAGE_INDEX=0 STAGE_TOTAL=6
+LOG_SCAN=0 STAGE_START=0 STAGE_END=0 CUR_STAGE="" MAPPED_STAGE="" STAGE_INDEX=0
+PLAN=(packages system dotfiles shell tools modules)
 FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0 COLS=80 HOST="" SHELL_STATE="" STRIPPED=""
-RAIL="" RAIL_W=0 TICK=""
+# Footer rule as progress bar: FILL glides to TARGET (both in 1/1000 of the width BAR_W).
+BAR="" BAR_W=0 FILL=0 TARGET=0 FOOT="" NOTE="" EL="" HOT=() WARM=() COLD=()
 RST="" BOLD="" C_TEXT="" C_SUB="" C_OVR="" C_SURF="" C_MAUVE="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED="" C_PEACH=""
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 
@@ -608,74 +610,9 @@ osc() { # osc <state;percent>: terminal tab progress (OSC 9;4)
   return 0
 }
 
-# progress_rail <frame-index> -> RAIL, RAIL_W: stage progress for terminals without OSC 9;4
-progress_rail() {
-  local frame=${1:-0} cells=$STAGE_TOTAL filled i cell plain="" out="" max_cells=8 shown=$STAGE_INDEX
-  [ "$shown" -le "$STAGE_TOTAL" ] || shown=$STAGE_TOTAL
-  [ "$cells" -le "$max_cells" ] || cells=$max_cells
-  if [ "$STAGE_TOTAL" -le "$max_cells" ]; then
-    filled=$shown
-  else
-    filled=$((shown * cells / STAGE_TOTAL))
-  fi
-  [ "$filled" -le "$cells" ] || filled=$cells
-  for ((i = 0; i < cells; i++)); do
-    if [ "$i" -lt "$filled" ]; then
-      cell="${C_GREEN}▰${RST}"
-      plain="${plain}▰"
-    elif [ "$i" -eq "$filled" ] && [ "$shown" -lt "$STAGE_TOTAL" ]; then
-      cell="${C_MAUVE}${FRAMES[$((frame % 10))]}${RST}"
-      plain="${plain}${FRAMES[$((frame % 10))]}"
-    else
-      cell="${C_SURF}▱${RST}"
-      plain="${plain}▱"
-    fi
-    out="${out}${cell}"
-  done
-  out="${out} ${C_OVR}${shown}/${STAGE_TOTAL}${RST}"
-  plain="${plain} ${shown}/${STAGE_TOTAL}"
-  RAIL=$out
-  RAIL_W=${#plain}
-}
-
-# ticker_text <text> <width> <tick> -> TICK: scroll overflowing detail, pausing at both ends
-ticker_text() {
-  local text=$1 width=$2 tick=$3 max hold=8 step=2 travel period t off
-  max=$((${#text} - width))
-  if [ "$max" -le 0 ]; then
-    TICK=$text
-    return 0
-  fi
-  travel=$((max * step))
-  period=$((hold + travel + hold))
-  t=$((tick % period))
-  if [ "$t" -lt "$hold" ]; then
-    off=0
-  elif [ "$t" -lt $((hold + travel)) ]; then
-    off=$(((t - hold) / step))
-  else
-    off=$max
-  fi
-  TICK=${text:off:width}
-}
-
-# stage_row <color> <glyph> <label> <detail> <elapsed> [rail] [tick] -> ROW (4-space indent, label padded to 10)
+# stage_row <color> <glyph> <label> <detail> <elapsed> -> ROW (4-space indent, label padded to 10)
 stage_row() {
-  local room=$((RIGHT - 2 - 17 - 8)) pad rail=${6:-} tick=${7:-} shown
-  if [ -n "$rail" ] && [ -n "$5" ]; then
-    room=$((room - RAIL_W - 1))
-    [ "$room" -ge 1 ] || room=1
-    if [ -n "$tick" ] && [ "${#4}" -gt "$room" ]; then
-      ticker_text "$4" "$room" "$tick"
-      shown=$TICK
-    else
-      fit "$4" "$room"
-      shown=$FIT
-    fi
-    printf -v pad '%*s' $((room - ${#shown})) ''
-    printf -v ROW '    %s%s%s %s%-10s%s %s%s%s%s %s %s%7s%s' "$1" "$2" "$RST" "$BOLD$C_TEXT" "$3" "$RST" "$C_SUB" "$shown" "$RST" "$pad" "$rail" "$C_OVR" "$5" "$RST"
-    return 0
-  fi
+  local room=$((RIGHT - 2 - 17 - 8)) pad
   fit "$4" "$room"
   if [ -n "$5" ]; then
     printf -v pad '%*s' $((room - ${#FIT})) ''
@@ -685,19 +622,129 @@ stage_row() {
   fi
 }
 
-row_out() { # print ROW, replacing a spinner frame when animated
-  if [ "$ANIM" = 1 ]; then printf '\r\033[K'; fi
-  printf '%s\n' "$ROW"
+row_out() { printf '%s%s\n' "$ROW" "$EL"; }
+
+# ---- live region: the running stage's row above the footer it settles into ----
+#
+# Each frame leaves the cursor at the start of the running row, so finished rows overwrite the
+# region from the top and the next frame redraws it below them. Everything printed while the
+# region is up must therefore end its lines with $EL.
+
+setup_bar() { # the bar's colors per column: mauve to blue, like the ◆ in the README header
+  local i r g b
+  BAR_W=$((RIGHT - 2))
+  for ((i = 0; i < BAR_W; i++)); do
+    HOT[i]="" WARM[i]="" COLD[i]=""
+    [ "$COLOR" = 1 ] || continue
+    r=$((203 - 66 * i / (BAR_W - 1))) g=$((166 + 14 * i / (BAR_W - 1))) b=$((247 + 3 * i / (BAR_W - 1)))
+    HOT[i]=$'\033'"[38;2;$r;$g;${b}m"
+    WARM[i]=$'\033'"[38;2;$((r * 65 / 100));$((g * 65 / 100));$((b * 65 / 100))m"
+    COLD[i]=$'\033'"[38;2;$((r * 38 / 100));$((g * 38 / 100));$((b * 38 / 100))m"
+  done
 }
 
-settle_row() { # settle_row <color> <glyph> <label> <detail> <elapsed>: finish beat, then final row
-  if [ "$ANIM" = 1 ] && [ -n "$5" ]; then
-    stage_row "$C_MAUVE" "$2" "$3" "$4" "$5"
-    printf '\r\033[K%s' "$ROW"
-    sleep 0.08
-  fi
-  stage_row "$1" "$2" "$3" "$4" "$5"
-  row_out
+# plan_stages: PLAN = the stages --only/--skip leave, in the order mise applies them.
+plan_stages() {
+  local spec part parts plan=()
+  for spec in packages:accounts,plugins,packages system:files,ssh,services,firewall,compose dotfiles:repos,dotfiles \
+    shell:mise-shell-activate,macos-defaults,macos-launchd-agents,macos-launchd-daemons,linux-systemd-units,user \
+    settings:settings tools:tools modules:task,final-hook; do
+    # mise prints a settings section only when there are settings to apply.
+    if [ "$spec" = settings:settings ] && [ -z "$ONLY" ]; then continue; fi
+    parts=${spec#*:}
+    for part in ${parts//,/ }; do
+      if wants_part "$part"; then
+        plan+=("${spec%%:*}")
+        break
+      fi
+    done
+  done
+  [ "${#plan[@]}" -eq 0 ] || PLAN=("${plan[@]}")
+}
+
+aim_bar() { # aim_bar <n>: TARGET = n/1000 into the running stage; mirrored to the terminal tab
+  local was=$TARGET
+  TARGET=$(((STAGE_INDEX * 1000 + $1) / ${#PLAN[@]}))
+  [ "$TARGET" = "$was" ] || osc "1;$((TARGET / 10))"
+}
+
+enter_stage() { # enter_stage <stage>: only ever forward; mise can return to an earlier section
+  local i
+  CUR_STAGE=$1
+  for ((i = STAGE_INDEX; i < ${#PLAN[@]}; i++)); do
+    if [ "${PLAN[i]}" = "$1" ]; then
+      STAGE_INDEX=$i
+      break
+    fi
+  done
+  aim_bar 0
+}
+
+glide() { # glide <n>: move FILL 1/n of the way to TARGET, at least one step
+  [ "$FILL" -ge "$TARGET" ] || FILL=$((FILL + (TARGET - FILL + $1 - 1) / $1))
+}
+
+# draw_bar <live|ok|fail> <tick> -> BAR: solid up to FILL, then the running stage's share with a
+# pulse crossing it (red when it failed), then the plain rule.
+draw_bar() {
+  local i half full end head behind
+  half=$((FILL * BAR_W * 2 / 1000))
+  full=$((half / 2))
+  end=$(((STAGE_INDEX + 1) * BAR_W / ${#PLAN[@]}))
+  if [ "$1" = fail ] && [ "$full" -ge "$end" ]; then full=$((end - 1)); fi
+  head=$((full + $2 % (end - full + 9)))
+  BAR=""
+  for ((i = 0; i < BAR_W; i++)); do
+    if [ "$i" -lt "$full" ]; then
+      BAR+="${HOT[i]}━"
+    elif [ "$i" -ge "$end" ]; then
+      rule $((BAR_W - i))
+      BAR+="$C_SURF$REP"
+      break
+    elif [ "$1" = fail ]; then
+      BAR+="${C_RED}━"
+    elif [ "$i" -eq "$full" ] && [ $((half % 2)) -eq 1 ]; then
+      BAR+="${HOT[i]}╾"
+    else
+      behind=$((head - i))
+      case $behind in
+        0 | 1) BAR+="${HOT[i]}━" ;;
+        -1 | 2 | 3) BAR+="${WARM[i]}─" ;;
+        *) BAR+="${COLD[i]}─" ;;
+      esac
+    fi
+  done
+  BAR+=$RST
+}
+
+# draw_footer <live|ok|fail> <tick> <color> <glyph> <label> <position> <elapsed> -> FOOT (4 lines)
+draw_footer() {
+  local pad=""
+  draw_bar "$1" "$2"
+  [ -z "$7" ] || printf -v pad '%*s' $((RIGHT - 9 - ${#5} - ${#6} - ${#7})) ''
+  printf -v FOOT '%s\n  %s%s\n    %s%s%s %s%s%s %s%s%s%s%s\n    %s%s%s' "$EL" "$BAR" "$EL" \
+    "$3" "$4" "$RST" "$BOLD$C_TEXT" "$5" "$RST" "$C_OVR" "$6" "$pad" "$7" "$RST$EL" "$C_OVR" "$NOTE" "$RST"
+}
+
+# paint <rows> <text>: draw text in place and return the cursor to its start, <rows> up. Without
+# wrapping, a terminal narrower than the layout clips a frame instead of scrolling it away.
+paint() { printf '\033[?2026h\033[?7l\r%s\033[J\033[%sA\r\033[?7h\033[?2026l' "$2" "$1"; }
+
+live_frame() { # live_frame <tick> <label> <detail>
+  local verb=converging position=""
+  [ "$DRY" = 0 ] || verb=previewing
+  [ -z "$CUR_STAGE" ] || position="$((STAGE_INDEX + 1)) of ${#PLAN[@]}"
+  now_ms
+  fmt_time $((NOW - T0))
+  stage_row "$C_MAUVE" "${FRAMES[$(($1 / 2 % 10))]}" "$2" "$3" "$FMT"
+  fmt_time $((NOW - RUN_T0))
+  glide 4
+  draw_footer live "$1" "$C_MAUVE" ◆ "$verb" "$position" "$FMT"
+  paint 4 "$ROW$EL"$'\n'"$FOOT"
+}
+
+live_clear() { # hand the terminal back: erase the region, show the cursor
+  [ "$ANIM" = 0 ] || printf '\033[?2026l\033[?7h\r\033[J\033[?25h'
 }
 
 # step <ok|run|warn|fail> <label> <text>: one finished line before or between stages (UI only)
@@ -746,14 +793,15 @@ draw_box() {
   local width=$((RIGHT - 4)) inner line pad
   inner=$((width - 4))
   rule $((width - 5 - ${#1}))
-  printf '    %s╭─ %s%s%s %s╮%s\n' "$C_SURF" "$C_SUB" "$1" "$C_SURF" "$REP" "$RST"
+  printf '    %s╭─ %s%s%s %s╮%s\n' "$C_SURF" "$C_SUB" "$1" "$C_SURF" "$REP" "$RST$EL"
   while IFS= read -r line; do
     fit "${line//$'\t'/ }" "$inner"
     printf -v pad '%*s' $((inner - ${#FIT})) ''
-    printf '    %s│%s %s%s%s%s %s│%s\n' "$C_SURF" "$RST" "$C_SUB" "$FIT" "$RST" "$pad" "$C_SURF" "$RST"
+    case $FIT in *ERROR*) FIT=$C_TEXT${FIT/ERROR/${C_RED}ERROR$C_TEXT} ;; esac
+    printf '    %s│%s %s%s%s%s %s│%s\n' "$C_SURF" "$RST" "$C_SUB" "$FIT" "$RST" "$pad" "$C_SURF" "$RST$EL"
   done
   rule $((width - 2))
-  printf '    %s╰%s╯%s\n' "$C_SURF" "$REP" "$RST"
+  printf '    %s╰%s╯%s\n' "$C_SURF" "$REP" "$RST$EL"
 }
 
 # ---- log, live detail and results of one stage ----
@@ -800,13 +848,8 @@ stage_for_header() { # stage_for_header <header-body> -> MAPPED_STAGE (empty = i
   esac
 }
 
-update_osc_progress() {
-  local pct=$((STAGE_INDEX * 100 / STAGE_TOTAL))
-  [ "$pct" -le 95 ] || pct=95
-  osc "1;$pct"
-}
-
-# live_detail <stage> -> DETAIL: the latest log line, or "<module> (k of N)" while modules run
+# live_detail <stage> -> DETAIL: the latest log line, or "<module> (k of N)" while modules run.
+# Only modules report how far along they are, so only they move the bar within a stage.
 live_detail() {
   local line k="" name=""
   DETAIL=""
@@ -814,7 +857,12 @@ live_detail() {
     # mise prints "[bootstrap:<name>] $ <cmd>" when a task starts, "... skipping" when up to date
     read -r k name < <(stage_lines | awk '/^\[bootstrap:[^]]+\] (\$ |.*skipping)/ { n++; s = $0; sub(/^\[bootstrap:/, "", s); sub(/\].*/, "", s); name = s } END { if (n) print n, name }') || true
     [ -n "$k" ] || return 0
-    if [ "$TASK_TOTAL" -gt 0 ]; then DETAIL="$name ($k of $TASK_TOTAL)"; else DETAIL="$name ($k)"; fi
+    if [ "$TASK_TOTAL" -ge "$k" ]; then
+      DETAIL="$name ($k of $TASK_TOTAL)"
+      aim_bar $(((k - 1) * 1000 / TASK_TOTAL))
+    else
+      DETAIL="$name ($k)"
+    fi
     return 0
   fi
   while IFS= read -r line; do
@@ -831,14 +879,10 @@ spin() { # spin <label> <detail>: animate until CHILD exits; no-op without a ter
   local i=0
   printf '\033[?25l'
   while kill -0 "$CHILD" 2>/dev/null; do
-    now_ms
-    fmt_time $((NOW - T0))
-    stage_row "$C_MAUVE" "${FRAMES[$((i % 10))]}" "$1" "${2:-}" "$FMT"
-    printf '\r\033[K%s' "$ROW"
-    sleep 0.1
+    live_frame "$i" "$1" "$2"
+    sleep 0.05
     i=$((i + 1))
   done
-  printf '\033[?25h'
 }
 
 # scan_log <final>: advance LOG_SCAN across complete lines in $LOG, closing finished stages
@@ -864,10 +908,8 @@ scan_log() {
             now_ms
             fmt_time $((NOW - T0))
             stage_ok "$CUR_STAGE" "$FMT"
-            STAGE_INDEX=$((STAGE_INDEX + 1))
-            update_osc_progress
           fi
-          CUR_STAGE=$MAPPED_STAGE
+          enter_stage "$MAPPED_STAGE"
           STAGE_START=$lineno
           STAGE_END=0
           now_ms
@@ -881,33 +923,20 @@ scan_log() {
 
 spin_bootstrap() { # animate live stage rows while a single 'mise bootstrap' runs
   [ "$ANIM" = 1 ] || return 0
-  local i=0 detail="" label="" dtick=0
+  local i=0 shown=""
+  DETAIL=starting
   printf '\033[?25l'
   while kill -0 "$CHILD" 2>/dev/null; do
-    scan_log 0
-    if [ $((i % 3)) -eq 0 ]; then
-      if [ -n "$CUR_STAGE" ]; then
-        live_detail "$CUR_STAGE"
-        if [ "$DETAIL" != "$detail" ]; then
-          detail=$DETAIL
-          dtick=0
-        fi
-      elif [ "$detail" != starting ]; then
-        detail="starting"
-        dtick=0
-      fi
+    [ $((i % 2)) -eq 1 ] || scan_log 0
+    # A new stage must not wear the last one's detail, so its first frame reads its own.
+    if [ -n "$CUR_STAGE" ] && { [ "$CUR_STAGE" != "$shown" ] || [ $((i % 6)) -eq 0 ]; }; then
+      live_detail "$CUR_STAGE"
+      shown=$CUR_STAGE
     fi
-    label=${CUR_STAGE:-bootstrap}
-    now_ms
-    fmt_time $((NOW - T0))
-    progress_rail "$i"
-    stage_row "$C_MAUVE" "${FRAMES[$((i % 10))]}" "$label" "$detail" "$FMT" "$RAIL" "$dtick"
-    printf '\r\033[K%s' "$ROW"
-    sleep 0.1
+    live_frame "$i" "${CUR_STAGE:-bootstrap}" "$DETAIL"
+    sleep 0.05
     i=$((i + 1))
-    dtick=$((dtick + 1))
   done
-  printf '\033[?25h'
 }
 
 # The user part runs `chsh -s`, which may ask for a password. Inspect its state so we can
@@ -932,6 +961,7 @@ login_shell_state() { # -> SHELL_STATE
 
 apply_login_shell_attended() {
   local rc=0
+  live_clear
   printf '\n$ mise bootstrap user apply --yes (on the terminal, not logged)\n' >>"$LOG"
   step run shell "chsh may ask for your password"
   mise_in_context bootstrap user apply --yes ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} || rc=$?
@@ -970,7 +1000,6 @@ gather_info() {
     now_ms
     T0=$NOW
     spin checking "reading machine state"
-    printf '\r\033[K'
   fi
   wait "$CHILD" || true
   CHILD=""
@@ -1193,10 +1222,11 @@ stage_result() { # stage_result <stage> -> RESULT, EXTRA, WARNS, INFOS
 stage_ok() { # stage_ok <stage> <elapsed>
   local line name msg
   stage_result "$1"
-  settle_row "$C_GREEN" ✓ "$1" "$RESULT" "$2"
+  stage_row "$C_GREEN" ✓ "$1" "$RESULT" "$2"
+  row_out
   for line in ${EXTRA[@]+"${EXTRA[@]}"}; do
     fit "$line" $((RIGHT - 10))
-    printf '        %s%s%s\n' "$C_OVR" "$FIT" "$RST"
+    printf '        %s%s%s\n' "$C_OVR" "$FIT" "$RST$EL"
   done
   for line in ${INFOS[@]+"${INFOS[@]}"}; do
     name=${line%%$'\t'*}
@@ -1213,7 +1243,8 @@ stage_ok() { # stage_ok <stage> <elapsed>
 }
 
 stage_failed() { # stage_failed <stage> <status> <elapsed>
-  settle_row "$C_RED" ✗ "$1" "failed (exit $2)" "$3"
+  stage_row "$C_RED" ✗ "$1" "failed (exit $2)" "$3"
+  row_out
   osc "2;100"
   stage_lines | tail -n 15 | draw_box "$1 · last lines"
 }
@@ -1273,7 +1304,7 @@ on_signal() { # on_signal <exit status>
   trap - INT TERM
   [ -z "$CHILD" ] || kill_tree "$CHILD"
   CHILD=""
-  if [ "$ANIM" = 1 ]; then printf '\r\033[K\033[?25h'; fi
+  live_clear
   step warn stopped "interrupted"
   exit "$1"
 }
@@ -1281,7 +1312,7 @@ on_signal() { # on_signal <exit status>
 ui_init() {
   UI=1
   [ -z "${EPOCHREALTIME:-}" ] || HAVE_FRAC=1
-  if [ -t 1 ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ]; then ANIM=1; fi
+  if [ -t 1 ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ]; then ANIM=1 EL=$'\033[K'; fi
   COLOR=$ANIM
   [ -z "${NO_COLOR:-}" ] || COLOR=0
   setup_colors
@@ -1290,7 +1321,10 @@ ui_init() {
   RIGHT=$COLS
   [ "$RIGHT" -le 80 ] || RIGHT=80
   RIGHT=$((RIGHT - 2))
-  [ "$RIGHT" -ge 50 ] || RIGHT=50
+  [ "$RIGHT" -ge 34 ] || RIGHT=34
+  setup_bar
+  case $LOG in "$HOME"/*) NOTE="log ~${LOG#"$HOME"}" ;; *) NOTE="log $LOG" ;; esac
+  [ "$DRY" = 0 ] || NOTE="preview log is temporary; use --plain to retain output"
   now_ms
   RUN_T0=$NOW
   mkdir -p "$STATE_DIR"
@@ -1302,30 +1336,32 @@ ui_init() {
 }
 
 ui_footer() { # ui_footer <status>
-  local label color glyph short=$LOG
+  local state=ok color=$C_GREEN glyph=✓ label=converged
   now_ms
   fmt_time $((NOW - RUN_T0))
   if [ "$1" -ne 0 ]; then
-    glyph=✗ color=$C_RED label="failed in $FMT"
-  elif [ "$DRY" = 1 ]; then
-    glyph=✓ color=$C_GREEN label="dry run in $FMT"
+    state=fail color=$C_RED glyph=✗ label=failed
   else
-    glyph=✓ color=$C_GREEN label="converged in $FMT"
+    [ "$DRY" = 0 ] || label="dry run"
+    TARGET=1000
   fi
-  case $LOG in "$HOME"/*) short=\~"${LOG#"$HOME"}" ;; esac
-  rule $((RIGHT - 2))
-  printf '\n  %s%s%s\n' "$C_SURF" "$REP" "$RST"
-  printf '    %s%s%s %s%s%s\n' "$color" "$glyph" "$RST" "$BOLD$C_TEXT" "$label" "$RST"
-  if [ "$DRY" = 1 ]; then
-    printf '    %spreview log is temporary; use --plain to retain output%s\n\n' "$C_OVR" "$RST"
-  else
-    printf '    %slog %s%s\n\n' "$C_OVR" "$short" "$RST"
-  fi
+  while [ "$ANIM" = 1 ] && [ "$state" = ok ] && [ "$FILL" -lt "$TARGET" ]; do
+    glide 2
+    draw_footer ok 0 "$color" "$glyph" "$label in $FMT" "" ""
+    paint 3 "$FOOT"
+    sleep 0.025
+  done
+  FILL=$TARGET
+  draw_footer "$state" 0 "$color" "$glyph" "$label in $FMT" "" ""
+  printf '%s' "$FOOT"
+  [ "$ANIM" = 0 ] || printf '\033[J'
+  printf '\n\n'
 }
 
 run_bootstrap() {
   local rc=0 a base_line defer_user=0 run_main=1 skip_next=0 has_other_only=0
   local main_pass=()
+  plan_stages
   [ "$DRY" = 1 ] || prime_sudo
   gather_info
 
@@ -1379,13 +1415,6 @@ run_bootstrap() {
     STAGE_START=$((LOG_SCAN + 1))
     STAGE_END=0
     CUR_STAGE=""
-    STAGE_INDEX=0
-    STAGE_TOTAL=6
-    if [ -n "$ONLY" ]; then
-      local parts_n=0 _p IFS=,
-      for _p in $ONLY; do parts_n=$((parts_n + 1)); done
-      [ "$parts_n" -eq 0 ] || STAGE_TOTAL=$parts_n
-    fi
 
     osc "1;0"
     now_ms

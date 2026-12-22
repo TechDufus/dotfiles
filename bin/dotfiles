@@ -33,7 +33,7 @@ FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0
 # Footer rule as progress bar: FILL glides to TARGET (both in 1/1000 of the width BAR_W).
 BAR="" BAR_W=0 FILL=0 TARGET=0 FOOT="" NOTE="" EL="" TICK=0 SHADE=() DIM=5
 # Header box: HEAD_UP = lines from its top edge down to the cursor, 0 once it must not be repainted.
-BOX="" HEAD_UP=0 ROWS=0 RESIZED=0
+BOX="" HEAD_UP=0 HELD=0 ROWS=0 RESIZED=0
 RST="" BOLD="" C_TEXT="" C_SUB="" C_OVR="" C_SURF="" C_MAUVE="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED="" C_PEACH=""
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 
@@ -201,10 +201,27 @@ warn_step() {
   if [ "$UI" = 1 ]; then step warn "$1" "$2"; else echo "dotfiles: $3"; fi
 }
 
+# git_sync <git args>: a git command that may talk to the remote, run hooks or ask for a password.
+git_sync() {
+  local out="" rc=0
+  if [ "$UI" = 0 ]; then
+    git "$@"
+    return
+  fi
+  hold_box 8 # prompts go straight to the terminal, everything else into $out
+  out=$(git "$@" 2>&1) || rc=$?
+  release_box || true
+  if [ -n "$out" ]; then
+    head_stop
+    printf '%s\n' "$out" >&2
+  fi
+  return "$rc"
+}
+
 pull_repo() {
   local before after count
   before=$(git -C "$DOTFILES_DIR" rev-parse --short HEAD)
-  git -C "$DOTFILES_DIR" pull --ff-only --quiet
+  git_sync -C "$DOTFILES_DIR" pull --ff-only --quiet
   [ "$UI" = 1 ] || return 0
   after=$(git -C "$DOTFILES_DIR" rev-parse --short HEAD)
   if [ "$before" = "$after" ]; then
@@ -219,7 +236,7 @@ sync_repo() {
   local branch
   if [ ! -e "$DOTFILES_DIR/.git" ]; then
     if [ "$UI" = 1 ]; then
-      git clone --quiet "$REPO_URL" "$DOTFILES_DIR"
+      git_sync clone --quiet "$REPO_URL" "$DOTFILES_DIR"
       step ok repo cloned
     else
       git clone "$REPO_URL" "$DOTFILES_DIR"
@@ -691,6 +708,28 @@ head_stop() { # put the header's border to rest for good
   trace_box 0 $((2 * BAR_W + 2)) "$DIM"
   printf '%s' "$BOX"
   HEAD_UP=0
+}
+
+# hold_box <lines>: another program is about to use the terminal. With that many empty lines
+# below, what it prints cannot scroll, so release_box can erase it and know where the box is.
+hold_box() {
+  local i up=$HEAD_UP
+  HELD=0
+  head_stop
+  [ "$up" -gt 0 ] && [ $((up + 1 + $1)) -le "$ROWS" ] || return 0
+  HELD=$up
+  for ((i = 0; i < $1; i++)); do printf '\n'; done
+  printf '\033[%sA\0337' "$1"
+}
+
+release_box() { # fails, leaving the screen as it is, when nothing was held or the window changed
+  local up=$HELD size="$ROWS $COLS" IFS=$' \t\n'
+  HELD=0
+  [ "$up" -gt 0 ] || return 1
+  term_size
+  [ "$ROWS $COLS" = "$size" ] || return 1
+  printf '\0338\033[J'
+  HEAD_UP=$up
 }
 
 resized() { # rows only keep their distance to the header while nothing wraps or scrolls off
@@ -1324,7 +1363,7 @@ stage_failed() { # stage_failed <stage> <status> <elapsed>
 
 # prime_sudo: ask for the password up front, visibly, so no spinner hides a prompt.
 prime_sudo() {
-  local part need=1 room=16 up=$HEAD_UP i
+  local part need=1
   if [ -n "$ONLY" ]; then
     need=0
     local IFS=,
@@ -1334,22 +1373,10 @@ prime_sudo() {
   fi
   [ "$need" = 1 ] && [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 || return 0
   sudo -n true 2>/dev/null && return 0
-  # With enough empty lines below, nothing sudo prints can scroll, so its conversation can be
-  # erased afterwards and the header box is still where it was.
-  if [ "$up" -gt 0 ] && [ $((up + 1 + room)) -le "$ROWS" ]; then
-    for ((i = 0; i < room; i++)); do printf '\n'; done
-    printf '\033[%sA\0337' "$room"
-  else
-    room=0
-  fi
-  head_stop
+  hold_box 16
   step run sudo "password needed for system changes"
   if sudo -v; then
-    if [ "$room" -gt 0 ]; then
-      printf '\0338\033[J'
-      HEAD_UP=$up
-      step ok sudo authenticated
-    fi
+    if release_box; then step ok sudo authenticated; fi
     # Keep the ticket alive for the whole run; output is closed so no pipe waits on the sleep.
     (while kill -0 $$ 2>/dev/null; do
       sudo -n -v 2>/dev/null

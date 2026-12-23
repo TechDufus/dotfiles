@@ -1,9 +1,19 @@
 {
   "theme": "Dark",
-  "theme_dark": "dark-catppuccin",
+  "theme_dark": "abyss",
   "layout": "Float",
   "material": "Glass",
+  "blur": 21,
+  "density": "Islands",
   "tabs": "Vertical",
+  "tabs_resizable": true,
+  "tab_activity": true,
+  "pane_headers": "Split",
+  "cursor": {
+    "glide": 40,
+    "trail": "blaze",
+    "pulse": "ripple"
+  },
   "widgets": [
     {
       "id": "cwd"
@@ -27,6 +37,18 @@
       "id": "spacer"
     },
     {
+      "id": "usage:openai-codex"
+    },
+    {
+      "id": "usage:anthropic"
+    },
+    {
+      "id": "usage:google-ai-ultra"
+    },
+    {
+      "id": "usage:stencil"
+    },
+    {
       "id": "lines"
     },
     {
@@ -38,7 +60,83 @@
   ],
   "widget_look": "pills",
   "copy_on_select": true,
+  "keymap": "ghostty",
   "surface_chat": "Reader",
+  "chat_width": "Wide",
+  "surface_fold_thinking": true,
+  "surface_fold_work": true,
+  "keep_composer_open": true,
+  "prompt_style": "tern",
+  "prompt_parts": {
+    "clock": "h12",
+    "layout": {
+      "left": [
+        "dir",
+        "vcs",
+        "os_icon"
+      ],
+      "right": [
+        "status",
+        "command_execution_time",
+        "background_jobs",
+        "asdf",
+        "virtualenv",
+        "pyenv",
+        "goenv",
+        "nodenv",
+        "nvm",
+        "nodeenv",
+        "node_version",
+        "go_version",
+        "rust_version",
+        "rbenv",
+        "rvm",
+        "fvm",
+        "luaenv",
+        "jenv",
+        "plenv",
+        "perlbrew",
+        "phpenv",
+        "scalaenv",
+        "haskell_stack",
+        "kubecontext",
+        "terraform",
+        "aws",
+        "aws_eb_env",
+        "azure",
+        "gcloud",
+        "google_app_cred",
+        "toolbox",
+        "context",
+        "nordvpn",
+        "ranger",
+        "yazi",
+        "nnn",
+        "lf",
+        "xplr",
+        "vim_shell",
+        "midnight_commander",
+        "nix_shell",
+        "chezmoi_shell",
+        "todo",
+        "timewarrior",
+        "taskwarrior",
+        "per_directory_history",
+        "time"
+      ]
+    }
+  },
+  "git": {
+    "show_commit_author": true,
+    "diff_split": true
+  },
+  "agents": {
+    "auto_acp": true,
+    "own_tools": [
+      "claude",
+      "codex"
+    ]
+  },
   "font_family": "BerkeleyMono Nerd Font",
   "ui_font": "BerkeleyMono Nerd Font",
   "code_font": "BerkeleyMono Nerd Font"

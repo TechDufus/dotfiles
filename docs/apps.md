@@ -169,7 +169,14 @@ On macOS 15 or later, `bootstrap:rex` installs [Superlogical Rex](https://www.su
 
 Native mise merges and the bootstrap reset both use the standard Tern roots: `~/Library/Application Support/Tern` on macOS and `~/.config/tern` on Linux. `TERN_CONFIG_DIR` and a custom `XDG_CONFIG_HOME` are not supported by this module; the old role's alternate-root behavior is not carried forward.
 
-Tern shares dark Catppuccin styling, Float layout, Glass material, vertical tabs, BerkeleyMono Nerd Font, copy-on-select, and the Reader chat style (`surface_chat`). Bootstrap removes the legacy explicit opacity override so Tern's default applies. Use **Reload settings (`Control+Shift+F5`)** after settings cleanup; the macOS held-key-repeat preference in [macOS migration](migration.md#macos-migration) instead requires a full quit and reopen.
+macOS and Linux share the [Tern settings](../modules/tern/settings.json). The background, agent launcher, and macOS window controls and shortcuts stay local.
+
+- **Appearance:** Abyss dark theme, Float layout, Glass material with blur 21, Islands density, resizable vertical tabs with activity indicators, and split pane headers. The cursor uses glide 40, a blaze trail, and a ripple pulse.
+- **Terminal:** BerkeleyMono Nerd Font, Ghostty keymap, copy-on-select, and the Tern prompt with a 12-hour clock. The status bar shows usage for OpenAI Codex, Anthropic, Google AI Ultra, and Stencil.
+- **Chat:** Wide Reader view folds thinking and work and keeps the composer open. Automatic ACP is enabled, and Claude and Codex use their own tools.
+- **Git:** Split diffs and commit authors are enabled.
+
+Bootstrap removes the legacy explicit opacity override so Tern's default applies. Use **Reload settings (`Control+Shift+F5`)** after settings cleanup; the macOS held-key-repeat preference in [macOS migration](migration.md#macos-migration) instead requires a full quit and reopen.
 
 macOS and Omarchy now share **CapsLock → t** for Tern and **CapsLock → Shift+T** for Ghostty. Linux-only pane keys are `Control+]` / `Control+[` for next/previous pane and `Control+Alt+]` / `Control+Alt+[` for next/previous tab across sessions.
 

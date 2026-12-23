@@ -72,10 +72,7 @@ function isExecutable(pathname: string): string | undefined {
 	}
 }
 
-function findTrustedExecutable(name: string, cwd: string): { exe: string; paths: string[] } {
-	const resolvedCwd = realpathSync(cwd);
-	const root = gitRoot(resolvedCwd);
-	const roots = root ? [root] : [resolvedCwd];
+function lookupTrustedExecutable(name: string, ...roots: string[]): { exe: string; paths: string[] } | undefined {
 	const paths = trustedSearchPath(...roots);
 	for (const dir of paths) {
 		const candidate = join(dir, name);
@@ -84,7 +81,13 @@ function findTrustedExecutable(name: string, cwd: string): { exe: string; paths:
 			return { exe: target, paths };
 		}
 	}
-	throw new Error(`Cannot locate a trusted '${name}' executable on PATH.`);
+}
+
+function findTrustedExecutable(name: string, cwd: string, ...exclude: string[]): { exe: string; paths: string[] } {
+	const resolved = realpathSync(cwd);
+	const found = lookupTrustedExecutable(name, gitRoot(resolved) ?? resolved, ...exclude);
+	if (!found) throw new Error(`Cannot locate a trusted '${name}' executable on PATH.`);
+	return found;
 }
 
 interface RunResult {
@@ -1089,26 +1092,70 @@ export async function updatePullRequestBranch(
 	return { message };
 }
 
-export async function inspectLocalCheckout(cwd: string, signal?: AbortSignal): Promise<LocalCheckout> {
-	const resolved = realpathSync(cwd);
-	const root = gitRoot(resolved);
-	if (!root) throw new Error("Not inside a local Git repository.");
-	const { exe: gitExe, paths } = findTrustedExecutable("git", root);
-	const env = gitBaseEnv(paths);
-	const [branchRes, headRes, statusRes] = await Promise.all([
-		runCommand(gitExe, [...GIT_SAFE_ARGS, "branch", "--show-current"], root, env, signal),
-		runCommand(gitExe, [...GIT_SAFE_ARGS, "rev-parse", "--verify", "HEAD"], root, env, signal),
-		runCommand(gitExe, [...GIT_SAFE_ARGS, "status", "--porcelain=v1", "--untracked-files=normal"], root, env, signal),
-	]);
-	if (headRes.code !== 0 || !OID_RE.test(headRes.stdout.trim())) {
-		throw new Error(`Cannot determine local Git HEAD: ${headRes.stderr.trim() || "git rev-parse failed"}`);
+type CheckoutTip = Omit<LocalCheckout, "dirty">;
+
+async function checkoutTip(root: string, source: string, signal?: AbortSignal): Promise<CheckoutTip> {
+	const { exe, paths } = findTrustedExecutable("git", root, source);
+	const result = await runCommand(
+		exe, [...GIT_SAFE_ARGS, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"], root, gitBaseEnv(paths), signal,
+	);
+	const [head, ref] = result.stdout.trim().split("\n");
+	if (result.code !== 0 || !OID_RE.test(head)) {
+		throw new Error(`Cannot determine local Git HEAD: ${result.stderr.trim() || "git rev-parse failed"}`);
 	}
-	return {
-		root,
-		branch: branchRes.stdout.trim(),
-		head: headRes.stdout.trim(),
-		dirty: statusRes.stdout.trim().length > 0,
-	};
+	return { root, head, branch: ref?.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "" };
+}
+
+async function ovnfsTip(source: string, branch: string, head: string, signal?: AbortSignal) {
+	const ovnfs = lookupTrustedExecutable("ovnfs", source);
+	if (!ovnfs) return;
+	const result = await runCommand(ovnfs.exe, ["--json", "ls", "."], source, {
+		PATH: ovnfs.paths.join(delimiter),
+		HOME: process.env.HOME,
+		XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+		OVNFS_STATE: process.env.OVNFS_STATE,
+		OVNFS_MOUNT: process.env.OVNFS_MOUNT,
+	}, signal);
+	if (result.code !== 0) throw new Error("Cannot list ovnfs checkouts for this repository.");
+	const { checkouts } = JSON.parse(result.stdout);
+	if (!Array.isArray(checkouts)) throw new Error("Invalid ovnfs checkout list.");
+
+	// ovnfs reports changes since creation, not Git cleanliness. Only run status on the selected tree.
+	let match: CheckoutTip | undefined;
+	for (const entry of checkouts) {
+		if (entry?.git !== true || entry.source !== source || typeof entry.path !== "string" || !isAbsolute(entry.path)) continue;
+		if (!existsSync(join(entry.path, ".git"))) continue;
+		const tip = await checkoutTip(realpathSync(entry.path), source, signal);
+		if (tip.branch !== branch || tip.head !== head) continue;
+		if (match && match.root !== tip.root) {
+			throw new Error(`Refusing to push: multiple ovnfs checkouts match '${branch}' at ${head.slice(0, 7)}.`);
+		}
+		match = tip;
+	}
+	return match;
+}
+
+export async function inspectLocalCheckout(
+	cwd: string,
+	signal?: AbortSignal,
+	expected?: { branch: string; head: string },
+): Promise<LocalCheckout> {
+	const source = gitRoot(realpathSync(cwd));
+	if (!source) throw new Error("Not inside a local Git repository.");
+	let tip = await checkoutTip(source, source, signal);
+	if (expected?.branch && OID_RE.test(expected.head) && (tip.branch !== expected.branch || tip.head !== expected.head)) {
+		const match = await ovnfsTip(source, expected.branch, expected.head, signal);
+		if (!match) {
+			throw new Error(`Refusing to push: neither the session nor an ovnfs checkout matches expected PR branch '${expected.branch}' at ${expected.head.slice(0, 7)}.`);
+		}
+		tip = match;
+	}
+	const { exe, paths } = findTrustedExecutable("git", tip.root, source);
+	const status = await runCommand(
+		exe, [...GIT_SAFE_ARGS, "status", "--porcelain=v1", "--untracked-files=normal"], tip.root, gitBaseEnv(paths), signal,
+	);
+	if (status.code !== 0) throw new Error(`Cannot inspect Git working tree: ${status.stderr.trim() || "git status failed"}`);
+	return { ...tip, dirty: status.stdout.length > 0 };
 }
 
 export async function pushPrBranch(
@@ -1119,7 +1166,7 @@ export async function pushPrBranch(
 	target: PrTarget,
 	signal?: AbortSignal,
 ): Promise<string> {
-	const checkout = await inspectLocalCheckout(cwd, signal);
+	const checkout = await inspectLocalCheckout(cwd, signal, { branch: expectedBranch, head: expectedLocalHead });
 	if (checkout.dirty) {
 		throw new Error("Refusing to push: local working tree has uncommitted changes.");
 	}
@@ -1132,7 +1179,7 @@ export async function pushPrBranch(
 	if (checkout.head === expectedRemoteHead) {
 		throw new Error("Nothing new to push: local HEAD already matches remote PR head.");
 	}
-	const { exe: gitExe, paths } = findTrustedExecutable("git", checkout.root);
+	const { exe: gitExe, paths } = findTrustedExecutable("git", cwd, checkout.root);
 	const env = gitBaseEnv(paths);
 
 	// Ensure fast-forward over the last observed remote head (never force-push).
@@ -1188,9 +1235,27 @@ export async function pushPrBranch(
 		}
 	}
 
+	// An isolated checkout can change its Git config independently of the session.
+	const source = gitRoot(realpathSync(cwd));
+	if (source && source !== checkout.root) {
+		const args = [...GIT_SAFE_ARGS, "remote", "get-url", "--push", "--all", "--", remote];
+		const destination = await runCommand(gitExe, args, checkout.root, env, signal);
+		const url = destination.stdout.trim();
+		if (destination.code !== 0 || !url || url.includes("\n")) {
+			throw new Error("Refusing to push: expected a single ovnfs push destination.");
+		}
+		const id = parseRemoteIdentity(url);
+		if (id?.host !== target.host || id.name.toLowerCase() !== target.name.toLowerCase()) {
+			const original = await runCommand(gitExe, args, source, env, signal);
+			if (original.code !== 0 || original.stdout.trim() !== url) {
+				throw new Error("Refusing to push: ovnfs push destination differs from the PR and session remote.");
+			}
+		}
+	}
+
 	const push = await runCommand(
 		gitExe,
-		["--no-optional-locks", "push", remote, `refs/heads/${expectedBranch}:refs/heads/${expectedBranch}`],
+		["--no-optional-locks", "push", "--", remote, `${checkout.head}:refs/heads/${expectedBranch}`],
 		checkout.root,
 		env,
 		signal,

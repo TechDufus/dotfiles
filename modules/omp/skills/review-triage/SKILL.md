@@ -15,6 +15,8 @@ Use the PR's stated goal as the scope boundary. Before another fix, compare the 
 
 Count a fix and its re-review as one round. If two fixes fail the same check, test the assumption they share before trying a third. If three consecutive rounds still leave the PR blocked, stop before another fix. Tell the author what was tried, what still fails, and what decision needs their input.
 
+If the session is on another branch, run `ovnfs --json ls .` from the repository root. Check the listed paths with `git -C <path> status --branch`. Work in the clean checkout on the PR branch at the verified tip, not in the session tree. For `/watch` pushes, pass its full `git -C <path> rev-parse HEAD` as `localCommit`.
+
 For every unaddressed item:
 
 1. **Verify the problem, not the proposed fix.** Name a reachable case where the current PR head breaks the intended behavior or a contract. Cite the caller, invariant, or focused check that proves or disproves it. A future caller or a style preference alone is not a blocker. If a credible high-impact risk remains uncertain, flag it for the owner rather than guessing. Group findings with the same root cause, but keep a verdict for each `itemId`.

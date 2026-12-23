@@ -11,7 +11,7 @@ mkdir -p "$root/bin" "$root/remote.git" "$root/work" "$root/home"
 env -i HOME="$root/home" TMPDIR="$root" PATH="$root/bin:/usr/bin:/bin" \
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$bun_bin" - "$repo_root" "$root" <<'TS'
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -272,6 +272,81 @@ assert.ok(unrelated);
 const pushed = await pushPrBranch(work, "feat/fix", newHead, remoteHead, autoTarget);
 assert.equal(pushed, newHead);
 assert.equal(git(remote, "rev-parse", "refs/heads/feat/fix"), newHead);
+
+// 5. A watch started in a subdirectory of main can publish a verified ovnfs tip.
+// Only the CLI inventory is simulated; selection, branch/HEAD checks and pushes use real Git.
+const { WatchController, DEFAULT_WATCH_CONFIG } = await import(pathToFileURL(join(repoRoot, "modules/omp/skills/review-triage/engine.ts")).href);
+const source = await realpath(ghWork);
+const cwd = join(source, "src");
+await mkdir(cwd);
+const commit = (dir, message) => {
+  git(dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", message, "--allow-empty");
+  return git(dir, "rev-parse", "HEAD");
+};
+const mainHead = commit(source, "session on main");
+git(source, "remote", "set-url", "--push", "origin", remote);
+const prHead = () => git(remote, "rev-parse", "refs/heads/feat/fix");
+const inventory = join(root, "checkouts.json");
+const pr = { source, git: true, path: await realpath(work), dirty: true };
+const list = (...checkouts) => writeFile(inventory, JSON.stringify({ checkouts }));
+await writeFile(join(bin, "ovnfs"), `#!/bin/sh
+set -eu
+[ "$(pwd -P)" = "${source}" ] || exit 1
+cat "${inventory}"
+`, { mode: 0o700 });
+
+const controller = new WatchController({
+  cwd,
+  github: { ...ghMod.createGitHubClient(), async fetchSnapshot() { return { ...snap, headRefOid: prHead() }; } },
+  timers: { setTimeout, setInterval, clearTimer: clearTimeout },
+  now: () => Date.parse("2026-12-09T00:00:00Z"),
+  isIdle: () => true, wakeAgent() {}, onStateChange() {}, onWaveComplete() {},
+});
+const record = (localCommit) => controller.recordWave({
+  summary: "Verified in PR checkout", push: true, localCommit,
+  verdicts: [{ itemId: "PRRC_1", verdict: "valid-simple", summary: "Guarded", fixedCommit: localCommit }],
+});
+try {
+  const verified = commit(work, "fix: verified in checkout");
+  await controller.start("#77", DEFAULT_WATCH_CONFIG);
+  await assert.rejects(() => record(undefined), /localCommit/, "never infer a push from another branch");
+  await record(verified);
+  assert.equal(prHead(), newHead, "ask mode waits for approval");
+
+  await list({ ...pr, source: join(root, "other") });
+  await assert.rejects(() => controller.approvePending(), /expected PR branch/, "ignore other repositories");
+  const other = join(root, "other checkout");
+  await mkdir(other);
+  git(other, "init", "-q", "-b", "main");
+  git(other, "fetch", "-q", work, "feat/fix");
+  git(other, "switch", "-q", "-c", "feat/fix", "FETCH_HEAD");
+  await list(pr, { ...pr, path: other });
+  await assert.rejects(() => controller.approvePending(), /multiple ovnfs checkouts/);
+  git(other, "switch", "-q", "-c", "different-branch");
+  await writeFile(join(work, "scratch.txt"), "unfinished\n");
+  await assert.rejects(() => controller.approvePending(), /uncommitted changes/);
+  await rm(join(work, "scratch.txt"));
+  git(work, "remote", "set-url", "--push", "origin", other);
+  await assert.rejects(() => controller.approvePending(), /push destination differs/);
+  git(work, "remote", "set-url", "--push", "origin", remote);
+  assert.equal(prHead(), newHead);
+  await writeFile(join(cwd, "scratch.txt"), "keep local work\n");
+  assert.equal((await controller.approvePending()).pushedOid, verified);
+  assert.equal(prHead(), verified);
+
+  // A second checkout on the same branch at the old tip must not shadow the new fix.
+  git(other, "switch", "-q", "feat/fix");
+  await list({ ...pr, path: other }, pr);
+  const next = commit(work, "fix: second review");
+  await controller.start("#77", { ...DEFAULT_WATCH_CONFIG, mode: "auto" });
+  assert.equal((await record(next)).pushedOid, next);
+  assert.equal(prHead(), next);
+  assert.equal(git(source, "branch", "--show-current"), "main");
+  assert.equal(git(source, "rev-parse", "HEAD"), mainHead);
+  assert.equal(await readFile(join(cwd, "scratch.txt"), "utf8"), "keep local work\n");
+} finally {
+  controller.stop();
+}
 
 console.log("pr-watch github tests passed");
 TS

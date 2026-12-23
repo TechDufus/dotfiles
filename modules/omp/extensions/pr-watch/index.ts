@@ -784,7 +784,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		parameters: z.object({
 			summary: z.string().min(1).describe("One-line summary of the evaluated wave."),
 			push: z.boolean().optional().describe("Set true when a clean verified local commit is ready to push to the PR branch."),
-			localCommit: z.string().optional().describe("Verified local commit OID implementing the valid-simple fixes."),
+			localCommit: z.string().optional().describe("Full verified HEAD OID implementing the fixes. Required to push from an ovnfs checkout outside the session directory."),
 			verdicts: z.array(z.object({
 				itemId: z.string().min(1).describe("Exact itemId from the watch batch."),
 				threadId: z.string().optional().describe("Optional cross-check for inline feedback only. The watch targets the thread fetched for itemId."),

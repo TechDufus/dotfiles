@@ -1460,19 +1460,14 @@ export class WatchController {
 		}
 		const expectedRemoteHead = batch?.headOid || this.state.knownHeadOid;
 
+		// Only infer a tip from the session's own PR branch. An ovnfs push needs the verified OID.
 		let localHead = input.localCommit?.trim() || undefined;
-		let checkoutError: string | undefined;
-		if (input.push || localHead) {
-			try {
-				const checkout = await this.host.github.inspectCheckout(this.host.cwd, this.abortController?.signal);
-				if (!localHead) localHead = checkout.head;
-				if (checkout.dirty) checkoutError = "Working tree has uncommitted changes.";
-				else if (checkout.branch !== this.state.branch) {
-					checkoutError = `Checked out on '${checkout.branch || "detached"}', expected '${this.state.branch}'.`;
-				}
-			} catch (err) {
-				checkoutError = err instanceof Error ? err.message : String(err);
+		if (input.push && !localHead) {
+			const checkout = await this.host.github.inspectCheckout(this.host.cwd, this.abortController?.signal);
+			if (checkout.branch !== this.state.branch) {
+				throw new Error(`Not on '${this.state.branch}'. Supply localCommit with the full verified PR checkout HEAD.`);
 			}
+			localHead = checkout.head;
 		}
 
 		const policy = evaluateActionPolicy({
@@ -1488,9 +1483,6 @@ export class WatchController {
 		const waveNumber = batch?.waveNumber ?? ++this.state.waveSeq;
 
 		const notes: string[] = [];
-		if (checkoutError && input.push) {
-			notes.push(`Checkout guard: ${checkoutError}`);
-		}
 		if (policy.pushGateReason) notes.push(policy.pushGateReason);
 		for (const verdict of policy.verdicts) {
 			if (verdict.resolveDeniedReason) notes.push(`${verdict.itemId}: ${verdict.resolveDeniedReason}`);
@@ -1498,7 +1490,7 @@ export class WatchController {
 
 		let pushedOid: string | undefined;
 		let pushFailed = false;
-		if (policy.autoPushEligible && localHead && !checkoutError) {
+		if (policy.autoPushEligible && localHead) {
 			try {
 				pushedOid = await this.host.github.pushBranch(
 					this.host.cwd,
@@ -1517,13 +1509,8 @@ export class WatchController {
 				const msg = err instanceof Error ? err.message : String(err);
 				notes.push(`Auto-push failed: ${msg}`);
 				this.log("error", `Auto-push failed: ${msg}`);
+				holdCommitActions(policy, msg);
 			}
-		} else if (policy.autoPushEligible && checkoutError) {
-			pushFailed = true;
-		}
-
-		if (pushFailed) {
-			holdCommitActions(policy, checkoutError ?? "The requested push failed; reconcile or approve the push before retrying.");
 		}
 		const pendingApproval = policy.requiresApproval;
 		const evidence = await this.fetchActionEvidence(policy.autoExecutable, pushedOid ? expectedRemoteHead : undefined);
@@ -1750,15 +1737,11 @@ export class WatchController {
 		try {
 			let pushedOid: string | undefined;
 			if (willPush) {
-				const checkout = await this.host.github.inspectCheckout(this.host.cwd, this.abortController?.signal);
-				if (!this.state || !this.state.pendingPlan) {
-					throw new Error("Watch stopped while applying approval.");
-				}
-				const targetHead = plan.localHead || checkout.head;
+				if (!plan.localHead) throw new Error("Refusing to push without a verified local commit.");
 				pushedOid = await this.host.github.pushBranch(
 					this.host.cwd,
 					this.state.branch,
-					targetHead,
+					plan.localHead,
 					plan.expectedRemoteHead,
 					this.state.target,
 					this.abortController?.signal,

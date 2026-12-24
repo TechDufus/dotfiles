@@ -3,6 +3,7 @@ import { buildShellLaunchCommand, resolveAgentSpec, type DetectAgentInput } from
 import {
 	createOvnfsCheckout,
 	fetchIssueMetadata,
+	listBlockedBranchPrefixes,
 	pickUniqueNames,
 	resolveBaseForSpawn,
 	resolveCanonicalRepo,
@@ -11,7 +12,7 @@ import {
 import { generateLaneId, readLedger, sweepStalePrompts, upsertLane, writePromptFile } from "./ledger";
 import { buildHandoffPrompt, extractSessionHandoff, parseIssueReference, type SessionManagerLike } from "./prompt";
 import { openShellTabAndLaunch, readTernSnapshot, resolveCallerIdentity } from "./tern";
-import { generateTabTitle, inferBranchPrefix, type ModelHostLike, type TitleGeneratorFn } from "./title";
+import { generateTabTitle, type ModelHostLike, type TitleGeneratorFn } from "./title";
 import type { CheckoutAudit, ExecFn, GcResult, LaneRecord, SpawnOptions, SpawnOutcome, SpawnPlan } from "./types";
 
 export interface OrchestratorContext {
@@ -94,21 +95,24 @@ export async function planAndSpawnTab(
 				return handoff.blocks.findLast(b => b.role === "USER")?.value ?? handoff.summary ?? "";
 			})();
 
+	const blockedPrefixes = await listBlockedBranchPrefixes(ocx.exec, sourceRoot);
 	const generatedTitle = await generateTabTitle(
 		{
 			mode: opts.mode,
 			text: titleSeedText,
+			repoName,
 			issueRef: issueRepo && issueNumber ? `${issueRepo}#${issueNumber}` : undefined,
+			issueLabels,
+			blockedPrefixes,
 		},
 		{ host: ocx.modelHost, override: ocx.titleGenerator },
 	);
 
-	const branchPrefix = inferBranchPrefix(generatedTitle.title, issueLabels);
 	const { checkoutName, branch } = await pickUniqueNames(ocx.exec, sourceRoot, {
 		repoName,
 		requestedBranch: opts.branch,
 		slugSeed: generatedTitle.slug,
-		branchPrefix,
+		branchPrefix: generatedTitle.branchPrefix,
 		issueNumber,
 	});
 

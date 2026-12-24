@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { jsx, signal, type UiNode } from "@oh-my-pi/pi-tui";
-import type { CheckoutAudit, SpawnOutcome } from "./types";
+import type { CheckoutAudit, SessionPreview, SpawnOutcome } from "./types";
 
 type Node = UiNode;
 type Span = { t: string; s?: string; fx?: "pulse" | "shimmer" };
@@ -28,6 +28,7 @@ export interface DashboardOptions {
 
 export interface DashboardCallbacks {
 	refresh(): Promise<CheckoutAudit[]>;
+	preview?(audit: CheckoutAudit): Promise<SessionPreview>;
 	focus(audit: CheckoutAudit): Promise<void>;
 	inspect(audit: CheckoutAudit): Promise<string>;
 	diff(audit: CheckoutAudit): Promise<string>;
@@ -409,6 +410,35 @@ export async function showTabDashboard(
 		);
 		const confirmGc = signal(false);
 		const confirmForceClose = signal<string | null>(null);
+		const previews = signal<Record<string, SessionPreview>>({});
+		const previewLoading = signal<string | null>(null);
+		let previewSeq = 0;
+
+		const loadPreviewFor = (audit: CheckoutAudit | undefined, force = false) => {
+			if (!audit || !callbacks.preview) return;
+			const key = audit.checkoutName;
+			if (!force && previews()[key]) return;
+			const seq = ++previewSeq;
+			previewLoading.set(key);
+			void callbacks.preview(audit)
+				.then(result => {
+					if (seq !== previewSeq && selectedName() !== key) return;
+					previews.set({ ...previews(), [key]: result });
+				})
+				.catch(() => {
+					previews.set({ ...previews(), [key]: { kind: "empty", reason: "Preview unavailable." } });
+				})
+				.finally(() => {
+					if (previewLoading() === key) previewLoading.set(null);
+					tui?.requestRender?.();
+				});
+		};
+
+		const selectCheckout = (name: string) => {
+			selectedName.set(name);
+			confirmForceClose.set(null);
+			loadPreviewFor(rows().find(a => a.checkoutName === name));
+		};
 
 		const visibleRows = (): CheckoutAudit[] => filterAudits(rows(), filter());
 
@@ -418,13 +448,15 @@ export async function showTabDashboard(
 			return list.find(a => a.checkoutName === selectedName()) ?? list[0];
 		};
 
+		// Kick off initial preview for the initially selected row immediately on mount.
+		loadPreviewFor(currentAudit());
+
 		const selectByDelta = (delta: -1 | 1) => {
 			const list = visibleRows();
 			if (list.length === 0) return;
 			const curIdx = Math.max(0, list.findIndex(a => a.checkoutName === selectedName()));
 			const nextIdx = Math.max(0, Math.min(list.length - 1, curIdx + delta));
-			selectedName.set(list[nextIdx].checkoutName);
-			confirmForceClose.set(null);
+			selectCheckout(list[nextIdx].checkoutName);
 		};
 
 		const runBusy = async (label: string, fn: () => Promise<void>) => {
@@ -446,9 +478,11 @@ export async function showTabDashboard(
 		const refreshRows = async (msg?: string) => {
 			const fresh = await callbacks.refresh();
 			rows.set(fresh);
+			previews.set({});
 			if (!fresh.some(a => a.checkoutName === selectedName())) {
 				selectedName.set(fresh[0]?.checkoutName ?? "");
 			}
+			loadPreviewFor(fresh.find(a => a.checkoutName === selectedName()) ?? fresh[0], true);
 			if (msg) notice.set({ text: msg, tone: "success" });
 		};
 
@@ -748,14 +782,118 @@ export async function showTabDashboard(
 			}, "stats");
 		};
 
+		const renderRenderedPreview = (audit: CheckoutAudit): Node => {
+			const loaded = previews()[audit.checkoutName];
+			if (!loaded && previewLoading() === audit.checkoutName) {
+				return jsx("row", {
+					gap: "xs",
+					align: "center",
+					children: [
+						jsx("spinner", { style: "orbit", tone: "accent" }),
+						jsx("text", { spans: spans("Loading live session preview…", "muted") }),
+					],
+				}, "prev-loading");
+			}
+			if (!loaded) {
+				if (audit.lastMessage) {
+					return jsx("scroll", {
+						stick: "end",
+						variant: "fade",
+						gap: "none",
+						max: { h: "16lines" },
+						children: [
+							jsx("message", {
+								variant: "auto",
+								side: "start",
+								author: audit.agentModel ?? audit.ledger?.agentLabel ?? "agent",
+								actions: [{ act: "copy" }],
+								children: [jsx("md", { text: audit.lastMessage.slice(0, 2000) })],
+							}, "prev-fallback-msg"),
+						],
+					}, "prev-fallback-scroll");
+				}
+				return jsx("empty", {
+					variant: "inline",
+					icon: audit.ternPaneId !== undefined ? "terminal" : "folder",
+					text: audit.ternPaneId !== undefined ? "No session output yet." : "Orphan checkout (no live Tern tab).",
+				}, "prev-empty");
+			}
+
+			if (loaded.kind === "chat") {
+				const authorName = audit.agentModel ?? audit.ledger?.agentLabel ?? "omp";
+				const messageNodes: Node[] = loaded.messages.map((m, idx) => {
+					const prevRole = idx > 0 ? loaded.messages[idx - 1].role : undefined;
+					const kids: Node[] = [];
+					for (let ti = 0; ti < Math.min(m.tools.length, 4); ti++) {
+						const t = m.tools[ti];
+						kids.push(jsx("tool", {
+							name: t.name,
+							title: t.title ?? t.name,
+							status: t.status ?? "done",
+							frame: "inline",
+							collapsible: true,
+							collapsed: true,
+							...(t.target ? { target: t.target, targetKind: t.targetKind ?? "text" } : {}),
+							...(t.took !== undefined ? { took: t.took } : {}),
+						}, `prev-tool-${idx}-${ti}`));
+					}
+					if (m.tools.length > 4) {
+						kids.push(jsx("text", { spans: spans(`… +${m.tools.length - 4} more tool calls`, "dim") }, `prev-tool-more-${idx}`));
+					}
+					if (m.text) {
+						kids.push(jsx("md", { text: m.text.slice(0, 2500) }, `prev-md-${idx}`));
+					}
+					return jsx("message", {
+						variant: "auto",
+						side: m.role === "user" ? "end" : "start",
+						author: m.role === "user" ? "You" : authorName,
+						continued: prevRole === m.role,
+						...(m.role === "assistant" ? { actions: [{ act: "copy" }] } : {}),
+						children: kids,
+					}, `prev-msg-${idx}`);
+				});
+
+				return jsx("scroll", {
+					stick: "end",
+					variant: "fade",
+					gap: "none",
+					noun: ["message", "messages"],
+					max: { h: "18lines" },
+					children: messageNodes,
+				}, `prev-chat-${audit.checkoutName}`);
+			}
+
+			if (loaded.kind === "ansi") {
+				return jsx("ansi", {
+					text: loaded.text,
+					follow: true,
+					max: { h: "16lines" },
+				}, `prev-ansi-${audit.checkoutName}`);
+			}
+
+			if (loaded.kind === "diff") {
+				return jsx("scroll", {
+					variant: "fade",
+					max: { h: "16lines" },
+					children: [jsx("diff", { text: loaded.text.slice(0, 6000) }, `prev-diff-node-${audit.checkoutName}`)],
+				}, `prev-diff-${audit.checkoutName}`);
+			}
+
+			return jsx("empty", {
+				variant: "inline",
+				icon: audit.ternPaneId !== undefined ? "terminal" : "check",
+				text: loaded.reason,
+			}, `prev-empty-${audit.checkoutName}`);
+		};
+
 		const renderDetailCard = (audit: CheckoutAudit | undefined, wide: boolean): Node => {
-			const cardSizing = wide ? { min: { w: "40ch" }, max: { w: "54ch" } } : {};
+			const cardSizing = wide ? { min: { w: "52ch" }, max: { w: "78ch" } } : {};
 			if (!audit) {
 				return jsx("card", {
 					...cardSizing,
 					icon: "tabs-v",
 					head: spans("No checkout selected", "strong"),
-					children: jsx("text", { spans: spans("Select a row to inspect its branch, agent state, and actions.", "muted") }),
+					children: jsx("text", { spans: spans("Select a row to preview its live session, diff, and actions.", "muted") }),
 				}, "detail-empty");
 			}
 
@@ -783,16 +921,16 @@ export async function showTabDashboard(
 					actions: { click: "remove" },
 				}, "det-primary-rm");
 
-			const facts: Array<{ k: string; v: Span[] }> = [
-				{ k: "State", v: [span(agentStateLabel(audit), `${agentStateTone(audit)} strong`), ...(audit.agentModel ? [span(` · ${audit.agentModel}`, "muted")] : [])] },
-				{ k: "Branch", v: [span(audit.gitBranch ?? "detached", "mono"), ...(audit.headSha ? [span(` @ ${audit.headSha.slice(0, 7)}`, "dim")] : [])] },
-				{ k: "Changes", v: changesSpans(audit) },
-				{ k: "Merge / GC", v: [span(audit.gcReason, audit.gcEligible ? "success" : "muted")] },
-				{ k: "Tern Pane", v: [span(audit.ternPaneId !== undefined ? `#${audit.ternPaneId}${audit.ternSessionName ? ` · ${audit.ternSessionName}` : ""}` : "Orphan (no live tab)", audit.ternPaneId !== undefined ? "mono" : "muted")] },
-				{ k: "Path", v: [span(audit.checkoutPath, "mono muted")] },
+			const compactMeta: Array<{ k: string; v: Span[] }> = [
+				{ k: "branch", v: [span(audit.gitBranch ?? "detached", "mono"), ...(audit.headSha ? [span(`@${audit.headSha.slice(0, 7)}`, "dim")] : [])] },
+				{ k: "changes", v: changesSpans(audit) },
+				{ k: "gc", v: [span(audit.gcReason, audit.gcEligible ? "success" : "muted")] },
+				...(audit.ternPaneId !== undefined
+					? [{ k: "pane", v: [span(`#${audit.ternPaneId}`, "mono")] }]
+					: []),
 			];
-			if (audit.ledger?.issueRef) {
-				facts.splice(1, 0, { k: "Issue", v: [span(audit.ledger.issueRef, "info")] });
+			if (audit.agentModel) {
+				compactMeta.unshift({ k: "model", v: [span(audit.agentModel, "muted")] });
 			}
 
 			const cardChildren: Node[] = [
@@ -807,26 +945,16 @@ export async function showTabDashboard(
 							children: [
 								jsx("badge", { text: agentStateLabel(audit), tone: agentStateTone(audit) }),
 								jsx("badge", { text: badge.text, tone: badge.tone }),
+								...(audit.ledger?.issueRef ? [jsx("badge", { text: audit.ledger.issueRef, tone: "info" })] : []),
 							],
 						}),
 						primaryBtn,
 					],
 				}, "det-top"),
-				jsx("kv", { items: facts }, "det-facts"),
+				jsx("kv", { layout: "inline", items: compactMeta }, "det-facts"),
+				jsx("rule", {}, "det-rule"),
+				renderRenderedPreview(audit),
 			];
-
-			if (audit.ledger?.summary) {
-				cardChildren.push(jsx("section", {
-					head: spans("Task", "muted"),
-					children: jsx("text", { spans: spans(audit.ledger.summary, "muted"), truncate: "end" }),
-				}, "det-task"));
-			}
-			if (audit.lastMessage) {
-				cardChildren.push(jsx("section", {
-					head: spans("Latest agent message", "muted"),
-					children: jsx("text", { spans: spans(audit.lastMessage.split(/\r?\n/)[0].slice(0, 180), "muted"), truncate: "end" }),
-				}, "det-msg"));
-			}
 
 			if (isForceArmed) {
 				cardChildren.push(jsx("section", {
@@ -850,7 +978,7 @@ export async function showTabDashboard(
 			cardChildren.push(jsx("buttons", {
 				variant: "toolbar",
 				children: [
-					jsx("button", { role: "omp.btn", size: "sm", icon: "message", text: "Output", keys: ["t"], disabled: busy() || audit.ternPaneId === undefined, actions: { click: "read" } }, "det-read"),
+					jsx("button", { role: "omp.btn", size: "sm", icon: "message", text: "Full Output", keys: ["t"], disabled: busy() || audit.ternPaneId === undefined, actions: { click: "read" } }, "det-read"),
 					jsx("button", { role: "omp.btn", size: "sm", icon: "diff", text: "Diff", keys: ["d"], disabled: busy(), actions: { click: "diff" } }, "det-diff"),
 					jsx("button", { role: "omp.btn", size: "sm", icon: "merge", text: "Land", keys: ["l"], disabled: busy(), actions: { click: "land" } }, "det-land"),
 					...(audit.ternPaneId !== undefined
@@ -872,8 +1000,8 @@ export async function showTabDashboard(
 				...cardSizing,
 				icon: audit.ternPaneId !== undefined ? "terminal" : "folder",
 				tone: audit.agentState === "waiting_input" ? "warning" : audit.gcEligible ? "success" : undefined,
-				head: spans(audit.checkoutName, "strong"),
-				meta: clean(audit.gitBranch ?? "detached"),
+				head: spans(audit.ledger?.summary ?? audit.checkoutName, "strong"),
+				meta: clean(audit.checkoutName),
 				children: jsx("col", { gap: "sm", children: cardChildren }),
 			}, `detail-${audit.checkoutName}`);
 		};
@@ -913,7 +1041,7 @@ export async function showTabDashboard(
 								filter.set(id);
 								const next = filterAudits(rows(), id);
 								if (next.length > 0 && !next.some(a => a.checkoutName === selectedName())) {
-									selectedName.set(next[0].checkoutName);
+									selectCheckout(next[0].checkoutName);
 								}
 							}
 						},
@@ -963,10 +1091,7 @@ export async function showTabDashboard(
 					})),
 					onSelect: (ev: string | { item?: string }) => {
 						const id = typeof ev === "string" ? ev : ev?.item;
-						if (id) {
-							selectedName.set(id);
-							confirmForceClose.set(null);
-						}
+						if (id) selectCheckout(id);
 					},
 					onActivate: (ev: string | { item?: string }) => {
 						const id = typeof ev === "string" ? ev : ev?.item;

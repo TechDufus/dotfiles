@@ -186,6 +186,23 @@ const runPromise = showTabDashboard(
 	currentRows,
 	{
 		refresh: async () => currentRows,
+		preview: async a => {
+			events.push(`preview:${a.checkoutName}`);
+			if (a.checkoutName === "issue-535-auth") {
+				return {
+					kind: "chat",
+					messages: [
+						{ role: "user", text: "Fix OAuth refresh", tools: [] },
+						{
+							role: "assistant",
+							text: "Running auth integration tests now.",
+							tools: [{ name: "bash", title: "Bash", status: "done", target: "bun test auth.test.ts", took: 420 }],
+						},
+					],
+				};
+			}
+			return { kind: "ansi", text: "\x1b[32m$ git status\x1b[0m\nnothing to commit" };
+		},
 		focus: async a => { events.push(`focus:${a.checkoutName}`); },
 		inspect: async a => { events.push(`inspect:${a.checkoutName}`); return "## Turn 1\nTests are passing."; },
 		diff: async a => { events.push(`diff:${a.checkoutName}`); return "diff --git a/auth.ts b/auth.ts\n@@ -1 +1 @@\n-old\n+new\n"; },
@@ -201,20 +218,33 @@ const runPromise = showTabDashboard(
 );
 
 await ready.promise;
+await Bun.sleep(15);
 assert.equal(overlayNode.props.variant, "bare", "root should be a flat page, not a boxed card");
 const initialKinds = collectNodes(overlayNode).map(n => n.kind);
 assert.ok(initialKinds.includes("stats"), "should render flat Tern stats strip");
 assert.ok(initialKinds.includes("tabs"), "should render underline navigation tabs and segmented filter");
 assert.ok(initialKinds.includes("table"), "should render native selectable table");
-assert.ok(initialKinds.includes("kv"), "should render inspector card kv grid");
+assert.ok(initialKinds.includes("kv"), "should render compact inline kv strip");
+assert.ok(initialKinds.includes("scroll"), "should render live scrollable preview pane");
+assert.ok(initialKinds.includes("message"), "should render live OMP chat messages in preview");
+assert.ok(initialKinds.includes("tool"), "should render live tool cards in preview");
 assert.ok(initialKinds.includes("kbd"), "should render native kbd keycap legend");
 assert.match(renderScreen(overlayNode), /ROW:issue-535-auth/);
 assert.match(renderScreen(overlayNode), /ROW:merged-pr-88/);
+assert.match(renderScreen(overlayNode), /Running auth integration tests now/);
+
+// Moving down to row 1 auto-loads its live ANSI terminal preview!
+assert.equal(overlayNode.props.onKey({ key: "ArrowDown" }), true);
+await Bun.sleep(15);
+assert.ok(collectNodes(overlayNode).some(n => n.kind === "ansi"), "shell/terminal row should render native Tern ansi preview");
+// Move back up to row 0 for the rest of the checks
+assert.equal(overlayNode.props.onKey({ key: "ArrowUp" }), true);
+await Bun.sleep(10);
 
 // Press 'd' to open native diff viewer; Esc returns to checkouts view
 assert.equal(overlayNode.props.onKey({ key: "d" }), true);
 await Bun.sleep(10);
-assert.deepEqual(events, ["diff:issue-535-auth"]);
+assert.ok(events.includes("diff:issue-535-auth"));
 assert.ok(collectNodes(overlayNode).some(n => n.kind === "diff"), "diff view must use native Tern diff element");
 assert.match(renderScreen(overlayNode), /DIFF:[\s\S]*\+new/);
 assert.equal(overlayNode.props.onKey({ key: "Escape" }), true);

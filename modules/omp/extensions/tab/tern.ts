@@ -3,12 +3,15 @@ import { shellQuote } from "./agent";
 import type {
 	CallerIdentity,
 	ExecFn,
+	SessionPreview,
 	TernAgentInfo,
 	TernAgentState,
 	TernBlockInfo,
 	TernSessionInfo,
 	TernSnapshot,
 	TernTabInfo,
+	TranscriptMessage,
+	TranscriptTool,
 } from "./types";
 
 const TERN_TIMEOUT_MS = 15_000;
@@ -259,6 +262,88 @@ export async function focusTernPane(exec: ExecFn, paneId: number, cwd?: string):
 
 export async function closeTernPane(exec: ExecFn, paneId: number, cwd?: string): Promise<void> {
 	await runTern(exec, ["close", String(paneId), "--json"], cwd);
+}
+
+function parseTranscriptTools(raw: unknown): TranscriptTool[] {
+	if (!Array.isArray(raw)) return [];
+	const tools: TranscriptTool[] = [];
+	for (const item of raw) {
+		if (!isRecord(item)) continue;
+		const name = asString(item.name);
+		if (!name) continue;
+		tools.push({
+			name,
+			title: asString(item.title),
+			status: asString(item.status),
+			target: asString(item.target) ?? asString(item.intent),
+			targetKind: asString(item.targetKind),
+			took: asNumber(item.took),
+		});
+	}
+	return tools;
+}
+
+export async function readPaneSessionPreview(
+	exec: ExecFn,
+	paneId: number,
+	opts: { last?: number; cwd?: string; fallbackLastMessage?: string } = {},
+): Promise<SessionPreview> {
+	const last = Math.max(1, Math.min(20, opts.last ?? 6));
+	const transcript = await exec(
+		"tern",
+		["agents", "transcript", String(paneId), "--last", String(last), "--json"],
+		{ cwd: opts.cwd, timeout: 5_000 },
+	);
+	if (!transcript.killed && transcript.code === 0 && transcript.stdout.trim()) {
+		try {
+			const parsed = JSON.parse(transcript.stdout) as unknown;
+			const rawList = Array.isArray(parsed)
+				? parsed
+				: isRecord(parsed) && Array.isArray(parsed.messages)
+					? parsed.messages
+					: null;
+			if (rawList && rawList.length > 0) {
+				const messages: TranscriptMessage[] = [];
+				for (const entry of rawList) {
+					if (!isRecord(entry)) continue;
+					const rawRole = asString(entry.role);
+					const role: "user" | "assistant" = rawRole === "user" ? "user" : "assistant";
+					const text = (asString(entry.text) ?? "").trim();
+					const tools = parseTranscriptTools(entry.tools);
+					if (!text && tools.length === 0) continue;
+					messages.push({ role, text, tools });
+				}
+				if (messages.length > 0) return { kind: "chat", messages };
+			}
+		} catch {
+			// Fall through to terminal capture.
+		}
+	}
+
+	// ACP agents (agy/claude/codex) expose lastMessage via `tern agents --json` even without structured transcript.
+	if (opts.fallbackLastMessage?.trim()) {
+		return {
+			kind: "chat",
+			messages: [{ role: "assistant", text: opts.fallbackLastMessage.trim(), tools: [] }],
+		};
+	}
+
+	// Live shell / plain TUI pane: capture ANSI output for Tern's native `ansi` mini-terminal.
+	const ansi = await exec("tern", ["capture", String(paneId), "--ansi"], {
+		cwd: opts.cwd,
+		timeout: 5_000,
+	});
+	if (!ansi.killed && ansi.code === 0 && ansi.stdout.trim()) {
+		const lines = ansi.stdout.replace(/\r\n/g, "\n").split("\n");
+		// Trim trailing blank lines and keep the last 40 lines for crisp preview.
+		while (lines.length > 0 && lines[lines.length - 1].replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").trim() === "") {
+			lines.pop();
+		}
+		const tail = lines.slice(-40).join("\n");
+		if (tail.trim()) return { kind: "ansi", text: tail };
+	}
+
+	return { kind: "empty", reason: "No rendered output in this pane yet." };
 }
 
 export async function readTernPaneOutput(

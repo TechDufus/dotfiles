@@ -322,11 +322,41 @@ export async function resolveBaseForSpawn(
 	};
 }
 
-async function branchRefExists(exec: ExecFn, repoRoot: string, branch: string): Promise<boolean> {
-	const local = await tryGit(exec, repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
-	if (local !== undefined) return true;
-	const remote = await tryGit(exec, repoRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${branch}`]);
-	return remote !== undefined;
+export async function listBlockedBranchPrefixes(exec: ExecFn, repoRoot: string): Promise<string[]> {
+	const refs = await listBranchRefNames(exec, repoRoot);
+	const known = new Set(["fix", "feat", "refactor", "docs", "test", "chore"]);
+	return refs.filter(r => known.has(r));
+}
+
+async function listBranchRefNames(exec: ExecFn, repoRoot: string): Promise<string[]> {
+	const out = await tryGit(exec, repoRoot, [
+		"for-each-ref",
+		"--format=%(refname)",
+		"refs/heads",
+		"refs/remotes/origin",
+	]);
+	if (!out) return [];
+	const names = new Set<string>();
+	for (const line of out.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith("refs/heads/")) {
+			names.add(trimmed.slice("refs/heads/".length));
+		} else if (trimmed.startsWith("refs/remotes/origin/")) {
+			const short = trimmed.slice("refs/remotes/origin/".length);
+			if (short && short !== "HEAD") names.add(short);
+		}
+	}
+	return Array.from(names);
+}
+
+function findRefConflict(candidate: string, existingRefs: readonly string[]): { kind: "exact" | "df"; ref: string } | undefined {
+	for (const ref of existingRefs) {
+		if (ref === candidate) return { kind: "exact", ref };
+		if (candidate.startsWith(`${ref}/`) || ref.startsWith(`${candidate}/`)) {
+			return { kind: "df", ref };
+		}
+	}
+	return undefined;
 }
 
 export async function pickUniqueNames(
@@ -346,6 +376,7 @@ export async function pickUniqueNames(
 	} catch {
 		existingCheckouts = new Set();
 	}
+	const existingRefs = await listBranchRefNames(exec, repoRoot);
 
 	const cleanSlug = sanitizeSlugSegment(opts.slugSeed, 30);
 	const strippedSlug = cleanSlug ? stripRedundantLeadVerb(cleanSlug, opts.branchPrefix) : "";
@@ -353,19 +384,40 @@ export async function pickUniqueNames(
 	let baseBranch: string;
 	if (opts.requestedBranch) {
 		baseBranch = opts.requestedBranch.trim();
-	} else if (opts.issueNumber) {
-		const tail = strippedSlug ? `issue-${opts.issueNumber}-${strippedSlug}` : `issue-${opts.issueNumber}`;
-		baseBranch = `${opts.branchPrefix}/${tail}`;
+		await runGit(exec, repoRoot, ["check-ref-format", "--branch", baseBranch]);
+		const dfConflict = findRefConflict(baseBranch, existingRefs);
+		if (dfConflict?.kind === "df") {
+			throw new Error(
+				`Cannot create branch '${baseBranch}': conflicting Git ref '${dfConflict.ref}' already exists. Pass a different --branch.`,
+			);
+		}
 	} else {
-		const tail = strippedSlug || `work-${randomBytes(2).toString("hex")}`;
-		baseBranch = `${opts.branchPrefix}/${tail}`;
+		const tail = opts.issueNumber
+			? (strippedSlug ? `issue-${opts.issueNumber}-${strippedSlug}` : `issue-${opts.issueNumber}`)
+			: (strippedSlug || `work-${randomBytes(2).toString("hex")}`);
+		// If a flat branch like `refs/heads/test` already exists, Git forbids creating
+		// `refs/heads/test/<tail>` (D/F ref conflict). Try clean non-conflicting alternatives.
+		const prefixFallbacks: Record<BranchPrefix, readonly string[]> = {
+			test: ["test", "tests", "feat", "work"],
+			fix: ["fix", "bugfix", "work"],
+			feat: ["feat", "feature", "work"],
+			refactor: ["refactor", "cleanup", "work"],
+			docs: ["docs", "doc", "work"],
+			chore: ["chore", "maint", "work"],
+		};
+		const candidates = [
+			...prefixFallbacks[opts.branchPrefix].map(p => `${p}/${tail}`),
+			`${opts.branchPrefix}-${tail}`,
+		];
+		const nonDf = candidates.find(c => findRefConflict(c, existingRefs)?.kind !== "df");
+		baseBranch = nonDf ?? `${opts.branchPrefix}-${tail}`;
+		await runGit(exec, repoRoot, ["check-ref-format", "--branch", baseBranch]);
 	}
-	await runGit(exec, repoRoot, ["check-ref-format", "--branch", baseBranch]);
 
 	let branch: string | undefined;
 	for (let suffix = 1; suffix <= 20; suffix++) {
 		const candidate = suffix === 1 ? baseBranch : `${baseBranch}-${suffix}`;
-		if (!(await branchRefExists(exec, repoRoot, candidate))) {
+		if (!findRefConflict(candidate, existingRefs)) {
 			branch = candidate;
 			break;
 		}

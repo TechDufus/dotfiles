@@ -26,6 +26,7 @@ import { parseTabCommand, TAB_HELP_TEXT } from "./parser";
 import type { SessionManagerLike } from "./prompt";
 import {
 	focusTernPane,
+	readPaneSessionPreview,
 	readTernPaneOutput,
 	readTernSnapshot,
 	resolveCallerIdentity,
@@ -232,6 +233,19 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 			initial.audits,
 			{
 				refresh,
+				preview: async audit => {
+					if (audit.ternPaneId !== undefined) {
+						return readPaneSessionPreview(exec, audit.ternPaneId, {
+							last: 6,
+							cwd: initial.sourceRoot,
+							fallbackLastMessage: audit.lastMessage,
+						});
+					}
+					const diffText = await diffOvnfsCheckout(exec, initial.sourceRoot, audit.checkoutName, true).catch(() => "");
+					return diffText.trim()
+						? { kind: "diff", text: diffText }
+						: { kind: "empty", reason: "Orphan checkout with no source changes." };
+				},
 				focus: async audit => {
 					if (audit.ternPaneId === undefined) throw new Error(`'${audit.checkoutName}' has no live Tern tab.`);
 					await focusTernPane(exec, audit.ternPaneId, initial.sourceRoot);

@@ -226,3 +226,24 @@ export interface GcResult {
 	eligible: GcItem[];
 	skipped: CheckoutAudit[];
 }
+
+export interface TranscriptTool {
+	name: string;
+	title?: string;
+	status?: string;
+	target?: string;
+	targetKind?: string;
+	took?: number;
+}
+
+export interface TranscriptMessage {
+	role: "user" | "assistant";
+	text: string;
+	tools: TranscriptTool[];
+}
+
+export type SessionPreview =
+	| { kind: "chat"; messages: TranscriptMessage[] }
+	| { kind: "ansi"; text: string }
+	| { kind: "diff"; text: string }
+	| { kind: "empty"; reason: string };

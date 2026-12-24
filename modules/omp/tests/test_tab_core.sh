@@ -60,6 +60,7 @@ const {
 const { resolveBaseForSpawn, parseGitHubRepoFromRemote, pickUniqueNames } = await import(path.join(tabDir, "git-ovnfs.ts"));
 const {
 	buildCheckoutSeed,
+	extractTabNamingFromModelText,
 	extractTitleFromModelText,
 	fallbackTabTitle,
 	generateTabTitle,
@@ -340,23 +341,43 @@ assert.equal(fallbackTitle.source, "fallback");
 assert.match(fallbackTitle.title, /^Test tern tab command/i);
 assert.equal(fallbackTitle.slug, "test-tern-tab-command");
 
+let capturedSystemPrompt: unknown;
+let capturedMaxTokens: unknown;
 const aiTitle = await generateTabTitle(
-	{ mode: "task", text: "i want to test tern tab command just see if it spawns" },
+	{
+		mode: "task",
+		text: "i want to test tern tab command just see if it spawns",
+		repoName: ".dotfiles",
+		blockedPrefixes: ["test"],
+	},
 	{
 		host: {
-			models: { resolve: spec => (spec === "@smol" ? { provider: "test", id: "smol-1" } : undefined) },
+			models: { resolve: spec => (spec === "@smol" ? { provider: "openai-codex", id: "gpt-6-luna" } : undefined) },
 			modelRegistry: { getApiKey: async () => "test-key" },
 			sessionId: "sess-1",
 		},
-		complete: async () => ({
-			stopReason: "stop",
-			content: [{ type: "text", text: "<title>Verify Tern tab spawning</title>" }],
-		}),
+		complete: async (_model, context, options) => {
+			capturedSystemPrompt = context.systemPrompt;
+			capturedMaxTokens = options?.maxTokens;
+			return {
+				stopReason: "stop",
+				content: [{ type: "text", text: '<tab>{"title":"Smoke check Tern tab spawn","type":"chore","slug":"tern-tab-smoke"}</tab>' }],
+			};
+		},
 	},
 );
+assert.ok(Array.isArray(capturedSystemPrompt), "pi-ai Context.systemPrompt must be string[]");
+assert.equal(capturedMaxTokens, 1024, "maxTokens must match OMP TITLE_MAX_TOKENS");
 assert.equal(aiTitle.source, "ai");
-assert.equal(aiTitle.title, "Verify Tern tab spawning");
-assert.equal(aiTitle.slug, "verify-tern-tab-spawning");
+assert.equal(aiTitle.title, "Smoke check Tern tab spawn");
+assert.equal(aiTitle.branchPrefix, "chore");
+assert.equal(aiTitle.slug, "tern-tab-smoke");
+assert.equal(aiTitle.modelId, "openai-codex/gpt-6-luna");
+
+assert.deepEqual(
+	extractTabNamingFromModelText('<think>thinking</think>\n<tab>{"title":"Fix OAuth refresh","type":"fix","slug":"oauth-refresh"}</tab>'),
+	{ title: "Fix OAuth refresh", branchPrefix: "fix", slug: "oauth-refresh" },
+);
 
 // 6. Intelligent repo-scoped checkout naming, conventional branch prefixes, reserved/injection guards, remote collision checks
 assert.equal(normalizeRepoPrefix(".dotfiles"), "dotfiles");
@@ -386,6 +407,30 @@ const picked = await pickUniqueNames(execReal, workRepo, {
 });
 assert.equal(picked.branch, "fix/oauth-refresh-2");
 assert.equal(picked.checkoutName, "atlas-oauth-refresh");
+
+// Git D/F ref conflict: existing refs/heads/test forbids refs/heads/test/<slug>;
+// auto-naming must pick a non-conflicting prefix and explicit --branch must fail early cleanly.
+await execReal("git", ["-C", workRepo, "update-ref", "refs/heads/test", headSha]);
+const dfPicked = await pickUniqueNames(execReal, workRepo, {
+	repoName: ".dotfiles",
+	slugSeed: "test-tern-tab-command",
+	branchPrefix: "test",
+});
+assert.equal(dfPicked.branch, "tests/tern-tab-command");
+assert.equal(dfPicked.checkoutName, "dotfiles-tern-tab-command");
+// Prove Git actually accepts creating that branch despite refs/heads/test existing.
+const createdDfBranch = await execReal("git", ["-C", workRepo, "branch", dfPicked.branch, headSha]);
+assert.equal(createdDfBranch.code, 0, createdDfBranch.stderr);
+
+await assert.rejects(
+	() => pickUniqueNames(execReal, workRepo, {
+		repoName: ".dotfiles",
+		requestedBranch: "test/explicit-conflict",
+		slugSeed: "explicit",
+		branchPrefix: "test",
+	}),
+	/conflicting Git ref 'test'/,
+);
 
 console.log("tab core tests passed");
 TS

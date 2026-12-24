@@ -9,8 +9,9 @@ import {
 	resolveGitHubRepo,
 } from "./git-ovnfs";
 import { generateLaneId, readLedger, sweepStalePrompts, upsertLane, writePromptFile } from "./ledger";
-import { buildHandoffPrompt, parseIssueReference, slugify, type SessionManagerLike } from "./prompt";
+import { buildHandoffPrompt, extractSessionHandoff, parseIssueReference, type SessionManagerLike } from "./prompt";
 import { openShellTabAndLaunch, readTernSnapshot, resolveCallerIdentity } from "./tern";
+import { generateTabTitle, inferBranchPrefix, type ModelHostLike, type TitleGeneratorFn } from "./title";
 import type { CheckoutAudit, ExecFn, GcResult, LaneRecord, SpawnOptions, SpawnOutcome, SpawnPlan } from "./types";
 
 export interface OrchestratorContext {
@@ -18,20 +19,14 @@ export interface OrchestratorContext {
 	cwd: string;
 	stateRoot: string;
 	sessionManager?: SessionManagerLike;
+	modelHost?: ModelHostLike;
+	titleGenerator?: TitleGeneratorFn;
 	env?: Record<string, string | undefined>;
 	argv?: string[];
 	wrapperDir?: string;
 	homeDir?: string;
 	fetchStaleMs?: number;
 	nowMs?: number;
-}
-
-function branchPrefixFromLabels(labels: string[]): string {
-	const lowered = labels.map(l => l.toLowerCase());
-	if (lowered.some(l => l.includes("bug") || l.includes("fix"))) return "fix";
-	if (lowered.some(l => l.includes("doc"))) return "docs";
-	if (lowered.some(l => l.includes("chore") || l.includes("maint"))) return "chore";
-	return "feat";
 }
 
 export async function planAndSpawnTab(
@@ -70,8 +65,8 @@ export async function planAndSpawnTab(
 
 	let issueRepo: string | undefined;
 	let issueNumber: number | undefined;
-	let slugSeed = "context";
-	let branchPrefix = "tab";
+	let issueTitleText: string | undefined;
+	let issueLabels: string[] = [];
 
 	if (opts.mode === "issue") {
 		const parsed = parseIssueReference(opts.issue ?? "");
@@ -85,25 +80,39 @@ export async function planAndSpawnTab(
 		}
 		issueNumber = parsed.number;
 		const meta = await fetchIssueMetadata(ocx.exec, sourceRoot, issueRepo, issueNumber);
-		branchPrefix = branchPrefixFromLabels(meta.labels);
-		const titleSlug = meta.title ? `-${slugify(meta.title, 28)}` : "";
-		slugSeed = `issue-${issueNumber}${titleSlug}`;
-	} else if (opts.mode === "task") {
-		slugSeed = slugify(opts.task ?? "task", 36);
-		branchPrefix = "tab";
-	} else {
-		const seedText = opts.instructions?.trim() || "context-handoff";
-		slugSeed = slugify(seedText, 36);
-		branchPrefix = "tab";
+		issueLabels = meta.labels;
+		issueTitleText = meta.title;
 	}
 
+	const titleSeedText = opts.mode === "task"
+		? (opts.task ?? "")
+		: opts.mode === "issue"
+			? [issueTitleText, opts.instructions].filter(Boolean).join(" — ")
+			: (() => {
+				if (opts.instructions?.trim()) return opts.instructions.trim();
+				const handoff = extractSessionHandoff(ocx.sessionManager);
+				return handoff.blocks.findLast(b => b.role === "USER")?.value ?? handoff.summary ?? "";
+			})();
+
+	const generatedTitle = await generateTabTitle(
+		{
+			mode: opts.mode,
+			text: titleSeedText,
+			issueRef: issueRepo && issueNumber ? `${issueRepo}#${issueNumber}` : undefined,
+		},
+		{ host: ocx.modelHost, override: ocx.titleGenerator },
+	);
+
+	const branchPrefix = inferBranchPrefix(generatedTitle.title, issueLabels);
 	const { checkoutName, branch } = await pickUniqueNames(ocx.exec, sourceRoot, {
+		repoName,
 		requestedBranch: opts.branch,
-		slugSeed,
-		prefix: branchPrefix,
+		slugSeed: generatedTitle.slug,
+		branchPrefix,
+		issueNumber,
 	});
 
-	const { prompt, summary } = buildHandoffPrompt({
+	const { prompt } = buildHandoffPrompt({
 		mode: opts.mode,
 		checkoutName,
 		branch,
@@ -117,7 +126,8 @@ export async function planAndSpawnTab(
 		sessionManager: ocx.sessionManager,
 	});
 
-	const tabLabel = `${checkoutName} · ${agent.label}`;
+	const summary = generatedTitle.title;
+	const tabLabel = generatedTitle.title;
 	const plan: SpawnPlan = {
 		sourceRoot,
 		repoName,
@@ -151,7 +161,7 @@ export async function planAndSpawnTab(
 		opened = await openShellTabAndLaunch(ocx.exec, {
 			sessionName: caller.sessionName,
 			cwd: created.checkoutPath,
-			label: tabLabel,
+			initialTitle: tabLabel,
 			launchCommand,
 		});
 	} catch (error) {
@@ -224,6 +234,56 @@ export function resolveAuditTarget(audits: CheckoutAudit[], query: string): Chec
 	}
 
 	throw new Error(`No ovnfs checkout or tab matches '${needle}'. Run /tab ls to see active checkouts.`);
+}
+
+export function formatSpawnNotice(outcome: SpawnOutcome): string {
+	const { plan, dryRun, lane } = outcome;
+	const agent = `${plan.agent.label}${plan.agent.inherited ? " (inherited)" : ""}`;
+	const parts: string[] = dryRun
+		? [
+			`Dry-run: ${agent} on ${plan.branch} ← ${plan.base.baseRef} (${plan.base.baseSha.slice(0, 8)})`,
+			`checkout ${plan.checkoutName}`,
+			"no changes made",
+		]
+		: [
+			`Spawned ${agent} on ${plan.branch} ← ${plan.base.baseRef} (${plan.base.baseSha.slice(0, 8)})`,
+			...(lane ? [`pane ${lane.ternPaneId}`] : []),
+		];
+	if (plan.base.updatedLocalDefault) {
+		parts.push(`fast-forwarded local ${plan.base.defaultBranch}`);
+	} else if (plan.base.notices.length > 0) {
+		parts.push(plan.base.notices[0].replace(/\.$/, ""));
+	}
+	return parts.join(" · ");
+}
+
+export function formatGcNotice(result: GcResult): string {
+	if (result.eligible.length === 0) {
+		const prot = result.skipped.length > 0 ? ` (${result.skipped.length} protected)` : "";
+		return `GC: no merged or empty checkouts to remove${prot}.`;
+	}
+	const names = result.eligible.map(e => `${e.audit.checkoutName} (${e.audit.gcReason})`).join(", ");
+	if (!result.applied) {
+		return `GC dry-run: ${result.eligible.length} eligible — ${names}. Run /tab gc --apply to sweep.`;
+	}
+	const removed = result.eligible.filter(e => !e.error).length;
+	const failed = result.eligible.filter(e => e.error).length;
+	const tail = failed > 0 ? ` · ${failed} failed` : "";
+	return `GC applied: removed ${removed} checkout${removed === 1 ? "" : "s"} (${result.eligible.filter(e => !e.error).map(e => e.audit.checkoutName).join(", ")})${tail}.`;
+}
+
+export function formatAuditsNotice(repoName: string, audits: CheckoutAudit[]): string {
+	if (audits.length === 0) {
+		return `No ovnfs checkouts for ${repoName}. Use /tab task -- <task>, /tab issue <num>, or /tab context.`;
+	}
+	return [
+		`Tabs & ovnfs (${repoName}):`,
+		...audits.map(a => {
+			const parts = [a.checkoutName, a.agentState, a.gitBranch ?? "no-branch", a.gcReason];
+			if (a.ternPaneId !== undefined) parts.push(`pane ${a.ternPaneId}`);
+			return `  • ${parts.join(" · ")}`;
+		}),
+	].join("\n");
 }
 
 export function formatSpawnMarkdown(outcome: SpawnOutcome): string {

@@ -13,8 +13,11 @@ import {
 import { resolveStateRoot } from "./ledger";
 import {
 	formatAuditsMarkdown,
+	formatAuditsNotice,
 	formatGcMarkdown,
+	formatGcNotice,
 	formatSpawnMarkdown,
+	formatSpawnNotice,
 	loadRepoLedger,
 	planAndSpawnTab,
 	resolveAuditTarget,
@@ -28,6 +31,7 @@ import {
 	resolveCallerIdentity,
 	waitForTernAgent,
 } from "./tern";
+import type { ModelHostLike, TitleGeneratorFn } from "./title";
 import type { CheckoutAudit, ExecFn, ExecOptions, ExecResult, TernSnapshot } from "./types";
 
 interface CompletionItem {
@@ -35,6 +39,8 @@ interface CompletionItem {
 	label: string;
 	description?: string;
 }
+
+const SPAWN_MESSAGE_TYPE = "tab-spawn";
 
 const SUBCOMMANDS: readonly { name: string; takesArg: boolean; description: string }[] = [
 	{ name: "task", takesArg: true, description: "Spawn a Tern tab + ovnfs checkout for a task" },
@@ -59,6 +65,7 @@ export interface TabExtensionTestOverrides {
 	stateRoot?: string;
 	fetchStaleMs?: number;
 	nowMs?: number;
+	titleGenerator?: TitleGeneratorFn;
 }
 
 function makeExec(pi: ExtensionAPI, envOverride?: Record<string, string | undefined>): ExecFn {
@@ -80,6 +87,16 @@ function makeExec(pi: ExtensionAPI, envOverride?: Record<string, string | undefi
 
 function getSessionManager(ctx: ExtensionContext): SessionManagerLike | undefined {
 	return (ctx as unknown as { sessionManager?: SessionManagerLike }).sessionManager;
+}
+
+function getModelHost(ctx: ExtensionContext): ModelHostLike {
+	const raw = ctx as unknown as ModelHostLike & { sessionManager?: SessionManagerLike };
+	return {
+		model: raw.model,
+		models: raw.models,
+		modelRegistry: raw.modelRegistry,
+		sessionId: raw.sessionManager?.getSessionId?.(),
+	};
 }
 
 function errorMessage(error: unknown): string {
@@ -161,64 +178,118 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 				return;
 			}
 			const { updateTabWidget } = await import("./render");
-			updateTabWidget(ctx, repoName, audits, () => {
-				void openDashboard(ctx, true).catch(err => ctx.ui.notify(errorMessage(err), "error"));
+			updateTabWidget(ctx, repoName, audits, {
+				onOpen: view => {
+					void openDashboard(ctx, true, { initialView: view }).catch(err => ctx.ui.notify(errorMessage(err), "error"));
+				},
+				onRefresh: () => {
+					void refreshWidget(ctx);
+				},
 			});
 		} catch {
 			// Non-git directory or ovnfs unavailable: never spam errors on lifecycle ticks.
 		}
 	}
 
-	async function openDashboard(ctx: ExtensionContext, checkGithub: boolean): Promise<void> {
+	async function openDashboard(
+		ctx: ExtensionContext,
+		checkGithub: boolean,
+		opts: {
+			initialView?: "checkouts" | "gc" | "help";
+			initialSelect?: string;
+			initialDetail?: { mode: "read" | "diff"; checkoutName: string; body: string };
+		} = {},
+	): Promise<void> {
 		const initial = await auditCurrentRepo(ctx, { checkGithub });
-		const markdown = formatAuditsMarkdown(initial.repoName, initial.audits, { githubNote: initial.githubNote });
+		const summaryText = opts.initialView === "help"
+			? TAB_HELP_TEXT
+			: formatAuditsNotice(initial.repoName, initial.audits);
 		if (!ctx.hasUI || ("mode" in ctx && ctx.mode === "rpc")) {
 			await refreshWidget(ctx);
-			ctx.ui.notify(markdown, "info");
+			ctx.ui.notify(summaryText, "info");
 			return;
 		}
 		const { showTabDashboard, updateTabWidget } = await import("./render");
 		const refresh = async (): Promise<CheckoutAudit[]> => {
 			const fresh = await auditCurrentRepo(ctx, { checkGithub });
-			updateTabWidget(ctx, fresh.repoName, fresh.audits, () => {
-				void openDashboard(ctx, checkGithub).catch(err => ctx.ui.notify(errorMessage(err), "error"));
+			updateTabWidget(ctx, fresh.repoName, fresh.audits, {
+				onOpen: view => {
+					void openDashboard(ctx, checkGithub, { initialView: view }).catch(err => ctx.ui.notify(errorMessage(err), "error"));
+				},
+				onRefresh: () => {
+					void refreshWidget(ctx);
+				},
 			});
 			return fresh.audits;
 		};
-		const mounted = await showTabDashboard(ctx, initial.repoName, initial.audits, {
-			refresh,
-			focus: async audit => {
-				if (audit.ternPaneId === undefined) throw new Error(`'${audit.checkoutName}' has no live Tern tab.`);
-				await focusTernPane(exec, audit.ternPaneId, initial.sourceRoot);
+		const sessionName = initial.tern?.sessions.find(s =>
+			initial.callerPaneId !== undefined && s.tabs.some(t => t.blocks.some(b => b.id === initial.callerPaneId)),
+		)?.name ?? initial.tern?.sessions.find(s => s.shown)?.name;
+
+		const mounted = await showTabDashboard(
+			ctx,
+			initial.repoName,
+			initial.audits,
+			{
+				refresh,
+				focus: async audit => {
+					if (audit.ternPaneId === undefined) throw new Error(`'${audit.checkoutName}' has no live Tern tab.`);
+					await focusTernPane(exec, audit.ternPaneId, initial.sourceRoot);
+				},
+				inspect: async audit => {
+					if (audit.ternPaneId === undefined) return "Orphan checkout (no live Tern pane).";
+					const out = await readTernPaneOutput(exec, audit.ternPaneId, { last: 10, cwd: initial.sourceRoot });
+					return out.text;
+				},
+				diff: async audit => diffOvnfsCheckout(exec, initial.sourceRoot, audit.checkoutName, true),
+				land: async audit => applyOvnfsCheckout(exec, initial.sourceRoot, audit.checkoutName),
+				close: async (audit, force) => {
+					const res = await removeCheckoutAndTab(exec, stateRoot, audit, { force, closeTab: true });
+					return `Removed '${audit.checkoutName}'${res.closedTab ? " and closed its tab" : ""}.`;
+				},
+				gc: async apply => {
+					const ledger = await loadRepoLedger(stateRoot, initial.sourceRoot);
+					const tern = await readTernSnapshot(exec, initial.sourceRoot).catch(() => undefined);
+					const res = await runGc(exec, stateRoot, initial.sourceRoot, tern, ledger, {
+						apply,
+						checkGithub,
+						excludeCheckoutName: initial.callerCheckoutName,
+						excludePaneId: initial.callerPaneId,
+					});
+					return formatGcMarkdown(res);
+				},
 			},
-			inspect: async audit => {
-				if (audit.ternPaneId === undefined) return "Orphan checkout (no live Tern pane).";
-				const out = await readTernPaneOutput(exec, audit.ternPaneId, { last: 10, cwd: initial.sourceRoot });
-				return out.text;
+			{
+				initialView: opts.initialView,
+				initialSelect: opts.initialSelect,
+				initialDetail: opts.initialDetail,
+				sessionName,
+				githubNote: initial.githubNote,
 			},
-			diff: async audit => diffOvnfsCheckout(exec, initial.sourceRoot, audit.checkoutName, true),
-			land: async audit => applyOvnfsCheckout(exec, initial.sourceRoot, audit.checkoutName),
-			close: async (audit, force) => {
-				const res = await removeCheckoutAndTab(exec, stateRoot, audit, { force, closeTab: true });
-				return `Removed '${audit.checkoutName}'${res.closedTab ? " and closed its tab" : ""}.`;
-			},
-			gc: async apply => {
-				const ledger = await loadRepoLedger(stateRoot, initial.sourceRoot);
-				const tern = await readTernSnapshot(exec, initial.sourceRoot).catch(() => undefined);
-				const res = await runGc(exec, stateRoot, initial.sourceRoot, tern, ledger, {
-					apply,
-					checkGithub,
-					excludeCheckoutName: initial.callerCheckoutName,
-					excludePaneId: initial.callerPaneId,
-				});
-				return formatGcMarkdown(res);
-			},
-		});
+		);
 		if (!mounted) {
-			ctx.ui.notify(markdown, "info");
+			ctx.ui.notify(summaryText, "info");
 		}
 		await refreshWidget(ctx);
 	}
+
+	pi.registerMessageRenderer?.(SPAWN_MESSAGE_TYPE, (message: { details?: { outcome?: unknown } }, opts?: { expanded?: boolean }) => {
+		const outcome = message?.details?.outcome;
+		if (!outcome || typeof outcome !== "object") return undefined;
+		// Synchronous renderer: load cached render module once interactive UI is active.
+		return spawnCardRenderer?.(outcome as Parameters<typeof formatSpawnMarkdown>[0], opts?.expanded === true);
+	});
+	let spawnCardRenderer: ((outcome: Parameters<typeof formatSpawnMarkdown>[0], expanded?: boolean) => unknown) | undefined;
+	const ensureRenderLoaded = async (): Promise<void> => {
+		if (!spawnCardRenderer) {
+			try {
+				const mod = await import("./render");
+				spawnCardRenderer = mod.renderSpawnCard;
+			} catch {
+				// Non-TUI host; fall back to plain notice.
+			}
+		}
+	};
 
 	pi.registerCommand("tab", {
 		description: "Spawn and coordinate parallel Tern tabs with isolated ovnfs checkouts",
@@ -273,10 +344,14 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 				const parsed = parseTabCommand(rawArgs);
 				switch (parsed.kind) {
 					case "help":
-						ctx.ui.notify(TAB_HELP_TEXT, "info");
+						if (ctx.hasUI && !("mode" in ctx && ctx.mode === "rpc")) {
+							await openDashboard(ctx, false, { initialView: "help" });
+						} else {
+							ctx.ui.notify(TAB_HELP_TEXT, "info");
+						}
 						return;
 					case "ls":
-						await openDashboard(ctx, parsed.checkGithub);
+						await openDashboard(ctx, parsed.checkGithub, { initialView: "checkouts" });
 						return;
 					case "spawn": {
 						const outcome = await planAndSpawnTab(
@@ -285,6 +360,8 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 								cwd: ctx.cwd,
 								stateRoot,
 								sessionManager: getSessionManager(ctx),
+								modelHost: getModelHost(ctx),
+								titleGenerator: overrides.titleGenerator,
 								env,
 								argv: overrides.argv,
 								wrapperDir,
@@ -294,11 +371,33 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 							},
 							parsed.options,
 						);
-						ctx.ui.notify(formatSpawnMarkdown(outcome), "info");
+						const noticeText = formatSpawnNotice(outcome);
+						if (ctx.hasUI && !("mode" in ctx && ctx.mode === "rpc") && typeof pi.sendMessage === "function") {
+							await ensureRenderLoaded();
+							try {
+								pi.sendMessage(
+									{
+										customType: SPAWN_MESSAGE_TYPE,
+										content: noticeText,
+										display: true,
+										details: { outcome },
+									},
+									{ triggerTurn: false },
+								);
+							} catch {
+								ctx.ui.notify(noticeText, "info");
+							}
+						} else {
+							ctx.ui.notify(noticeText, "info");
+						}
 						await refreshWidget(ctx);
 						return;
 					}
 					case "gc": {
+						if (!parsed.apply && ctx.hasUI && !("mode" in ctx && ctx.mode === "rpc")) {
+							await openDashboard(ctx, parsed.checkGithub, { initialView: "gc" });
+							return;
+						}
 						const { sourceRoot, tern, callerCheckoutName, callerPaneId } = await auditCurrentRepo(ctx, { checkGithub: false });
 						const ledger = await loadRepoLedger(stateRoot, sourceRoot);
 						const result = await runGc(exec, stateRoot, sourceRoot, tern, ledger, {
@@ -307,7 +406,7 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 							excludeCheckoutName: callerCheckoutName,
 							excludePaneId: callerPaneId,
 						});
-						ctx.ui.notify(formatGcMarkdown(result), "info");
+						ctx.ui.notify(formatGcNotice(result), "info");
 						await refreshWidget(ctx);
 						return;
 					}
@@ -326,14 +425,28 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 						const target = resolveAuditTarget(audits, parsed.target);
 						if (parsed.diff) {
 							const diff = await diffOvnfsCheckout(exec, sourceRoot, target.checkoutName, true);
-							ctx.ui.notify(diff || `No ovnfs changes in '${target.checkoutName}'.`, "info");
+							if (ctx.hasUI && !("mode" in ctx && ctx.mode === "rpc")) {
+								await openDashboard(ctx, false, {
+									initialSelect: target.checkoutName,
+									initialDetail: { mode: "diff", checkoutName: target.checkoutName, body: diff },
+								});
+							} else {
+								ctx.ui.notify(diff || `No ovnfs changes in '${target.checkoutName}'.`, "info");
+							}
 							return;
 						}
 						if (target.ternPaneId === undefined) {
 							throw new Error(`'${target.checkoutName}' has no live Tern pane. Use --diff to inspect its checkout changes.`);
 						}
 						const out = await readTernPaneOutput(exec, target.ternPaneId, { last: parsed.last, cwd: sourceRoot });
-						ctx.ui.notify(`### ${target.checkoutName} (${out.source})\n\n${out.text || "(empty)"}`, "info");
+						if (ctx.hasUI && !("mode" in ctx && ctx.mode === "rpc")) {
+							await openDashboard(ctx, false, {
+								initialSelect: target.checkoutName,
+								initialDetail: { mode: "read", checkoutName: target.checkoutName, body: out.text },
+							});
+						} else {
+							ctx.ui.notify(`${target.checkoutName} (${out.source}):\n${out.text || "(empty)"}`, "info");
+						}
 						return;
 					}
 					case "wait": {
@@ -347,7 +460,7 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 							timeoutSeconds: parsed.timeoutSeconds,
 							cwd: sourceRoot,
 						});
-						ctx.ui.notify(`### ${target.checkoutName} → ${waited.state}\n\n${waited.message || "(no message)"}`, "info");
+						ctx.ui.notify(`${target.checkoutName} → ${waited.state}${waited.message ? `: ${waited.message}` : ""}`, "info");
 						await refreshWidget(ctx);
 						return;
 					}
@@ -415,6 +528,8 @@ export default function tabExtension(pi: ExtensionAPI, overrides: TabExtensionTe
 					cwd: ctx.cwd,
 					stateRoot,
 					sessionManager: getSessionManager(ctx),
+					modelHost: getModelHost(ctx),
+					titleGenerator: overrides.titleGenerator,
 					env,
 					argv: overrides.argv,
 					wrapperDir,

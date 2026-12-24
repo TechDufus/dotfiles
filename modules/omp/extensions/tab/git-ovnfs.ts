@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
 import type {
@@ -13,6 +14,7 @@ import type {
 } from "./types";
 import { closeTernPane } from "./tern";
 import { removeLaneByCheckout } from "./ledger";
+import { buildCheckoutSeed, sanitizeSlugSegment, stripRedundantLeadVerb, type BranchPrefix } from "./title";
 
 const GIT_TIMEOUT_MS = 15_000;
 const FETCH_TIMEOUT_MS = 8_000;
@@ -320,10 +322,23 @@ export async function resolveBaseForSpawn(
 	};
 }
 
+async function branchRefExists(exec: ExecFn, repoRoot: string, branch: string): Promise<boolean> {
+	const local = await tryGit(exec, repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
+	if (local !== undefined) return true;
+	const remote = await tryGit(exec, repoRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${branch}`]);
+	return remote !== undefined;
+}
+
 export async function pickUniqueNames(
 	exec: ExecFn,
 	repoRoot: string,
-	opts: { requestedBranch?: string; slugSeed: string; prefix?: string },
+	opts: {
+		repoName: string;
+		requestedBranch?: string;
+		slugSeed: string;
+		branchPrefix: BranchPrefix;
+		issueNumber?: number;
+	},
 ): Promise<{ checkoutName: string; branch: string }> {
 	let existingCheckouts: Set<string>;
 	try {
@@ -332,29 +347,52 @@ export async function pickUniqueNames(
 		existingCheckouts = new Set();
 	}
 
-	const baseBranch = opts.requestedBranch
-		? opts.requestedBranch.trim()
-		: `${opts.prefix ?? "tab"}/${opts.slugSeed}`;
+	const cleanSlug = sanitizeSlugSegment(opts.slugSeed, 30);
+	const strippedSlug = cleanSlug ? stripRedundantLeadVerb(cleanSlug, opts.branchPrefix) : "";
+
+	let baseBranch: string;
+	if (opts.requestedBranch) {
+		baseBranch = opts.requestedBranch.trim();
+	} else if (opts.issueNumber) {
+		const tail = strippedSlug ? `issue-${opts.issueNumber}-${strippedSlug}` : `issue-${opts.issueNumber}`;
+		baseBranch = `${opts.branchPrefix}/${tail}`;
+	} else {
+		const tail = strippedSlug || `work-${randomBytes(2).toString("hex")}`;
+		baseBranch = `${opts.branchPrefix}/${tail}`;
+	}
 	await runGit(exec, repoRoot, ["check-ref-format", "--branch", baseBranch]);
 
-	let branch = baseBranch;
-	for (let suffix = 1; suffix < 100; suffix++) {
+	let branch: string | undefined;
+	for (let suffix = 1; suffix <= 20; suffix++) {
 		const candidate = suffix === 1 ? baseBranch : `${baseBranch}-${suffix}`;
-		const exists = await tryGit(exec, repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`]);
-		if (exists === undefined) {
+		if (!(await branchRefExists(exec, repoRoot, candidate))) {
 			branch = candidate;
 			break;
 		}
 	}
+	if (!branch) {
+		branch = `${baseBranch}-${randomBytes(2).toString("hex")}`;
+	}
 
-	const checkoutSeed = branch.replace(/\//g, "-").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || opts.slugSeed;
-	let checkoutName = checkoutSeed;
-	for (let suffix = 1; suffix < 100; suffix++) {
+	const checkoutSlugInput = opts.requestedBranch
+		? opts.requestedBranch.trim().replace(/^(?:feat|fix|refactor|docs|test|chore|tab)\//i, "")
+		: strippedSlug || cleanSlug;
+	const checkoutSeed = buildCheckoutSeed(
+		opts.repoName,
+		checkoutSlugInput,
+		opts.requestedBranch ? undefined : opts.issueNumber,
+	);
+
+	let checkoutName: string | undefined;
+	for (let suffix = 1; suffix <= 20; suffix++) {
 		const candidate = suffix === 1 ? checkoutSeed : `${checkoutSeed}-${suffix}`;
 		if (!existingCheckouts.has(candidate)) {
 			checkoutName = candidate;
 			break;
 		}
+	}
+	if (!checkoutName) {
+		checkoutName = `${checkoutSeed.slice(0, 43)}-${randomBytes(2).toString("hex")}`;
 	}
 
 	return { checkoutName, branch };
@@ -477,12 +515,14 @@ async function fetchMergedPrs(
 	}
 }
 
+const FRESH_TAB_GRACE_MS = 5 * 60 * 1000;
+
 export async function auditRepoCheckouts(
 	exec: ExecFn,
 	repoRoot: string,
 	tern: TernSnapshot | undefined,
 	ledger: LaneRecord[],
-	opts: { checkGithub?: boolean; excludeCheckoutName?: string; excludePaneId?: number } = {},
+	opts: { checkGithub?: boolean; excludeCheckoutName?: string; excludePaneId?: number; nowMs?: number } = {},
 ): Promise<{ audits: CheckoutAudit[]; checkedGithub: boolean; githubNote?: string }> {
 	const checkouts = await listOvnfsCheckouts(exec, repoRoot);
 	const defaultBranch = await detectDefaultBranch(exec, repoRoot).catch(() => "main");
@@ -626,6 +666,11 @@ export async function auditRepoCheckouts(
 
 		const isCurrentCaller = (opts.excludeCheckoutName !== undefined && co.name === opts.excludeCheckoutName)
 			|| (opts.excludePaneId !== undefined && matchedPaneId === opts.excludePaneId);
+		const nowMs = opts.nowMs ?? Date.now();
+		const createdMs = Date.parse(record?.createdAt || co.created || "");
+		const isFreshLiveTab = (agentState === "idle" || agentState === "shell")
+			&& Number.isFinite(createdMs)
+			&& nowMs - createdMs < FRESH_TAB_GRACE_MS;
 
 		if (isCurrentCaller) {
 			mergeStatus = "active";
@@ -641,26 +686,36 @@ export async function auditRepoCheckouts(
 			gcEligible = true;
 			gcReason = `PR #${mergedPr.number} merged upstream`;
 		} else if (headSha && isAncestorOfDefault) {
-			if (co.dirty && (!record || headSha !== record.baseSha)) {
+			const hasMergedCommits = record
+				? headSha !== record.baseSha
+				: co.dirty;
+			if (hasMergedCommits) {
 				mergeStatus = "merged_git";
 				gcEligible = true;
 				gcReason = `Merged into ${defaultBranch}`;
-			} else if (!co.dirty || (record && headSha === record.baseSha)) {
+			} else if (isFreshLiveTab) {
+				mergeStatus = "active";
+				gcReason = "Live tab (starting)";
+			} else if (agentState === "idle" || agentState === "shell") {
+				mergeStatus = "active";
+				gcReason = "Live tab (no changes yet)";
+			} else {
 				mergeStatus = "empty";
 				gcEligible = true;
 				gcReason = "No uncommitted changes or unmerged commits";
-			} else {
-				mergeStatus = "merged_git";
-				gcEligible = true;
-				gcReason = `Merged into ${defaultBranch}`;
 			}
 		} else if (aheadCount > 0) {
 			mergeStatus = "unmerged";
 			gcReason = `+${aheadCount} unmerged commit${aheadCount === 1 ? "" : "s"}`;
 		} else if (!co.dirty && dirtyFiles === 0) {
-			mergeStatus = "empty";
-			gcEligible = true;
-			gcReason = "Empty checkout (no changes)";
+			if (agentState === "idle" || agentState === "shell") {
+				mergeStatus = "active";
+				gcReason = isFreshLiveTab ? "Live tab (starting)" : "Live tab (no changes yet)";
+			} else {
+				mergeStatus = "empty";
+				gcEligible = true;
+				gcReason = "Empty checkout (no changes)";
+			}
 		} else {
 			mergeStatus = "unknown";
 			gcReason = "Could not prove clean merge state";

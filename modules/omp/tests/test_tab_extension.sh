@@ -353,26 +353,42 @@ const makeCtx = (cwd = appRepo, mode?: string) => ({
 
 const ctx = makeCtx();
 
-// 1. Dry-run makes zero mutations
+// 1. Dry-run makes zero mutations and uses clean single-line plain-text notify (no raw Markdown)
 await commandHandler("issue #535 --dry-run", ctx);
 assert.equal(checkouts.size, 0, "dry-run must not create ovnfs checkout");
 assert.equal(panes.size, 1, "dry-run must not create tern tab");
-assert.match(notices.at(-1)!.text, /dry-run/i);
-assert.match(notices.at(-1)!.text, /fix\/issue-535-fix-oauth-token-refresh/);
-assert.match(notices.at(-1)!.text, /omp-astra/);
+const dryNotice = notices.at(-1)!.text;
+assert.match(dryNotice, /Dry-run:/);
+assert.match(dryNotice, /fix\/issue-535-oauth-token-refresh/);
+assert.match(dryNotice, /checkout app-issue-535-oauth-token-refresh/);
+assert.match(dryNotice, /omp-astra/);
+assert.doesNotMatch(dryNotice, /###|\|\s*---|\*\*|`|\n/, "notify toast must be plain single-line text without Markdown");
 
 // 2. Real spawn with inherited wrapper (omp-astra) via /tab issue #535
 await commandHandler("issue #535 -- add unit test", ctx);
+const spawnNotice = notices.at(-1)!.text;
+assert.match(spawnNotice, /^Spawned omp-astra/);
+assert.doesNotMatch(spawnNotice, /###|\|\s*---|\*\*|`|\n/, "spawn notify toast must be plain single-line text without Markdown");
 assert.equal(checkouts.size, 1);
 const [spawnedCo] = Array.from(checkouts.values());
-assert.equal(spawnedCo.name, "fix-issue-535-fix-oauth-token-refresh");
+assert.equal(spawnedCo.name, "app-issue-535-oauth-token-refresh");
 const spawnedBranch = (await execReal("git", ["-C", spawnedCo.path, "symbolic-ref", "--short", "HEAD"])).stdout.trim();
-assert.equal(spawnedBranch, "fix/issue-535-fix-oauth-token-refresh");
+assert.equal(spawnedBranch, "fix/issue-535-oauth-token-refresh");
 
 const spawnedPane = Array.from(panes.values()).find(p => p.id !== 10)!;
 assert.equal(spawnedPane.ranCommands.length, 1);
-assert.match(spawnedPane.ranCommands[0], /^omp-astra "\$\(cat .+\.md\)"$/);
-assert.equal(spawnedPane.tabName, `${spawnedCo.name} · omp-astra`);
+assert.match(
+	spawnedPane.ranCommands[0],
+	/^printf '\\033\]0;%s\\007' 'Fix OAuth token refresh' && omp-astra "\$\(cat .+\.md\)"$/,
+);
+// Must NOT call `tern rename` (which pins tab.name permanently and blocks OMP/agy auto-titles).
+assert.equal(spawnedPane.tabName, null, "tab.name must stay null so OMP/agy OSC titles can take over");
+assert.equal(calls.some(c => c.command === "tern" && c.args[0] === "rename"), false, "must not call tern rename on spawned tabs");
+
+// A brand-new idle live tab with no edits yet must NOT be prematurely flagged as merged/gc.
+spawnedPane.state = "idle";
+const freshAudit = await tools.get("tab_list").execute("t1b", { checkGithub: false }, undefined, undefined, ctx);
+assert.deepEqual(freshAudit.details.gcEligible, [], "fresh live idle tab must not be flagged gc-eligible");
 
 // Check ledger & prompt file permissions (0600)
 const ledgerRaw = await readFile(path.join(stateRoot, "ledger.json"), "utf8");
@@ -394,10 +410,10 @@ const agyRes = await tools.get("tab_spawn").execute(
 	makeCtx(spawnedCo.path),
 );
 assert.match(agyRes.content[0].text, /agy/);
-const agyCo = checkouts.get("feat-agy-lane")!;
+const agyCo = checkouts.get("app-agy-lane")!;
 assert.equal(agyCo.source, appRepo, "nested invocation must target canonical source repo");
 const agyPane = Array.from(panes.values()).find(p => p.cwd === agyCo.path)!;
-assert.match(agyPane.ranCommands[0], /^agy -i "\$\(cat .+\.md\)"$/);
+assert.match(agyPane.ranCommands[0], /^printf '\\033\]0;%s\\007' 'Ship it' && agy -i "\$\(cat .+\.md\)"$/);
 
 // 4. Audit + GC test matrix across all checkout states!
 const baseSha = (await execReal("git", ["-C", appRepo, "rev-parse", "HEAD"])).stdout.trim();
@@ -482,7 +498,7 @@ assert.equal(checkouts.has("squash-merged-pr"), false);
 assert.equal(checkouts.has("orphan-empty"), false);
 assert.equal(panes.has(500), false, "idle tab for gc-ed checkout should close");
 assert.equal(checkouts.has(spawnedCo.name), true, "dirty checkout must survive gc");
-assert.equal(checkouts.has("feat-agy-lane"), true, "working agent checkout must survive gc");
+assert.equal(checkouts.has("app-agy-lane"), true, "working agent checkout must survive gc");
 assert.equal(checkouts.has("unmerged-lane"), true, "unmerged checkout must survive gc");
 assert.equal(checkouts.has("squash-pr-followup"), true, "post-merge follow-up commit must survive gc");
 

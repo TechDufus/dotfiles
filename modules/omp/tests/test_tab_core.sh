@@ -57,7 +57,18 @@ const {
 	parseIssueReference,
 	sanitizeReferenceText,
 } = await import(path.join(tabDir, "prompt.ts"));
-const { resolveBaseForSpawn, parseGitHubRepoFromRemote } = await import(path.join(tabDir, "git-ovnfs.ts"));
+const { resolveBaseForSpawn, parseGitHubRepoFromRemote, pickUniqueNames } = await import(path.join(tabDir, "git-ovnfs.ts"));
+const {
+	buildCheckoutSeed,
+	extractTitleFromModelText,
+	fallbackTabTitle,
+	generateTabTitle,
+	inferBranchPrefix,
+	normalizeRepoPrefix,
+	sanitizeSlugSegment,
+	stripRedundantLeadVerb,
+	titleToShortSlug,
+} = await import(path.join(tabDir, "title.ts"));
 
 const execReal = (command: string, args: string[], opts?: { cwd?: string; timeout?: number }) =>
 	new Promise<{ stdout: string; stderr: string; code: number; killed?: boolean }>(resolve => {
@@ -312,6 +323,69 @@ assert.equal(base4.baseRef, "main");
 assert.equal(base4.baseSha, divergedSha);
 assert.equal(base4.updatedLocalDefault, false);
 assert.match(base4.notices.join(" "), /diverged/);
+
+// 5. AI title generation, leaked <think> stripping, and smart filler-stripped fallback
+assert.equal(
+	extractTitleFromModelText("<think>considering words</think>\n<title>Test Tern tab command</title>"),
+	"Test Tern tab command",
+);
+assert.equal(extractTitleFromModelText("<title>none</title>"), undefined);
+assert.equal(titleToShortSlug("Test the Tern tab command"), "test-tern-tab-command");
+
+const fallbackTitle = fallbackTabTitle({
+	mode: "task",
+	text: "i want to test tern tab command just see if it spawns properly",
+});
+assert.equal(fallbackTitle.source, "fallback");
+assert.match(fallbackTitle.title, /^Test tern tab command/i);
+assert.equal(fallbackTitle.slug, "test-tern-tab-command");
+
+const aiTitle = await generateTabTitle(
+	{ mode: "task", text: "i want to test tern tab command just see if it spawns" },
+	{
+		host: {
+			models: { resolve: spec => (spec === "@smol" ? { provider: "test", id: "smol-1" } : undefined) },
+			modelRegistry: { getApiKey: async () => "test-key" },
+			sessionId: "sess-1",
+		},
+		complete: async () => ({
+			stopReason: "stop",
+			content: [{ type: "text", text: "<title>Verify Tern tab spawning</title>" }],
+		}),
+	},
+);
+assert.equal(aiTitle.source, "ai");
+assert.equal(aiTitle.title, "Verify Tern tab spawning");
+assert.equal(aiTitle.slug, "verify-tern-tab-spawning");
+
+// 6. Intelligent repo-scoped checkout naming, conventional branch prefixes, reserved/injection guards, remote collision checks
+assert.equal(normalizeRepoPrefix(".dotfiles"), "dotfiles");
+assert.equal(inferBranchPrefix("Fix OAuth token refresh"), "fix");
+assert.equal(inferBranchPrefix("Refactor retry queue"), "refactor");
+assert.equal(inferBranchPrefix("Document API rate limits"), "docs");
+assert.equal(inferBranchPrefix("Test Tern tab command"), "test");
+assert.equal(inferBranchPrefix("Bump Bun runtime"), "chore");
+assert.equal(inferBranchPrefix("Add dark mode toggle"), "feat");
+
+assert.equal(stripRedundantLeadVerb("fix-oauth-token-refresh", "fix"), "oauth-token-refresh");
+assert.equal(stripRedundantLeadVerb("refactor-retry-queue", "refactor"), "retry-queue");
+assert.equal(sanitizeSlugSegment("main"), "");
+assert.equal(sanitizeSlugSegment("--rm-rf"), "rm-rf");
+assert.equal(sanitizeSlugSegment("../../etc/passwd"), "etc-passwd");
+assert.equal(buildCheckoutSeed(".dotfiles", "tern-tab-command"), "dotfiles-tern-tab-command");
+assert.equal(buildCheckoutSeed("atlas", "atlas-oauth-refresh"), "atlas-oauth-refresh");
+assert.equal(buildCheckoutSeed("atlas", "oauth-token-refresh", 535), "atlas-issue-535-oauth-token-refresh");
+
+// Remote branch collision detection: create refs/remotes/origin/fix/oauth-refresh and verify disambiguation to -2!
+const headSha = (await execReal("git", ["-C", workRepo, "rev-parse", "HEAD"])).stdout.trim();
+await execReal("git", ["-C", workRepo, "update-ref", "refs/remotes/origin/fix/oauth-refresh", headSha]);
+const picked = await pickUniqueNames(execReal, workRepo, {
+	repoName: "atlas",
+	slugSeed: "fix-oauth-refresh",
+	branchPrefix: "fix",
+});
+assert.equal(picked.branch, "fix/oauth-refresh-2");
+assert.equal(picked.checkoutName, "atlas-oauth-refresh");
 
 console.log("tab core tests passed");
 TS

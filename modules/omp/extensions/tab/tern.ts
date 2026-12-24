@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { shellQuote } from "./agent";
 import type {
 	CallerIdentity,
 	ExecFn,
@@ -201,7 +202,7 @@ export async function openShellTabAndLaunch(
 	opts: {
 		sessionName: string;
 		cwd: string;
-		label: string;
+		initialTitle?: string;
 		launchCommand?: string;
 	},
 ): Promise<{ sessionId: number; tabId: number; paneId: number; promptReady: boolean }> {
@@ -228,21 +229,25 @@ export async function openShellTabAndLaunch(
 		throw new Error("tern new tab --json is missing session, tab, or block id.");
 	}
 
-	// Best-effort tab naming; do not abort launch if rename fails on an older daemon.
-	await exec("tern", ["rename", String(paneId), opts.label, "--json"], {
-		cwd: opts.cwd,
-		timeout: TERN_TIMEOUT_MS,
-	}).catch(() => {});
+	// Never call `tern rename` here: an explicit tab.name permanently pins the sidebar
+	// title and suppresses dynamic OSC 0/2 title updates from omp / agy / claude / codex.
+	// Instead, emit an initial OSC 0 title inside the shell right before starting the CLI
+	// so Tern displays the AI summary immediately and smoothly hands off once the agent
+	// generates its own session title.
+	const safeTitle = opts.initialTitle?.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim();
+	const commandLine = opts.launchCommand
+		? (safeTitle ? `printf '\\033]0;%s\\007' ${shellQuote(safeTitle)} && ${opts.launchCommand}` : opts.launchCommand)
+		: (safeTitle ? `printf '\\033]0;%s\\007' ${shellQuote(safeTitle)}` : undefined);
 
 	let promptReady = false;
-	if (opts.launchCommand) {
+	if (commandLine) {
 		const waited = await exec(
 			"tern",
 			["wait", String(paneId), "--until", "prompt", "--timeout", String(PROMPT_WAIT_SECONDS), "--json"],
 			{ cwd: opts.cwd, timeout: (PROMPT_WAIT_SECONDS + 5) * 1000 },
 		);
 		promptReady = !waited.killed && waited.code === 0;
-		await runTern(exec, ["run", String(paneId), opts.launchCommand, "--json"], opts.cwd);
+		await runTern(exec, ["run", String(paneId), commandLine, "--json"], opts.cwd);
 	}
 
 	return { sessionId, tabId, paneId, promptReady };

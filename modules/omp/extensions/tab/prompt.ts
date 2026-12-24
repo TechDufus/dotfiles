@@ -251,13 +251,13 @@ export function buildHandoffPrompt(input: BuildPromptInput): { prompt: string; s
 	if (input.mode === "task") {
 		const task = input.task?.trim();
 		if (!task) throw new Error("Task mode requires a non-empty task description.");
+		// Put the concrete task first so OMP's session title generator sees the real goal immediately.
 		const prompt = [
-			"Execute the task below end to end in this isolated checkout. Inspect repository guidance (such as AGENTS.md) first, implement the change cleanly, run relevant verification checks, and report the outcome clearly.",
-			"",
-			workspaceHeader,
-			"",
-			"## Task",
 			task,
+			"",
+			"## Execution guidance",
+			"Execute this task end to end in this isolated checkout. Inspect repository guidance (such as AGENTS.md) first, implement the change cleanly, run relevant verification checks, and report the outcome.",
+			workspaceHeader,
 		].join("\n");
 		return { prompt, summary: task.split(/\r?\n/, 1)[0].slice(0, 120) };
 	}

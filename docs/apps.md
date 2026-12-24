@@ -119,6 +119,18 @@ Use `/skill:swarm` or ask OMP to “swarm” a task. Every swarm uses maximum-ef
 
 The [swarm skill](../modules/omp/skills/swarm/SKILL.md) tracks ACP assignments as background processes (`proc://`), not Agent Hub entries. Use council for independent opinions on the same question or diff.
 
+### Parallel Tabs (`/tab`)
+
+`/tab` and the `tab_*` tools (`tab_spawn`, `tab_list`, `tab_read`, `tab_wait`, `tab_cleanup`) spin up independent parent agents in new tabs of the current Tern session, each backed by its own copy-on-write `ovnfs` checkout off the latest default branch (`main`/`master`).
+
+- `/tab` or `/tab ls` — open the interactive dashboard joining all `ovnfs` checkouts for this repository (both `/tab`-spawned and manually created or orphaned checkouts) with live Tern agent states (`working`, `waiting_input`, `idle`, `shell`, `orphan`), Git dirty/ahead counts, and upstream merge status.
+- `/tab task [--agent <cmd>] [--branch <name>] [--base <ref>] [--dry-run] -- <exact task>` (or `/tab <exact task>`) — create a fresh `ovnfs` checkout, open a login shell tab in the current Tern session, wait for the prompt, and launch the agent CLI inside it.
+- `/tab issue <123|#123|owner/repo#123|URL> [--agent <cmd>] [-- <extra>]` — spawn a checkout + tab referencing the GitHub issue as untrusted external data (`issue://owner/repo/N` for OMP, `gh issue view` for other CLIs).
+- `/tab context [--agent <cmd>] [-- <extra>]` — hand off the current OMP thread's compaction summary and recent primary turns into a fresh tab + checkout.
+- **Inherited launcher:** omitting `--agent` inspects the running OMP process's `--config` overlay chain and `--profile` and replays the matching `omp-*` wrapper (e.g. `omp-astra`, `omp-claude-fable`, `omp-sol`) or exact flags. Passing `--agent agy`, `--agent claude`, or `--agent codex` launches inside Tern's integrated shell so Tern's native ACP chat activates automatically and leaves a live shell when the agent exits.
+- **Fresh default branch:** checks whether `origin/<default>` is ahead (refreshing `FETCH_HEAD` when stale or with `--fetch`; `--no-fetch` stays offline). When `<default>` is not checked out in the source repo and is fast-forwardable, local `<default>` updates atomically via `git update-ref` without touching any working tree; if `<default>` is checked out, the checkout branches off `origin/<default>` and leaves the source tree untouched.
+- **Cleanup (`/tab gc`, `/tab land`, `/tab close`):** cleanup stays manual by default. `/tab gc` previews every `ovnfs` checkout proven safe to remove (clean tree merged into `main`, clean tree matching a merged GitHub PR's exact `headRefOid` for squash merges, or empty checkout); `/tab gc --apply` sweeps only those while protecting active agents, the current tab, dirty trees, and unmerged commits. Ledger and prompt files live under `$XDG_STATE_HOME/omp/tabs/` (default `~/.local/state/omp/tabs/`, mode `0600`).
+
 ### Council
 
 Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before each user prompt and again at dispatch. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.

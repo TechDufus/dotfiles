@@ -39,6 +39,7 @@
 "~/.omp/agent/skills/prompt-authoring" = { source = "skills/prompt-authoring" }
 "~/.omp/agent/skills/repo-doctrine" = { source = "skills/repo-doctrine" }
 "~/.omp/agent/skills/dog-food" = { source = "skills/dog-food" }
+"~/.omp/agent/skills/tab" = { source = "skills/tab" }
 
 "~/.local/bin/omp-cursor" = { source = "bin/omp-cursor" }
 "~/.local/bin/omp-claude" = { source = "bin/omp-claude" }
@@ -82,5 +83,6 @@ run = [
   "bash tests/test_council_dispatch.sh", "bash tests/test_pr_watch_engine.sh",
   "bash tests/test_pr_watch_github.sh", "bash tests/test_pr_watch_ui.sh",
   "bash tests/test_bench.sh", "bash tests/test_bench_ui.sh", "bash tests/test_model_inspect.sh",
+  "bash tests/test_tab_core.sh", "bash tests/test_tab_extension.sh", "bash tests/test_tab_ui.sh",
   "bash tests/test_rules.sh",
 ]

@@ -1,0 +1,330 @@
+import * as path from "node:path";
+import type {
+	CallerIdentity,
+	ExecFn,
+	TernAgentInfo,
+	TernAgentState,
+	TernBlockInfo,
+	TernSessionInfo,
+	TernSnapshot,
+	TernTabInfo,
+} from "./types";
+
+const TERN_TIMEOUT_MS = 15_000;
+const PROMPT_WAIT_SECONDS = 12;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function asNumber(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function asString(value: unknown): string | undefined {
+	return typeof value === "string" ? value : undefined;
+}
+
+function parseBlock(raw: unknown): TernBlockInfo | undefined {
+	if (!isRecord(raw)) return undefined;
+	const id = asNumber(raw.id);
+	if (id === undefined) return undefined;
+	return {
+		id,
+		title: asString(raw.title) ?? "",
+		cwd: asString(raw.cwd) ?? "",
+		program: asString(raw.program) ?? "",
+		exited: typeof raw.exited === "number" ? raw.exited : null,
+		focused: raw.focused === true,
+		live: raw.live !== false,
+	};
+}
+
+function parseTab(raw: unknown): TernTabInfo | undefined {
+	if (!isRecord(raw)) return undefined;
+	const id = asNumber(raw.id);
+	if (id === undefined) return undefined;
+	const blocks = Array.isArray(raw.blocks)
+		? raw.blocks.map(parseBlock).filter((b): b is TernBlockInfo => Boolean(b))
+		: [];
+	return {
+		id,
+		number: asNumber(raw.number) ?? 0,
+		name: typeof raw.name === "string" ? raw.name : null,
+		shown: raw.shown === true,
+		blocks,
+	};
+}
+
+function parseSession(raw: unknown): TernSessionInfo | undefined {
+	if (!isRecord(raw)) return undefined;
+	const id = asNumber(raw.id);
+	const name = asString(raw.name);
+	if (id === undefined || !name) return undefined;
+	const tabs = Array.isArray(raw.tabs)
+		? raw.tabs.map(parseTab).filter((t): t is TernTabInfo => Boolean(t))
+		: [];
+	return { id, name, shown: raw.shown === true, tabs };
+}
+
+function parseAgentState(raw: unknown): TernAgentState {
+	if (raw === "working" || raw === "waiting_input" || raw === "idle" || raw === "exited") return raw;
+	return "idle";
+}
+
+function parseAgent(raw: unknown): TernAgentInfo | undefined {
+	if (!isRecord(raw)) return undefined;
+	const pane = asNumber(raw.pane);
+	const session = asNumber(raw.session);
+	const tab = asNumber(raw.tab);
+	if (pane === undefined || session === undefined || tab === undefined) return undefined;
+	const running = isRecord(raw.running) ? asString(raw.running.line) ?? null : null;
+	return {
+		pane,
+		session,
+		tab,
+		cwd: asString(raw.cwd) ?? "",
+		title: asString(raw.title) ?? "",
+		state: parseAgentState(raw.state),
+		model: typeof raw.model === "string" ? raw.model : null,
+		command: typeof raw.command === "string" ? raw.command : null,
+		ompSessionFile: typeof raw.omp_session_file === "string" ? raw.omp_session_file : null,
+		runningLine: running,
+		lastMessage: typeof raw.last_message === "string" ? raw.last_message : null,
+	};
+}
+
+async function runTern(exec: ExecFn, args: string[], cwd?: string, timeout = TERN_TIMEOUT_MS): Promise<string> {
+	const result = await exec("tern", args, { cwd, timeout });
+	if (result.killed) throw new Error(`tern ${args[0] ?? ""} timed out.`);
+	if (result.code !== 0) {
+		const detail = (result.stderr || result.stdout).trim() || `exit ${result.code}`;
+		throw new Error(`tern ${args[0] ?? ""} failed: ${detail}`);
+	}
+	return result.stdout;
+}
+
+export async function readTernSnapshot(exec: ExecFn, cwd?: string): Promise<TernSnapshot> {
+	const lsStdout = await runTern(exec, ["ls", "--json"], cwd);
+	let lsJson: unknown;
+	try {
+		lsJson = JSON.parse(lsStdout);
+	} catch {
+		throw new Error("tern ls --json returned invalid JSON.");
+	}
+	const sessions = isRecord(lsJson) && Array.isArray(lsJson.sessions)
+		? lsJson.sessions.map(parseSession).filter((s): s is TernSessionInfo => Boolean(s))
+		: [];
+
+	let agents: TernAgentInfo[] = [];
+	let agentsAvailable = false;
+	try {
+		const agentsRes = await exec("tern", ["agents", "--json"], { cwd, timeout: TERN_TIMEOUT_MS });
+		if (!agentsRes.killed && agentsRes.code === 0 && agentsRes.stdout.trim()) {
+			const parsed = JSON.parse(agentsRes.stdout) as unknown;
+			if (Array.isArray(parsed)) {
+				agents = parsed.map(parseAgent).filter((a): a is TernAgentInfo => Boolean(a));
+				agentsAvailable = true;
+			}
+		}
+	} catch {
+		// Window control may be unavailable (e.g. headless daemon); degrade cleanly.
+	}
+
+	return { sessions, agents, agentsAvailable };
+}
+
+export function locatePane(
+	sessions: TernSessionInfo[],
+	paneId: number,
+): { session: TernSessionInfo; tab: TernTabInfo; block: TernBlockInfo } | undefined {
+	for (const session of sessions) {
+		for (const tab of session.tabs) {
+			for (const block of tab.blocks) {
+				if (block.id === paneId) return { session, tab, block };
+			}
+		}
+	}
+	return undefined;
+}
+
+export function resolveCallerIdentity(
+	snapshot: TernSnapshot,
+	opts: { sessionFile?: string; envTernPane?: string },
+): CallerIdentity {
+	const sessionFile = opts.sessionFile ? path.resolve(opts.sessionFile) : undefined;
+	if (sessionFile) {
+		const matches = snapshot.agents.filter(
+			a => a.ompSessionFile && path.resolve(a.ompSessionFile) === sessionFile,
+		);
+		if (matches.length === 1) {
+			const agent = matches[0];
+			const located = locatePane(snapshot.sessions, agent.pane);
+			if (located) {
+				return {
+					sessionId: located.session.id,
+					sessionName: located.session.name,
+					tabId: located.tab.id,
+					paneId: located.block.id,
+					sessionFile,
+					runningLine: agent.runningLine ?? undefined,
+				};
+			}
+		}
+		if (matches.length > 1) {
+			throw new Error("Multiple Tern panes matched the current OMP session file; refusing ambiguous caller.");
+		}
+	}
+
+	const rawPane = opts.envTernPane?.trim();
+	if (rawPane && /^\d+$/.test(rawPane)) {
+		const paneId = Number(rawPane);
+		const located = locatePane(snapshot.sessions, paneId);
+		if (located) {
+			const agent = snapshot.agents.find(a => a.pane === paneId);
+			return {
+				sessionId: located.session.id,
+				sessionName: located.session.name,
+				tabId: located.tab.id,
+				paneId: located.block.id,
+				sessionFile,
+				runningLine: agent?.runningLine ?? undefined,
+			};
+		}
+	}
+
+	throw new Error("Could not resolve the invoking Tern pane/session. Run /tab inside a Tern terminal pane.");
+}
+
+export async function openShellTabAndLaunch(
+	exec: ExecFn,
+	opts: {
+		sessionName: string;
+		cwd: string;
+		label: string;
+		launchCommand?: string;
+	},
+): Promise<{ sessionId: number; tabId: number; paneId: number; promptReady: boolean }> {
+	const createdOut = await runTern(exec, [
+		"new",
+		"tab",
+		opts.sessionName,
+		"--cwd",
+		opts.cwd,
+		"--json",
+	], opts.cwd);
+
+	let created: unknown;
+	try {
+		created = JSON.parse(createdOut);
+	} catch {
+		throw new Error("tern new tab --json returned invalid JSON.");
+	}
+	if (!isRecord(created)) throw new Error("tern new tab --json returned malformed JSON.");
+	const sessionId = asNumber(created.session);
+	const tabId = asNumber(created.tab);
+	const paneId = asNumber(created.block);
+	if (sessionId === undefined || tabId === undefined || paneId === undefined) {
+		throw new Error("tern new tab --json is missing session, tab, or block id.");
+	}
+
+	// Best-effort tab naming; do not abort launch if rename fails on an older daemon.
+	await exec("tern", ["rename", String(paneId), opts.label, "--json"], {
+		cwd: opts.cwd,
+		timeout: TERN_TIMEOUT_MS,
+	}).catch(() => {});
+
+	let promptReady = false;
+	if (opts.launchCommand) {
+		const waited = await exec(
+			"tern",
+			["wait", String(paneId), "--until", "prompt", "--timeout", String(PROMPT_WAIT_SECONDS), "--json"],
+			{ cwd: opts.cwd, timeout: (PROMPT_WAIT_SECONDS + 5) * 1000 },
+		);
+		promptReady = !waited.killed && waited.code === 0;
+		await runTern(exec, ["run", String(paneId), opts.launchCommand, "--json"], opts.cwd);
+	}
+
+	return { sessionId, tabId, paneId, promptReady };
+}
+
+export async function focusTernPane(exec: ExecFn, paneId: number, cwd?: string): Promise<void> {
+	await runTern(exec, ["focus", String(paneId), "--json"], cwd);
+}
+
+export async function closeTernPane(exec: ExecFn, paneId: number, cwd?: string): Promise<void> {
+	await runTern(exec, ["close", String(paneId), "--json"], cwd);
+}
+
+export async function readTernPaneOutput(
+	exec: ExecFn,
+	paneId: number,
+	opts: { last?: number; cwd?: string } = {},
+): Promise<{ source: "transcript" | "capture"; text: string }> {
+	const last = Math.max(1, Math.min(200, opts.last ?? 10));
+	const transcript = await exec(
+		"tern",
+		["agents", "transcript", String(paneId), "--last", String(last), "--json"],
+		{ cwd: opts.cwd, timeout: TERN_TIMEOUT_MS },
+	);
+	if (!transcript.killed && transcript.code === 0 && transcript.stdout.trim()) {
+		try {
+			const parsed = JSON.parse(transcript.stdout) as unknown;
+			const messages = Array.isArray(parsed)
+				? parsed
+				: isRecord(parsed) && Array.isArray(parsed.messages)
+					? parsed.messages
+					: null;
+			if (messages && messages.length > 0) {
+				const formatted = messages
+					.map(m => {
+						if (!isRecord(m)) return "";
+						const role = asString(m.role) ?? "message";
+						const text = asString(m.text) ?? "";
+						return `### ${role.toUpperCase()}\n${text.trim()}`;
+					})
+					.filter(Boolean)
+					.join("\n\n");
+				if (formatted) return { source: "transcript", text: formatted };
+			}
+		} catch {
+			// Fall back to capture.
+		}
+	}
+
+	const captured = await runTern(exec, ["capture", String(paneId)], opts.cwd);
+	return { source: "capture", text: captured.trim() };
+}
+
+export async function waitForTernAgent(
+	exec: ExecFn,
+	paneId: number,
+	opts: { until?: string; timeoutSeconds?: number; cwd?: string } = {},
+): Promise<{ state: string; message: string }> {
+	const until = opts.until ?? "idle,waiting_input";
+	const timeoutSec = Math.max(1, Math.min(600, opts.timeoutSeconds ?? 60));
+	const result = await exec(
+		"tern",
+		["agents", "wait", String(paneId), "--until", until, "--timeout", String(timeoutSec), "--json"],
+		{ cwd: opts.cwd, timeout: (timeoutSec + 10) * 1000 },
+	);
+	if (result.killed || result.code === 124) {
+		throw new Error(`Timed out after ${timeoutSec}s waiting for pane ${paneId} (${until}).`);
+	}
+	if (result.code !== 0) {
+		const detail = (result.stderr || result.stdout).trim() || `exit ${result.code}`;
+		throw new Error(`tern agents wait failed: ${detail}`);
+	}
+	try {
+		const parsed = JSON.parse(result.stdout) as unknown;
+		if (isRecord(parsed)) {
+			return {
+				state: asString(parsed.state) ?? "idle",
+				message: asString(parsed.message) ?? asString(parsed.last_message) ?? "",
+			};
+		}
+	} catch {
+		// Fall back to raw text.
+	}
+	return { state: "idle", message: result.stdout.trim() };
+}

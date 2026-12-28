@@ -487,6 +487,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   let snapThreads = [];
   let clock = 500_000;
   let pushGate;
+  const publications = [];
   const aGithub = {
     async resolveTarget() { return target; },
     async fetchSnapshot() {
@@ -509,8 +510,9 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     async replyToConversation() {},
     async resolveThread() {},
     async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/watch-card", head: localHead, dirty: false }; },
-    async pushBranch(_cwd, _b, h) {
+    async pushBranch(cwd, branch, h, previous, pr) {
       if (pushGate) await pushGate.promise;
+      publications.push({ cwd, branch, head: h, previous, pr });
       snapHead = h;
       return h;
     },
@@ -668,7 +670,9 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   // Starting approval with a slow push immediately updates widget & status to busy and drops the blocked hold before push resolves.
   pushGate = Promise.withResolvers();
   const widgetBeforeApprove = aWidgetFactory;
-  const approvePromise = aCommands.get("watch").handler("approve", uiCtx);
+  const moved = { ...uiCtx, cwd: "/tmp/moved" };
+  const expectedPush = { cwd: moved.cwd, branch: "feat/watch-card", head: localHead, previous: snapHead, pr: target };
+  const approvePromise = aCommands.get("watch").handler("approve", moved);
   await Promise.resolve();
   await Promise.resolve();
   assert.notEqual(aWidgetFactory, widgetBeforeApprove, "setWidget re-renders immediately when approval begins");
@@ -677,6 +681,30 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   pushGate.resolve(undefined);
   await approvePromise;
   pushGate = undefined;
+  assert.deepEqual(publications, [expectedPush], "approval after /move retains the staged branch, SHA and expected remote");
+
+  // A card can be clicked after /move without another command providing a new context.
+  let liveCwd = moved.cwd;
+  const liveCtx = { ...moved, sessionManager: { getCwd: () => liveCwd } };
+  for (const mode of ["ask", "auto"]) {
+    const previous = snapHead;
+    localHead = (mode === "ask" ? "4" : "5").repeat(40);
+    await aCommands.get("watch").handler(`--${mode}`, liveCtx);
+    await aCommands.get("watch").handler("now", liveCtx);
+    if (mode === "auto") liveCwd = "/tmp/auto-checkout";
+    const result = await aTools.get("pr_watch_record").execute("move", {
+      summary: "Fix B after move", push: true, localCommit: localHead,
+      verdicts: [{ itemId: "cb-1", verdict: "valid-simple", summary: "Fix B", fixedCommit: localHead }],
+    }, undefined, undefined, liveCtx);
+    if (mode === "ask") {
+      assert.equal(result.details.pendingApprovalCount, 1);
+      liveCwd = "/tmp/card-checkout";
+      aWidgetFactory().handlers.onAction("approve");
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(publications.at(-1), { cwd: liveCwd, branch: "feat/watch-card", head: localHead, previous, pr: target });
+  }
+  await aCommands.get("watch").handler("mode ask", uiCtx);
 
   // Re-enter awaiting_approval and verify session_shutdown releases active blocked hold.
   snapThreads = [{

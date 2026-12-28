@@ -1106,10 +1106,10 @@ async function checkoutTip(root: string, source: string, signal?: AbortSignal): 
 	return { root, head, branch: ref?.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "" };
 }
 
-async function ovnfsTip(source: string, branch: string, head: string, signal?: AbortSignal) {
-	const ovnfs = lookupTrustedExecutable("ovnfs", source);
+async function ovnfsTip(sessionRoot: string, branch: string, head: string, signal?: AbortSignal) {
+	const ovnfs = lookupTrustedExecutable("ovnfs", sessionRoot);
 	if (!ovnfs) return;
-	const result = await runCommand(ovnfs.exe, ["--json", "ls", "."], source, {
+	const result = await runCommand(ovnfs.exe, ["--json", "ls", "."], sessionRoot, {
 		PATH: ovnfs.paths.join(delimiter),
 		HOME: process.env.HOME,
 		XDG_STATE_HOME: process.env.XDG_STATE_HOME,
@@ -1120,12 +1120,24 @@ async function ovnfsTip(source: string, branch: string, head: string, signal?: A
 	const { checkouts } = JSON.parse(result.stdout);
 	if (!Array.isArray(checkouts)) throw new Error("Invalid ovnfs checkout list.");
 
+	// Only the exact session Git root can identify its source, not a parent checkout or the first sibling.
+	const sources = new Map<string, string>();
+	for (const entry of checkouts) {
+		if (entry?.git !== true || typeof entry.path !== "string" || !isAbsolute(entry.path)) continue;
+		if (typeof entry.source !== "string" || !isAbsolute(entry.source) || !existsSync(join(entry.path, ".git"))) continue;
+		const root = realpathSync(entry.path);
+		if (sources.has(root) && sources.get(root) !== entry.source) {
+			throw new Error("Refusing to push: conflicting ovnfs sources for the same checkout.");
+		}
+		sources.set(root, entry.source);
+	}
+	const source = sources.get(sessionRoot) ?? sessionRoot;
+
 	// ovnfs reports changes since creation, not Git cleanliness. Only run status on the selected tree.
 	let match: CheckoutTip | undefined;
-	for (const entry of checkouts) {
-		if (entry?.git !== true || entry.source !== source || typeof entry.path !== "string" || !isAbsolute(entry.path)) continue;
-		if (!existsSync(join(entry.path, ".git"))) continue;
-		const tip = await checkoutTip(realpathSync(entry.path), source, signal);
+	for (const [root, owner] of sources) {
+		if (root === sessionRoot || owner !== source) continue;
+		const tip = await checkoutTip(root, sessionRoot, signal);
 		if (tip.branch !== branch || tip.head !== head) continue;
 		if (match && match.root !== tip.root) {
 			throw new Error(`Refusing to push: multiple ovnfs checkouts match '${branch}' at ${head.slice(0, 7)}.`);
@@ -1140,17 +1152,17 @@ export async function inspectLocalCheckout(
 	signal?: AbortSignal,
 	expected?: { branch: string; head: string },
 ): Promise<LocalCheckout> {
-	const source = gitRoot(realpathSync(cwd));
-	if (!source) throw new Error("Not inside a local Git repository.");
-	let tip = await checkoutTip(source, source, signal);
+	const sessionRoot = gitRoot(realpathSync(cwd));
+	if (!sessionRoot) throw new Error("Not inside a local Git repository.");
+	let tip = await checkoutTip(sessionRoot, sessionRoot, signal);
 	if (expected?.branch && OID_RE.test(expected.head) && (tip.branch !== expected.branch || tip.head !== expected.head)) {
-		const match = await ovnfsTip(source, expected.branch, expected.head, signal);
+		const match = await ovnfsTip(sessionRoot, expected.branch, expected.head, signal);
 		if (!match) {
 			throw new Error(`Refusing to push: neither the session nor an ovnfs checkout matches expected PR branch '${expected.branch}' at ${expected.head.slice(0, 7)}.`);
 		}
 		tip = match;
 	}
-	const { exe, paths } = findTrustedExecutable("git", tip.root, source);
+	const { exe, paths } = findTrustedExecutable("git", tip.root, sessionRoot);
 	const status = await runCommand(
 		exe, [...GIT_SAFE_ARGS, "status", "--porcelain=v1", "--untracked-files=normal"], tip.root, gitBaseEnv(paths), signal,
 	);
@@ -1165,7 +1177,11 @@ export async function pushPrBranch(
 	expectedRemoteHead: string,
 	target: PrTarget,
 	signal?: AbortSignal,
+	watchCwd = cwd,
 ): Promise<string> {
+	if (!OID_RE.test(expectedLocalHead) || !OID_RE.test(expectedRemoteHead)) {
+		throw new Error("Refusing to push: expected full local and remote commit OIDs.");
+	}
 	const checkout = await inspectLocalCheckout(cwd, signal, { branch: expectedBranch, head: expectedLocalHead });
 	if (checkout.dirty) {
 		throw new Error("Refusing to push: local working tree has uncommitted changes.");
@@ -1173,7 +1189,7 @@ export async function pushPrBranch(
 	if (!expectedBranch || checkout.branch !== expectedBranch) {
 		throw new Error(`Refusing to push: checked out on '${checkout.branch || "detached HEAD"}', expected PR branch '${expectedBranch}'.`);
 	}
-	if (expectedLocalHead && checkout.head !== expectedLocalHead) {
+	if (checkout.head !== expectedLocalHead) {
 		throw new Error(`Refusing to push: local HEAD (${checkout.head.slice(0, 7)}) changed from expected (${expectedLocalHead.slice(0, 7)}).`);
 	}
 	if (checkout.head === expectedRemoteHead) {
@@ -1183,19 +1199,17 @@ export async function pushPrBranch(
 	const env = gitBaseEnv(paths);
 
 	// Ensure fast-forward over the last observed remote head (never force-push).
-	if (expectedRemoteHead && OID_RE.test(expectedRemoteHead)) {
-		const ancestor = await runCommand(
-			gitExe,
-			[...GIT_SAFE_ARGS, "merge-base", "--is-ancestor", expectedRemoteHead, checkout.head],
-			checkout.root,
-			env,
-			signal,
+	const ancestor = await runCommand(
+		gitExe,
+		[...GIT_SAFE_ARGS, "merge-base", "--is-ancestor", expectedRemoteHead, checkout.head],
+		checkout.root,
+		env,
+		signal,
+	);
+	if (ancestor.code !== 0) {
+		throw new Error(
+			`Refusing to push: remote PR head ${expectedRemoteHead.slice(0, 7)} is not an ancestor of local HEAD ${checkout.head.slice(0, 7)}.`,
 		);
-		if (ancestor.code !== 0) {
-			throw new Error(
-				`Refusing to push: remote PR head ${expectedRemoteHead.slice(0, 7)} is not an ancestor of local HEAD ${checkout.head.slice(0, 7)}.`,
-			);
-		}
 	}
 
 	// Determine target remote: configured branch remote, else matching target remote, else origin.
@@ -1235,27 +1249,34 @@ export async function pushPrBranch(
 		}
 	}
 
-	// An isolated checkout can change its Git config independently of the session.
-	const source = gitRoot(realpathSync(cwd));
-	if (source && source !== checkout.root) {
-		const args = [...GIT_SAFE_ARGS, "remote", "get-url", "--push", "--all", "--", remote];
-		const destination = await runCommand(gitExe, args, checkout.root, env, signal);
-		const url = destination.stdout.trim();
-		if (destination.code !== 0 || !url || url.includes("\n")) {
-			throw new Error("Refusing to push: expected a single ovnfs push destination.");
-		}
+	const args = [...GIT_SAFE_ARGS, "remote", "get-url", "--push", "--all", "--", remote];
+	const destination = await runCommand(gitExe, args, checkout.root, env, signal);
+	const url = destination.stdout.trim();
+	if (destination.code !== 0 || !url || url.includes("\n")) {
+		throw new Error("Refusing to push: expected a single push destination.");
+	}
+
+	// /move changes where we look, not which remote the watch trusted at startup.
+	if (cwd !== watchCwd || gitRoot(realpathSync(cwd)) !== checkout.root) {
 		const id = parseRemoteIdentity(url);
 		if (id?.host !== target.host || id.name.toLowerCase() !== target.name.toLowerCase()) {
-			const original = await runCommand(gitExe, args, source, env, signal);
+			const original = await runCommand(gitExe, args, watchCwd, env, signal);
 			if (original.code !== 0 || original.stdout.trim() !== url) {
-				throw new Error("Refusing to push: ovnfs push destination differs from the PR and session remote.");
+				throw new Error("Refusing to push: push destination differs from the PR and original session remote.");
 			}
 		}
 	}
 
+	// A remote advance between polls can still be an ancestor of the verified tip.
+	const ref = `refs/heads/${expectedBranch}`;
+	const advertised = await runCommand(gitExe, [...GIT_SAFE_ARGS, "ls-remote", "--refs", "--", url, ref], checkout.root, env, signal);
+	if (advertised.code !== 0) throw new Error("Refusing to push: cannot verify the remote PR head.");
+	if (advertised.stdout.trim() !== `${expectedRemoteHead}\t${ref}`) {
+		throw new Error("Refusing to push: remote PR head moved since this wave was evaluated.");
+	}
 	const push = await runCommand(
 		gitExe,
-		["--no-optional-locks", "push", "--", remote, `${checkout.head}:refs/heads/${expectedBranch}`],
+		["--no-optional-locks", "push", "--", remote, `${checkout.head}:${ref}`],
 		checkout.root,
 		env,
 		signal,
@@ -1267,7 +1288,7 @@ export async function pushPrBranch(
 	return checkout.head;
 }
 
-export function createGitHubClient(): GitHubClient {
+export function createGitHubClient(watchCwd?: string): GitHubClient {
 	return {
 		resolveTarget: parsePrSelector,
 		fetchSnapshot: fetchPrSnapshot,
@@ -1277,6 +1298,7 @@ export function createGitHubClient(): GitHubClient {
 		mergePullRequest,
 		updateBranch: updatePullRequestBranch,
 		inspectCheckout: inspectLocalCheckout,
-		pushBranch: pushPrBranch,
+		pushBranch: (cwd, branch, localHead, remoteHead, target, signal) =>
+			pushPrBranch(cwd, branch, localHead, remoteHead, target, signal, watchCwd),
 	};
 }

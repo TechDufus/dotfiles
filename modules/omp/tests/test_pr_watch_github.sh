@@ -287,21 +287,26 @@ const mainHead = commit(source, "session on main");
 git(source, "remote", "set-url", "--push", "origin", remote);
 const prHead = () => git(remote, "rev-parse", "refs/heads/feat/fix");
 const inventory = join(root, "checkouts.json");
+const other = join(await realpath(root), "other checkout");
 const pr = { source, git: true, path: await realpath(work), dirty: true };
 const list = (...checkouts) => writeFile(inventory, JSON.stringify({ checkouts }));
 await writeFile(join(bin, "ovnfs"), `#!/bin/sh
 set -eu
-[ "$(pwd -P)" = "${source}" ] || exit 1
+case "$(pwd -P)" in
+  "${source}"|"${other}") ;;
+  *) exit 1 ;;
+esac
 cat "${inventory}"
 `, { mode: 0o700 });
 
-const controller = new WatchController({
+const watch = (cwd) => new WatchController({
   cwd,
-  github: { ...ghMod.createGitHubClient(), async fetchSnapshot() { return { ...snap, headRefOid: prHead() }; } },
+  github: { ...ghMod.createGitHubClient(cwd), async fetchSnapshot() { return { ...snap, headRefOid: prHead() }; } },
   timers: { setTimeout, setInterval, clearTimer: clearTimeout },
   now: () => Date.parse("2026-12-09T00:00:00Z"),
   isIdle: () => true, wakeAgent() {}, onStateChange() {}, onWaveComplete() {},
 });
+let controller = watch(cwd);
 const record = (localCommit) => controller.recordWave({
   summary: "Verified in PR checkout", push: true, localCommit,
   verdicts: [{ itemId: "PRRC_1", verdict: "valid-simple", summary: "Guarded", fixedCommit: localCommit }],
@@ -315,7 +320,6 @@ try {
 
   await list({ ...pr, source: join(root, "other") });
   await assert.rejects(() => controller.approvePending(), /expected PR branch/, "ignore other repositories");
-  const other = join(root, "other checkout");
   await mkdir(other);
   git(other, "init", "-q", "-b", "main");
   git(other, "fetch", "-q", work, "feat/fix");
@@ -328,6 +332,8 @@ try {
   await rm(join(work, "scratch.txt"));
   git(work, "remote", "set-url", "--push", "origin", other);
   await assert.rejects(() => controller.approvePending(), /push destination differs/);
+  await assert.rejects(() => ghMod.createGitHubClient(cwd).pushBranch(work, "feat/fix", verified, newHead, autoTarget),
+    /push destination differs/, "moving directly into the checkout must not bless its changed remote");
   git(work, "remote", "set-url", "--push", "origin", remote);
   assert.equal(prHead(), newHead);
   await writeFile(join(cwd, "scratch.txt"), "keep local work\n");
@@ -344,6 +350,47 @@ try {
   assert.equal(git(source, "branch", "--show-current"), "main");
   assert.equal(git(source, "rev-parse", "HEAD"), mainHead);
   assert.equal(await readFile(join(cwd, "scratch.txt"), "utf8"), "keep local work\n");
+  controller.stop();
+
+  // 6. The invoking checkout may appear after its sibling in the same canonical inventory.
+  git(other, "switch", "-q", "different-branch");
+  git(other, "remote", "add", "origin", "git@github.com:acme/widget.git");
+  git(other, "remote", "set-url", "--push", "origin", remote);
+  const siblingCwd = join(other, "src");
+  await mkdir(siblingCwd);
+  const session = { ...pr, path: other };
+  controller = watch(siblingCwd);
+  const fix = commit(work, "fix: from sibling");
+  await controller.start("#77", DEFAULT_WATCH_CONFIG);
+  await record(fix);
+  await list({ ...pr, source: join(root, "unrelated") }, session);
+  await assert.rejects(() => controller.approvePending(), /expected PR branch/);
+  await list(pr, session);
+  await assert.rejects(() => pushPrBranch(siblingCwd, "feat/fix", fix.slice(0, 7), next, autoTarget), /full local/);
+  await assert.rejects(() => pushPrBranch(siblingCwd, "feat/fix", verified, next, autoTarget), /expected PR branch/);
+  await assert.rejects(() => pushPrBranch(siblingCwd, "other-branch", fix, next, autoTarget), /expected PR branch/);
+  assert.equal(prHead(), next);
+  assert.equal((await controller.approvePending()).pushedOid, fix);
+  assert.equal(prHead(), fix);
+
+  const automatic = commit(work, "fix: automatic sibling push");
+  await controller.start("#77", { ...DEFAULT_WATCH_CONFIG, mode: "auto" });
+  assert.equal((await record(automatic)).pushedOid, automatic);
+  assert.equal(prHead(), automatic);
+
+  // Even a fast-forwardable advance can invalidate the wave before the next poll.
+  const advanced = commit(work, "external advance");
+  const pending = commit(work, "fix: evaluated against older head");
+  await controller.start("#77", DEFAULT_WATCH_CONFIG);
+  await record(pending);
+  git(work, "push", "-q", "origin", `${advanced}:refs/heads/feat/fix`);
+  await assert.rejects(() => controller.approvePending(), /remote PR head moved/i);
+  assert.equal(prHead(), advanced);
+  await controller.pollNow();
+  await assert.rejects(() => controller.approvePending(), /remote PR head moved/i);
+  assert.equal(prHead(), advanced);
+  assert.equal(git(other, "branch", "--show-current"), "different-branch");
+  assert.equal(git(other, "rev-parse", "HEAD"), verified);
 } finally {
   controller.stop();
 }

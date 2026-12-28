@@ -52,6 +52,7 @@ interface ExtensionUiLike {
 
 interface ExtensionContextLike {
 	cwd: string;
+	sessionManager?: { getCwd(): string };
 	hasUI?: boolean;
 	agent?: { kind?: string };
 	ui?: ExtensionUiLike;
@@ -208,7 +209,6 @@ function persistSnapshot(pi: ExtensionAPI, state: WatchState): void {
 export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}): void {
 	void preloadTui();
 	void preloadAttention();
-	const github = options.github ?? createGitHubClient();
 	const nowFn = options.now ?? (() => Date.now());
 	const attention = options.attention ?? defaultAttentionBridge;
 
@@ -671,8 +671,12 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					case "start": {
 						controller?.stop("Replaced by new /watch command.");
 						controller = new WatchController({
-							cwd: ctx.cwd,
-							github,
+							// Command contexts snapshot cwd; timer and card actions can outlive a /move.
+							get cwd() {
+								const current = activeCtx ?? ctx;
+								return current.sessionManager?.getCwd() ?? current.cwd;
+							},
+							github: options.github ?? createGitHubClient(ctx.cwd),
 							timers: makeTimerApi(ctx),
 							now: nowFn,
 							isIdle: () => (ctx.isIdle ? ctx.isIdle() : true),
@@ -729,6 +733,7 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 		}).strict(),
 		async execute(_id, params: { pr?: string; allowAuthors?: string[] }, signal, _update, ctx: ExtensionContextLike) {
 			try {
+				const github = options.github ?? createGitHubClient();
 				const target = await github.resolveTarget(params.pr, ctx.cwd, signal);
 				const snapshot = await github.fetchSnapshot(target, ctx.cwd, signal);
 				const extracted = extractNewActivity(snapshot, new Set(), params.allowAuthors ?? []);

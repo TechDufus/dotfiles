@@ -52,10 +52,19 @@ mv "$T/Applications" "$T/home/Applications"
 TERN_INSTALL_DIR="$T/Applications" bootstrap Darwin
 [ ! -e "$T/home/fetched" ] || fail "ignored the user Applications folder"
 
+# The upstream installer would replace even a dangling launcher symlink.
+launcher="$T/home/.local/bin/tern"
+mkdir -p "$T/home/.local/bin"
+ln -s missing "$launcher"
+printf '%s\n' 'exit 1' >"$T/home/installer"
+bootstrap Linux 2>"$T/warning"
+[ "$(readlink "$launcher")" = missing ] || fail "replaced the dangling launcher"
+[ ! -e "$T/home/fetched" ] && [ -s "$T/warning" ] || fail "launcher conflict did not warn and skip"
+rm "$launcher"
+
 # An install failure must not block settings cleanup.
 mkdir -p "$T/home/.config/tern"
 printf '%s\n' '{"opacity":10}' >"$T/home/.config/tern/settings.json"
-printf '%s\n' 'exit 1' >"$T/home/installer"
 bootstrap Linux 2>"$T/warning"
 [ -s "$T/warning" ] || fail "failed install was not reported"
 jq -e '. == {}' "$T/home/.config/tern/settings.json" >/dev/null || fail "failed install blocked settings cleanup"
@@ -75,11 +84,10 @@ bootstrap Linux
 rm "$T/home/fetched"
 DOTFILES_UPDATE=1 bootstrap Linux
 [ ! -e "$T/home/fetched" ] || fail "update fetched an installer for an existing Linux build"
-mkdir -p "$T/home/.local/bin"
-mv "$build" "$T/home/.local/bin/tern"
+mv "$build" "$launcher"
 bootstrap Linux
 [ ! -e "$T/home/fetched" ] || fail "ignored the local launcher"
-mv "$T/home/.local/bin/tern" "$T/bin/tern"
+mv "$launcher" "$T/bin/tern"
 bootstrap Linux
 [ ! -e "$T/home/fetched" ] && [ ! -e "$T/home/launched" ] || fail "reinstalled or ran Tern from PATH"
 

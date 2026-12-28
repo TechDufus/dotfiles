@@ -182,6 +182,8 @@ On macOS 15 or later, `bootstrap:rex` installs [Superlogical Rex](https://www.su
 
 On macOS and Omarchy, `bootstrap:tern` uses [Stencil's installer](https://stencil.so/tern.sh) to install the [latest stable build](https://build.stencil.so/tern) only if Tern is missing. It checks `PATH` and the standard install locations, including both `/Applications` and `~/Applications` on macOS. Even `dotfiles --upgrade` leaves updates to Tern.
 
+On Omarchy, if a broken link or non-executable file occupies `~/.local/bin/tern`, bootstrap warns and skips installation. Move it aside and rerun `dotfiles` to install Tern.
+
 Native mise merges and the bootstrap reset both use the standard Tern roots: `~/Library/Application Support/Tern` on macOS and `~/.config/tern` on Linux. `TERN_CONFIG_DIR` and a custom `XDG_CONFIG_HOME` are not supported by this module; the old role's alternate-root behavior is not carried forward.
 
 macOS and Linux share the [Tern settings](../modules/tern/settings.json). The background, agent launcher, and macOS window controls and shortcuts stay local.

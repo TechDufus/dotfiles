@@ -5,24 +5,30 @@ os=$(uname -s)
 
 # The installer replaces existing builds. Tern owns updates, and on macOS
 # the CLI link may not exist until the app's first launch.
-tern_installed() {
+install_tern() {
+  local installer launcher
   command -v tern >/dev/null 2>&1 && return 0
   if [ "$os" = Darwin ]; then
-    [ -d "${TERN_INSTALL_DIR:-/Applications}/Tern.app" ] || [ -d "$HOME/Applications/Tern.app" ]
+    [ -d "${TERN_INSTALL_DIR:-/Applications}/Tern.app" ] && return 0
+    [ -d "$HOME/Applications/Tern.app" ] && return 0
   else
-    [ -x "${TERN_INSTALL_DIR:-$HOME/.local/share/tern/build}/tern" ] ||
-      [ -x "${TERN_BIN_DIR:-$HOME/.local/bin}/tern" ]
+    launcher="${TERN_BIN_DIR:-$HOME/.local/bin}/tern"
+    [ -x "${TERN_INSTALL_DIR:-$HOME/.local/share/tern/build}/tern" ] && return 0
+    [ -x "$launcher" ] && return 0
+    # Stencil relinks even a dangling symlink. Don't take over a user's path.
+    if [ -e "$launcher" ] || [ -L "$launcher" ]; then
+      echo "tern: preserving existing launcher at $launcher, install skipped" >&2
+      return 0
+    fi
   fi
-}
-
-if ! tern_installed; then
   # Don't execute a partial script if the transfer fails.
   if ! installer=$(curl --proto '=https' -fsSL --max-time 60 https://stencil.so/tern.sh); then
     echo "tern: installer download failed, skipped" >&2
   elif ! sh <<<"$installer"; then
     echo "tern: install failed, skipped" >&2
   fi
-fi
+}
+install_tern
 
 # Tern drops settings that equal its defaults when saving. Remove the explicit
 # opacity override from the same standard roots as the native mise merges.

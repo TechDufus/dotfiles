@@ -79,3 +79,5 @@ dev:
 hideThinkingBlock: false
 claudeResets:
   autoRedeemWeekly: no
+marketplace:
+  autoUpdate: auto

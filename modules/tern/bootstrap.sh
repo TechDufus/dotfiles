@@ -1,12 +1,32 @@
 #!/usr/bin/env bash
-# Tern drops settings that equal its defaults whenever it saves, so they cannot live in
-# settings.json; remove them here so Tern falls back to its defaults (opacity 60 %).
-# Fail-soft.
 set -uo pipefail
 
-# Match the standard roots declared by the native mise merge entries.
-# TERN_CONFIG_DIR and nondefault XDG_CONFIG_HOME roots are not managed.
-if [ "$(uname -s)" = Darwin ]; then
+os=$(uname -s)
+
+# The installer replaces existing builds. Tern owns updates, and on macOS
+# the CLI link may not exist until the app's first launch.
+tern_installed() {
+  command -v tern >/dev/null 2>&1 && return 0
+  if [ "$os" = Darwin ]; then
+    [ -d "${TERN_INSTALL_DIR:-/Applications}/Tern.app" ] || [ -d "$HOME/Applications/Tern.app" ]
+  else
+    [ -x "${TERN_INSTALL_DIR:-$HOME/.local/share/tern/build}/tern" ] ||
+      [ -x "${TERN_BIN_DIR:-$HOME/.local/bin}/tern" ]
+  fi
+}
+
+if ! tern_installed; then
+  # Don't execute a partial script if the transfer fails.
+  if ! installer=$(curl --proto '=https' -fsSL --max-time 60 https://stencil.so/tern.sh); then
+    echo "tern: installer download failed, skipped" >&2
+  elif ! sh <<<"$installer"; then
+    echo "tern: install failed, skipped" >&2
+  fi
+fi
+
+# Tern drops settings that equal its defaults when saving. Remove the explicit
+# opacity override from the same standard roots as the native mise merges.
+if [ "$os" = Darwin ]; then
   settings="$HOME/Library/Application Support/Tern/settings.json"
 else
   settings="$HOME/.config/tern/settings.json"

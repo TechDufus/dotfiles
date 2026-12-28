@@ -210,6 +210,7 @@ export interface WaveRecord {
 	target: PrTarget;
 	headOid: string;
 	pushedOid?: string;
+	approval?: string;
 	verdicts: ThreadVerdict[];
 	summary: string;
 }
@@ -260,6 +261,12 @@ export interface WatchState {
 	viewerReviewRequested?: boolean;
 	viewerLatestReview?: PrViewerReview | null;
 	lastReviewedHeadOid?: string;
+	autoApproval?: {
+		headOid: string;
+		viewerLogin: string;
+		status: string;
+		attempted?: boolean;
+	};
 	knownHeadOid: string;
 	viewerLogin: string;
 	config: WatchConfig;
@@ -277,6 +284,7 @@ export interface WatchState {
 		waveNumber: number;
 		dispatchedAt: number;
 		headOid: string;
+		previousHeadOid?: string;
 		items: ActivityItem[];
 		unresolvedThreads?: ReviewThread[];
 	};
@@ -307,6 +315,7 @@ export interface GitHubClient {
 	replyToThread(target: PrTarget, threadId: string, body: string, cwd: string, signal?: AbortSignal): Promise<void>;
 	replyToConversation(target: PrTarget, body: string, cwd: string, signal?: AbortSignal): Promise<void>;
 	resolveThread(target: PrTarget, threadId: string, cwd: string, signal?: AbortSignal): Promise<void>;
+	approvePullRequest(target: PrTarget, headOid: string, viewerLogin: string, cwd: string, signal?: AbortSignal): Promise<void>;
 	mergePullRequest?(
 		target: PrTarget,
 		expectedHeadOid: string,

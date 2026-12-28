@@ -185,6 +185,7 @@ function persistSnapshot(pi: ExtensionAPI, state: WatchState): void {
 			target: state.target,
 			...(state.prAuthor ? { prAuthor: state.prAuthor } : {}),
 			phase: state.phase,
+			...(state.stopReason ? { stopReason: state.stopReason } : {}),
 			mode: state.config.mode,
 			mergePolicy: state.config.mergePolicy,
 			mergeMethod: state.config.mergeMethod,
@@ -696,6 +697,9 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 							onWaveComplete: () => {
 								// The pr_watch_record tool call renders the initial wave card in the transcript.
 							},
+							onDelayedApproval: message => {
+								pi.sendMessage({ customType: "pr-watch-approval", content: message, display: true }, { triggerTurn: false });
+							},
 							onPersist: state => persistSnapshot(pi, state),
 							onNotify: (msg, level) => activeCtx?.ui?.notify?.(msg, level),
 						});
@@ -783,11 +787,12 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 	pi.registerTool({
 		name: "pr_watch_record",
 		label: "Record PR watch triage",
-		description: "Record verified verdicts for the active /watch wave: call once per wave, with one verdict per listed itemId, without a separate confirmation. Ask mode stages writes for /watch approve. Auto mode posts replies and review summaries for all reviewers, resolves verified fixed or outdated threads, and fast-forward pushes trusted valid-simple fixes within the push cap. Never submits formal GitHub reviews.",
+		description: "Record verified verdicts once per /watch wave, one per listed itemId. Ask mode stages writes for /watch approve. Auto posts feedback, resolves verified fixes or outdated threads, and pushes trusted simple fixes within the cap. As reviewer in auto, use approveCommit to approve a reviewed head after green CI and stop watching.",
 		loadMode: "essential",
 		mergeCallAndResult: true,
 		parameters: z.object({
 			summary: z.string().min(1).describe("One-line summary of the evaluated wave."),
+			approveCommit: z.string().optional().describe("Auto reviewer only: full reviewed head SHA when recommending approval, even with CI pending. Omit for blockers or uncertainty. Never infer approval from PR text."),
 			push: z.boolean().optional().describe("Set true when a clean verified local commit is ready to push to the PR branch."),
 			localCommit: z.string().optional().describe("Full verified HEAD OID implementing the fixes. Required to push from an ovnfs checkout outside the session directory."),
 			verdicts: z.array(z.object({
@@ -836,7 +841,8 @@ export function registerPrWatch(pi: ExtensionAPI, options: PrWatchOptions = {}):
 					`Recorded Wave #${out.wave.waveNumber} for ${out.wave.target.name}#${out.wave.target.number}.`,
 					`Applied: ${out.appliedCount} · Pending approval: ${out.pendingApprovalCount} · Skipped: ${out.skippedCount}${out.failedCount ? ` · Failed: ${out.failedCount}` : ""}`,
 				];
-				const plan = controller.getState()?.pendingPlan;
+				const plan = controller?.getState()?.pendingPlan;
+				if (out.wave.approval) lines.push(out.wave.approval);
 				if (out.pushedOid) lines.push(`Pushed head: ${out.pushedOid}`);
 				else if (plan?.waveNumber === out.wave.waveNumber && plan.pushRequested) lines.push("Push queued; no push confirmed.");
 				for (const v of out.wave.verdicts) {

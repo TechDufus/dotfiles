@@ -1594,5 +1594,188 @@ for (const peerKind of ["declined", "external question", "external fix"]) {
   rrController.stop();
 }
 
+// Formal approval is a separate, commit-bound decision. A review can find blockers.
+{
+  const head = "a".repeat(40);
+  const next = "b".repeat(40);
+  const request = { id: "request", requestedBy: "alice" };
+  const review = { summary: "Review complete", verdicts: [{ itemId: request.id, verdict: "reviewed", summary: "Reviewed" }] };
+  const approve = { ...review, approveCommit: head };
+  const comment = { id: "followup", author: "alice", authorAssociation: "MEMBER", body: "Fixed; please check again.", createdAt: "2026-12-28T19:00:00Z" };
+  const viewerApproval = { id: "my-review", state: "APPROVED", commitOid: head, submittedAt: "2026-12-28T19:01:00Z" };
+
+  async function watch(overrides = {}, config = {}, publish = async () => {}) {
+    const clock = createFakeTimers();
+    const snapshot = makeSnapshot({
+      prAuthor: "alice", viewerReviewRequest: request, headRefOid: head,
+      checksState: "SUCCESS", reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED", ...overrides,
+    });
+    const writes = [];
+    const wakes = [];
+    const receipts = [];
+    const watcher = new WatchController({
+      cwd: "/tmp/repo",
+      github: {
+        async resolveTarget() { return target; },
+        async fetchSnapshot() { return { ...snapshot }; },
+        async replyToConversation(_pr, body) { writes.push(body); },
+        async approvePullRequest(pr, oid, viewer) {
+          writes.push([pr.number, oid, viewer]);
+          await publish();
+        },
+        async mergePullRequest() { writes.push("merge"); },
+      },
+      timers: clock.timers, now: clock.now, isIdle: () => true,
+      wakeAgent: prompt => wakes.push(prompt),
+      onDelayedApproval: message => receipts.push(message),
+      onStateChange() {}, onWaveComplete() {},
+    });
+    await watcher.start(undefined, { ...DEFAULT_WATCH_CONFIG, mode: "auto", ...config });
+    return { watcher, snapshot, clock, writes, wakes, receipts };
+  }
+
+  // A comment-only follow-up after a blocked review can recommend approval before CI finishes.
+  {
+    const { watcher, snapshot, clock, writes, wakes, receipts } = await watch();
+    await watcher.recordWave({ ...review, summary: "Do not approve: blocker remains" });
+    await watcher.pollNow();
+    assert.deepEqual(writes, []);
+    Object.assign(snapshot, { headRefOid: next, checksState: "PENDING", conversationComments: [comment] });
+    await watcher.pollNow();
+    await watcher.pollNow(true);
+    assert.equal(wakes.length, 2);
+    const result = await watcher.recordWave({
+      summary: "Rechecked the fix", approveCommit: next,
+      verdicts: [{ itemId: comment.id, verdict: "question", summary: "Fixed", reply: "Fix verified" }],
+    });
+    assert.match(result.wave.approval, /waiting for green CI/);
+    assert.deepEqual(writes, ["Fix verified"]);
+    snapshot.checksState = "SUCCESS";
+    await clock.advance(DEFAULT_WATCH_CONFIG.pollMs);
+    await flushTasks();
+    assert.deepEqual(writes, ["Fix verified", [target.number, next, "me"]]);
+    assert.equal(wakes.length, 2, "CI completion needs no extra model turn");
+    assert.match(receipts[0], /confirmed.*bbbbbbb.*stopped/i);
+    assert.equal(watcher.getState(), undefined);
+    assert.equal(clock.pendingCount(), 0);
+  }
+
+  // A re-review can replace our own change request, but not another reviewer's outstanding one.
+  {
+    const { watcher, snapshot, writes } = await watch({
+      reviewDecision: "CHANGES_REQUESTED",
+      viewerLatestReview: { ...viewerApproval, state: "CHANGES_REQUESTED", commitOid: next },
+      reviews: [{ id: "other", author: "bob", state: "CHANGES_REQUESTED", body: "", submittedAt: "2026-12-28T19:02:00Z" }],
+    });
+    await watcher.recordWave(approve);
+    assert.deepEqual(writes, []);
+    snapshot.reviews = [];
+    await watcher.pollNow();
+    assert.deepEqual(writes, [[target.number, head, "me"]]);
+  }
+
+  // An approval is not a merge, even with an explicit merge-others policy.
+  {
+    const { watcher, snapshot, writes } = await watch({}, { mergePolicy: "auto", allowMergeOthers: true });
+    Object.assign(snapshot, { reviewDecision: "APPROVED", mergeStateStatus: "CLEAN", mergeable: "MERGEABLE" });
+    const out = await watcher.recordWave(approve);
+    assert.match(out.wave.approval, /confirmed.*aaaaaaa.*stopped/i);
+    assert.deepEqual(writes, [[target.number, head, "me"]]);
+    assert.equal(watcher.getState(), undefined);
+  }
+
+  // The fresh poll, not the green snapshot that dispatched the review, controls publication.
+  for (const hold of [
+    ...["EXPECTED", "PENDING", "FAILURE", "ERROR", null, undefined].map(checksState => ({ checksState })),
+    { isDraft: true }, { mergeable: "CONFLICTING" }, { reviewDecision: "CHANGES_REQUESTED" },
+    { threads: [{ id: "open", isResolved: false, comments: [] }] },
+  ]) {
+    const { watcher, snapshot, writes } = await watch();
+    Object.assign(snapshot, hold);
+    await watcher.recordWave(approve);
+    assert.deepEqual(writes, [], JSON.stringify(hold));
+    assert.equal(watcher.getState().phase, "polling");
+    watcher.stop();
+  }
+
+  {
+    const { watcher, snapshot, writes, wakes } = await watch({ checksState: "PENDING" });
+    await watcher.recordWave(approve);
+    Object.assign(snapshot, { headRefOid: next, checksState: "SUCCESS" });
+    await watcher.pollNow();
+    assert.deepEqual(writes, [], "never transfer approval across a push");
+    assert.equal(wakes.length, 2);
+    await watcher.recordWave({ summary: "Reviewed new commit", approveCommit: next, verdicts: [] });
+    assert.deepEqual(writes, [[target.number, next, "me"]]);
+  }
+
+  {
+    const { watcher, snapshot, writes } = await watch({ checksState: "PENDING" });
+    await watcher.recordWave(approve);
+    Object.assign(snapshot, { checksState: "SUCCESS", conversationComments: [comment] });
+    await watcher.pollNow();
+    await watcher.pollNow(true);
+    await watcher.recordWave({ summary: "Needs work", verdicts: [{ itemId: comment.id, verdict: "question", summary: "Open concern" }] });
+    await watcher.pollNow();
+    assert.deepEqual(writes, [], "new feedback supersedes the earlier decision");
+    watcher.stop();
+  }
+
+  {
+    const { watcher, writes } = await watch({}, { mode: "ask" });
+    await assert.rejects(watcher.recordWave(approve), /--auto reviewer/);
+    await watcher.recordWave({ ...review, verdicts: [{ ...review.verdicts[0], reply: "Ready for approval" }] });
+    await watcher.approvePending();
+    await watcher.pollNow();
+    assert.deepEqual(writes, ["Ready for approval"], "approving staged feedback cannot authorize a formal review");
+    watcher.stop();
+  }
+
+  {
+    const { watcher, snapshot, writes } = await watch({ checksState: "PENDING" });
+    await assert.rejects(watcher.recordWave({ ...approve, approveCommit: head.slice(0, 7) }), /full PR head/);
+    await assert.rejects(watcher.recordWave({ ...approve, approveCommit: next }), /full PR head/);
+    await assert.rejects(watcher.recordWave({ ...approve, verdicts: [] }), /one verdict/);
+    await assert.rejects(watcher.recordWave({ ...approve, push: true }), /no push/);
+    await watcher.recordWave(approve);
+    watcher.setMode("ask");
+    snapshot.checksState = "SUCCESS";
+    await watcher.pollNow();
+    watcher.setMode("auto");
+    await watcher.pollNow();
+    assert.deepEqual(writes, [], "switching to ask revokes an unsubmitted approval");
+    watcher.stop();
+  }
+
+  {
+    const { watcher, writes } = await watch({ prAuthor: "ME", conversationComments: [comment] });
+    await watcher.pollNow(true);
+    await assert.rejects(watcher.recordWave({ ...approve, verdicts: [{ ...review.verdicts[0], itemId: comment.id }] }), /someone else's PR/);
+    assert.deepEqual(writes, []);
+    watcher.stop();
+  }
+
+  {
+    const { watcher, snapshot, writes } = await watch({}, {}, async () => { throw new Error("connection lost"); });
+    const out = await watcher.recordWave(approve);
+    assert.match(out.wave.approval, /unconfirmed.*connection lost/);
+    snapshot.reviewDecision = "APPROVED"; // A teammate approved; our receipt is still missing.
+    await watcher.pollNow();
+    assert.equal(watcher.getState().phase, "polling");
+    snapshot.viewerLatestReview = viewerApproval;
+    await watcher.pollNow();
+    assert.deepEqual(writes, [[target.number, head, "me"]], "never replay an uncertain approval");
+    assert.equal(watcher.getState(), undefined);
+  }
+
+  {
+    const { watcher, snapshot, writes } = await watch();
+    snapshot.viewerLatestReview = viewerApproval;
+    await watcher.recordWave(approve);
+    assert.deepEqual(writes, [], "GitHub already confirms our approval on the reviewed head");
+    assert.equal(watcher.getState(), undefined);
+  }
+}
+
 console.log("pr-watch engine tests passed");
 TS

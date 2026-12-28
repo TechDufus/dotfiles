@@ -1264,7 +1264,6 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   const waveCardText = JSON.stringify(renderWaveCard(reviewedWave, { expanded: true }, mockRt));
   assert.match(waveCardText, /1 reviewed/, "wave card shows reviewed badge");
   assert.match(waveCardText, /PR review/, "wave card labels review_request item as PR review");
-  assert.match(waveCardText, /review recorded; \/watch does not submit formal reviews/);
 
   const dashNode = renderWatchDashboard(
     { ...baseState, phase: "polling", pendingItems: [], waves: [reviewedWave] },
@@ -1290,13 +1289,15 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
   const compactRowText = compact.compact.rows[0].map(s => s.t).join("");
   assert.match(compactRowText, /✓/);
   assert.match(compactRowText, /PR review/);
-  assert.match(compactRowText, /does not submit formal reviews/);
 
   // pr_feedback_fetch exposes viewerReviewRequest, viewerLatestReview, and viewer-authored unresolvedThreads,
   // and pr_watch_record accepts verdict: "reviewed".
   const tools = new Map();
   const rCommands = new Map();
   const postedReviews = [];
+  const approvals = [];
+  const notices = [];
+  let ready = false;
   registerPrWatch({
     zod: schema,
     getSessionName: () => "review-session",
@@ -1316,6 +1317,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
           target,
           title: "Review PR",
           prAuthor: "alice",
+          checksState: "SUCCESS",
           state: "OPEN",
           isDraft: false,
           headRefName: "feat/fix",
@@ -1328,7 +1330,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
           conversationComments: [],
           threads: [{
             id: "T_open",
-            isResolved: false,
+            isResolved: ready,
             isOutdated: false,
             path: "src/app.ts",
             line: 12,
@@ -1347,6 +1349,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
       },
       async replyToThread() {},
       async replyToConversation(t, body) { postedReviews.push({ pr: t.number, body }); },
+      async approvePullRequest(t, oid) { approvals.push([t.number, oid]); },
       async resolveThread() {},
       async inspectCheckout() { return { root: "/tmp/repo", branch: "feat/fix", head: "bbb2222000000000000000000000000000000000", dirty: false }; },
       async pushBranch(_c, _b, h) { return h; },
@@ -1368,7 +1371,7 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     setInterval: () => 1,
     setTimeout: () => 2,
     clearTimer: () => {},
-    ui: { notify() {}, setWidget() {}, setStatus() {} },
+    ui: { notify(msg) { notices.push(msg); }, setWidget() {}, setStatus() {} },
   };
   const reply = "The empty array case is fixed at bbb2222.";
   for (const args of ["--ask", "--auto"]) {
@@ -1385,8 +1388,21 @@ assert.match(notices.at(-1).msg, /No active PR watch/);
     );
     assert.equal(recordOut.details.pendingApprovalCount, args === "--auto" ? 0 : 1);
     assert.deepEqual(postedReviews, args === "--auto" ? [{ pr: target.number, body: reply }] : []);
-    assert.match(recordOut.content[0].text, /review recorded; \/watch does not submit formal reviews/);
+    assert.deepEqual(approvals, [], "posting the review summary alone must not approve");
   }
+
+  ready = true;
+  await rCommands.get("watch").handler("--auto", rCtx);
+  const approved = await tools.get("pr_watch_record").execute("approve-review", {
+    summary: "Ready", approveCommit: reviewedWave.headOid,
+    verdicts: [{ itemId: "RRE_9", verdict: "reviewed", summary: "Verified the fix" }],
+  }, undefined, undefined, rCtx);
+  assert.deepEqual(approvals, [[target.number, reviewedWave.headOid]]);
+  assert.match(approved.content[0].text, /confirmed your approval.*bbb2222.*stopped/);
+  assert.match(JSON.stringify(renderWatchRecordResult(approved, {}, mockRt)), /confirmed your approval/);
+  assert.match(JSON.stringify(compactWatchRecord(approved.details)), /confirmed your approval/);
+  await rCommands.get("watch").handler("status", rCtx);
+  assert.equal(notices.at(-1), "No active PR watch.");
 }
 
 console.log("pr-watch ui and extension tests passed");

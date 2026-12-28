@@ -174,7 +174,7 @@ function phaseBadgeText(state: WatchState, now: number): string {
 		}
 		case "queued": return "Queued";
 		case "evaluating": {
-			const reviewing = state.activeBatch?.items.some(i => i.kind === "review_request");
+			const reviewing = state.activeBatch?.previousHeadOid || state.activeBatch?.items.some(i => i.kind === "review_request");
 			return `Wave #${state.activeBatch?.waveNumber ?? state.waveSeq} ${reviewing ? "reviewing" : "evaluating"}`;
 		}
 		case "awaiting_approval": return "Needs approval";
@@ -388,13 +388,14 @@ export function formatWatchStatus(state: WatchState, now: number): string {
 			return `PR ${pr} · approved & CI green — /watch merge (${method})`;
 		}
 		case "evaluating": {
-			const reviewing = state.activeBatch?.items.some(i => i.kind === "review_request");
+			const reviewing = state.activeBatch?.previousHeadOid || state.activeBatch?.items.some(i => i.kind === "review_request");
 			return `PR ${pr} · ${reviewing ? "reviewing" : "evaluating"} wave #${state.activeBatch?.waveNumber ?? state.waveSeq}`;
 		}
 		case "queued": return `PR ${pr} · wave queued`;
 		case "paused": return `PR ${pr} · watch paused`;
 		case "error": return `PR ${pr} · poll error`;
 		default: {
+			if (state.autoApproval) return `PR ${pr} · ${sanitizeLine(state.autoApproval.status, 120)}`;
 			const view = summarizeWatchView(state);
 			if (view.mergeBlocker) {
 				return `PR ${pr} · approved & CI green — ${view.mergeBlocker}`;
@@ -569,6 +570,8 @@ export function renderWatchWidget(
 			],
 			truncate: "end",
 		}));
+	} else if (state.phase === "polling" && !busy && state.autoApproval) {
+		bodyChildren.push(el(rt, "text", { spans: [{ t: sanitizeLine(state.autoApproval.status, 160), s: "info" }], truncate: "end" }));
 	} else if (state.phase === "polling" && !busy && view.mergeBlocker) {
 		bodyChildren.push(el(rt, "text", {
 			spans: [
@@ -829,6 +832,7 @@ export function renderWaveCard(
 
 	const rows: unknown[] = [
 		el(rt, "row", { gap: "sm", align: "center", wrap: true, children: headerChildren }),
+		...(wave.approval ? [el(rt, "text", { spans: [{ t: sanitizeLine(wave.approval, 180), s: "info" }] })] : []),
 		...renderWaveVerdictRows(wave, expanded, rt),
 	];
 
@@ -1337,7 +1341,7 @@ const WATCH_PREF_SECTIONS: readonly WatchPrefSectionDef[] = [
 					id: "mode",
 					label: "Gate mode",
 					hint: s.config.mode === "auto"
-						? "Posts feedback for all reviewers, resolves verified fixes and pushes trusted simple fixes."
+						? "Posts feedback, resolves verified fixes and pushes trusted fixes. As reviewer, approves recommended commits after green CI and stops."
 						: "Stages replies and pushes for /watch approve before changing GitHub.",
 					changed: s.config.mode !== DEFAULT_WATCH_CONFIG.mode,
 					defaultLabel: "Ask",
@@ -1346,7 +1350,7 @@ const WATCH_PREF_SECTIONS: readonly WatchPrefSectionDef[] = [
 						value: s.config.mode,
 						options: [
 							{ value: "ask", label: "Ask", detail: "Approve before pushing or commenting" },
-							{ value: "auto", label: "Auto", detail: "Post feedback, push trusted fixes and merge your ready PRs in repos you own unless overridden" },
+							{ value: "auto", label: "Auto", detail: "Publish feedback and trusted fixes, merge your ready PRs, and approve recommended reviews after green CI" },
 						],
 					},
 				}),
@@ -2097,5 +2101,6 @@ export function compactWatchRecord(details: unknown): { compact: { label: string
 	});
 
 	const label = `PR Watch Wave #${wave.waveNumber} · ${sanitizeLine(wave.target.name, 48)}#${wave.target.number}${wave.pushedOid ? ` · pushed head ${shortOid(wave.pushedOid)}` : ""} · ${details.pendingApprovalCount} pending`;
+	if (wave.approval) rows.unshift([{ t: sanitizeLine(wave.approval, 180), s: "info" }]);
 	return { compact: { label, rows } };
 }

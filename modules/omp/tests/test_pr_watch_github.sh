@@ -47,6 +47,8 @@ case "$1" in
       cat "${replyResponse}"
     elif printf '%s' "$args" | grep -q 'resolveReviewThread'; then
       cat "${resolveResponse}"
+    elif printf '%s' "$args" | grep -q 'pulls/78/reviews'; then
+      cat "${replyResponse}"
     elif printf '%s' "$args" | grep -q 'pulls/77/merge'; then
       if printf '%s' "$args" | grep -q 'sha=ffffffffffffffffffffffffffffffffffffffff'; then
         printf '{"message":"Head branch was modified. Review and try the merge again."}\\n'
@@ -239,6 +241,20 @@ assert.match(logged, /addPullRequestReviewThreadReply/);
 assert.match(logged, /resolveReviewThread/);
 assert.match(logged, /issues\/77\/comments/);
 assert.match(logged, /--method PUT repos\/acme\/widget\/pulls\/77\/merge -f sha=1111111111111111111111111111111111111111 -f merge_method=squash/);
+
+// Only an APPROVED receipt for the reviewed SHA from the authenticated reviewer confirms the write.
+const client = ghMod.createGitHubClient();
+const reviewed = reReviewSnap.headRefOid;
+const publishReview = () => client.approvePullRequest(reReviewSnap.target, reviewed, "dev", work);
+const receipt = { id: 71, state: "APPROVED", user: { login: "dev" }, commit_id: reviewed };
+await writeFile(replyResponse, JSON.stringify(receipt));
+await publishReview();
+const reviewCalls = (await readFile(logFile, "utf8")).slice(logged.length).trim();
+assert.equal(reviewCalls, `api --hostname github.com --method POST repos/acme/widget/pulls/78/reviews -f event=APPROVE -f commit_id=${reviewed}`);
+for (const change of [{ state: "COMMENTED" }, { id: null }, { user: { login: "someone-else" } }, { commit_id: "f".repeat(40) }]) {
+  await writeFile(replyResponse, JSON.stringify({ ...receipt, ...change }));
+  await assert.rejects(publishReview(), /did not confirm/);
+}
 
 // 4. Push guardrails: dirty tree, wrong branch, same head, non-ancestor, and clean fast-forward.
 const checkout = await inspectLocalCheckout(work);

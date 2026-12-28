@@ -1000,6 +1000,35 @@ export async function resolveReviewThread(
 	}
 }
 
+async function approvePullRequest(
+	target: PrTarget,
+	headOid: string,
+	viewerLogin: string,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (!OID_RE.test(headOid)) throw new Error("Approval requires the full reviewed commit OID.");
+	const { exe, paths } = findTrustedExecutable("gh", cwd);
+	const endpoint = `repos/${target.owner}/${target.repo}/pulls/${target.number}/reviews`;
+	const res = await runCommand(
+		exe,
+		["api", "--hostname", target.host, "--method", "POST", endpoint, "-f", "event=APPROVE", "-f", `commit_id=${headOid}`],
+		cwd,
+		ghBaseEnv(paths, target.host),
+		signal,
+	);
+	if (res.code !== 0) {
+		throw new Error(`GitHub approval failed: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`}`);
+	}
+	const review = JSON.parse(res.stdout);
+	if (
+		!Number.isSafeInteger(review?.id) || review.id <= 0 || review.state !== "APPROVED"
+		|| review.commit_id !== headOid || review.user?.login?.toLowerCase() !== viewerLogin.toLowerCase()
+	) {
+		throw new Error("GitHub did not confirm your approval of the reviewed commit.");
+	}
+}
+
 export async function mergePullRequest(
 	target: PrTarget,
 	expectedHeadOid: string,
@@ -1295,6 +1324,7 @@ export function createGitHubClient(watchCwd?: string): GitHubClient {
 		replyToThread: replyToReviewThread,
 		replyToConversation: replyToPrConversation,
 		resolveThread: resolveReviewThread,
+		approvePullRequest,
 		mergePullRequest,
 		updateBranch: updatePullRequestBranch,
 		inspectCheckout: inspectLocalCheckout,

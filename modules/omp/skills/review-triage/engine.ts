@@ -874,10 +874,12 @@ function approvalHold(snapshot: PrSnapshot, unresolvedCount: number): string | u
 	if (unresolvedCount) return "all review threads to close";
 	if (snapshot.reviewDecision === "CHANGES_REQUESTED") {
 		// Our own earlier change request is cleared by the approval itself.
+		if (snapshot.totalReviews !== snapshot.reviews.length) return "complete review history to verify requested changes";
+		const viewer = snapshot.viewerLogin.toLowerCase();
 		const decisions = latestReviewDecisions(snapshot);
-		decisions.delete(snapshot.viewerLogin.toLowerCase());
-		if (snapshot.viewerLatestReview?.state !== "CHANGES_REQUESTED" || [...decisions.values()].includes("CHANGES_REQUESTED")) {
-			return "requested changes to clear";
+		if (decisions.get(viewer) !== "CHANGES_REQUESTED") return "requested changes to clear";
+		for (const [author, decision] of decisions) {
+			if (author !== viewer && decision === "CHANGES_REQUESTED") return "requested changes to clear";
 		}
 	}
 	if (snapshot.mergeable === "CONFLICTING" || snapshot.mergeStateStatus === "DIRTY") return "conflicts to be resolved";

@@ -57,6 +57,8 @@ case "$1" in
       printf '{"sha":"9999999999999999999999999999999999999999","merged":true}\\n'
     elif printf '%s' "$args" | grep -q 'issues/77/comments'; then
       cat "${replyResponse}"
+    elif printf '%s' "$args" | grep -q 'number=82'; then
+      cat "${root}/long-review-history.json"
     elif printf '%s' "$args" | grep -q 'number=78'; then
       cat <<'JSON'
 {"data":{"viewer":{"login":"dev"},"repository":{"isPrivate":true,"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"pullRequest":{"number":78,"title":"Author PR with re-review","author":{"login":"alice"},"url":"https://github.com/acme/widget/pull/78","state":"OPEN","isDraft":false,"headRefName":"feat/re-review","headRefOid":"2222222222222222222222222222222222222222","baseRefName":"main","reviewDecision":"CHANGES_REQUESTED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","viewerLatestReviewRequest":{"id":"PRR_req_2","asCodeOwner":false,"requestedReviewer":{"__typename":"User","login":"dev"}},"viewerLatestReview":{"id":"PRR_mine","state":"CHANGES_REQUESTED","submittedAt":"2026-12-08T10:00:00Z","commit":{"oid":"1111111111111111111111111111111111111111"}},"reviewRequests":{"nodes":[{"id":"PRR_req_2","asCodeOwner":false,"requestedReviewer":{"__typename":"User","login":"dev"}}]},"timelineItems":{"nodes":[{"__typename":"ReviewRequestedEvent","id":"RRE_old","createdAt":"2026-12-08T09:00:00Z","actor":{"__typename":"User","login":"alice"},"requestedReviewer":{"__typename":"User","login":"dev"}},{"__typename":"ReviewRequestedEvent","id":"RRE_new","createdAt":"2026-12-08T10:30:00Z","actor":{"__typename":"User","login":"alice"},"requestedReviewer":{"__typename":"User","login":"dev"}}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}
@@ -200,6 +202,16 @@ assert.deepEqual(opaqueReqSnap.viewerReviewRequest, {
 const clearedReqSnap = await fetchPrSnapshot({ ...autoTarget, number: 81 }, work);
 assert.equal(clearedReqSnap.viewerReviewRequest, null, "historical timeline event without pending ReviewRequest must return null");
 assert.equal(clearedReqSnap.viewerLatestReview?.state, "APPROVED");
+
+const lastPage = Array.from({ length: 50 }, (_, i) => ({ id: `review-${i}`, state: "COMMENTED", author: { login: "alice" } }));
+await writeFile(join(root, "long-review-history.json"), JSON.stringify({
+  data: { viewer: { login: "dev" }, repository: { pullRequest: {
+    number: 82, state: "OPEN", reviews: { totalCount: 51, nodes: lastPage },
+  } } },
+}));
+const partial = await fetchPrSnapshot(await parsePrSelector("pr://acme/widget/82", work), work);
+assert.equal(partial.totalReviews, 51);
+assert.equal(partial.reviews.length, 50);
 
 // 3. Mutations call expected GraphQL/REST endpoints (including atomic head-OID PR merge).
 await writeFile(replyResponse, JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: null } } }));

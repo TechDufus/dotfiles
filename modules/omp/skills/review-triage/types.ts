@@ -123,6 +123,8 @@ export interface PrSnapshot {
 	viewerReviewRequest?: PrReviewRequest | null;
 	viewerLatestReview?: PrViewerReview | null;
 	reviews: PrReview[];
+	/** GitHub's review count, including reviews outside the fetched page. */
+	totalReviews?: number;
 	conversationComments: PrComment[];
 	threads: ReviewThread[];
 	fetchedAt: number;

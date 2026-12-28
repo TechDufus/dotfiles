@@ -1662,14 +1662,25 @@ for (const peerKind of ["declined", "external question", "external fix"]) {
 
   // A re-review can replace our own change request, but not another reviewer's outstanding one.
   {
+    const mine = { ...viewerApproval, author: "me", state: "CHANGES_REQUESTED", commitOid: next, body: "" };
+    const other = { id: "other", author: "bob", state: "CHANGES_REQUESTED", body: "", submittedAt: "2026-12-28T19:02:00Z" };
     const { watcher, snapshot, writes } = await watch({
-      reviewDecision: "CHANGES_REQUESTED",
-      viewerLatestReview: { ...viewerApproval, state: "CHANGES_REQUESTED", commitOid: next },
-      reviews: [{ id: "other", author: "bob", state: "CHANGES_REQUESTED", body: "", submittedAt: "2026-12-28T19:02:00Z" }],
+      reviewDecision: "CHANGES_REQUESTED", viewerLatestReview: mine,
+      reviews: [mine, other], totalReviews: 2,
     });
     await watcher.recordWave(approve);
     assert.deepEqual(writes, []);
-    snapshot.reviews = [];
+    // Bob's still-active change request has fallen outside reviews(last: 50).
+    snapshot.reviews = [mine, ...Array.from({ length: 49 }, (_, i) => ({
+      ...mine, id: `comment-${i}`, state: "COMMENTED",
+    }))];
+    snapshot.totalReviews = 51;
+    await watcher.pollNow();
+    assert.deepEqual(writes, [], "a partial history cannot prove the viewer is the only blocker");
+    snapshot.totalReviews = undefined;
+    await watcher.pollNow();
+    assert.deepEqual(writes, [], "unknown review coverage also holds approval");
+    snapshot.totalReviews = 50;
     await watcher.pollNow();
     assert.deepEqual(writes, [[target.number, head, "me"]]);
   }

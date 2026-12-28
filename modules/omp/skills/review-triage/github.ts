@@ -445,6 +445,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
         }
       }
       reviews(last: 50) {
+        totalCount
         nodes {
           id
           state
@@ -829,6 +830,7 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 	let cursor: string | undefined;
 	let viewerLogin = "";
 	let prMeta: PrHeaderMeta | undefined;
+	let totalReviews: number | undefined;
 	const threads: ReviewThread[] = [];
 	const reviews: PrReview[] = [];
 	const conversationComments: PrComment[] = [];
@@ -872,6 +874,10 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 				viewerReviewRequest: normalizeViewerReviewRequest(pr, viewerLogin, rawAuthor || undefined),
 				viewerLatestReview: normalizeViewerLatestReview(pr),
 			};
+			const connection = "reviews" in pr ? pr.reviews : undefined;
+			if (connection && typeof connection === "object" && "totalCount" in connection && typeof connection.totalCount === "number") {
+				totalReviews = connection.totalCount;
+			}
 			for (const node of readGraphqlNodes(pr, "reviews")) {
 				const r = normalizeReview(node);
 				if (r) reviews.push(r);
@@ -928,6 +934,7 @@ export async function fetchPrSnapshot(target: PrTarget, cwd: string, signal?: Ab
 		...(prMeta.viewerReviewRequest !== undefined ? { viewerReviewRequest: prMeta.viewerReviewRequest } : {}),
 		...(prMeta.viewerLatestReview !== undefined ? { viewerLatestReview: prMeta.viewerLatestReview } : {}),
 		reviews,
+		totalReviews,
 		conversationComments,
 		threads,
 		fetchedAt: Date.now(),

@@ -21,7 +21,17 @@ setupVersion: 3
 defaultThinkingLevel: medium
 hideThinkingBlock: true
 display:
-  showTokenUsage: true
+  usage:
+    items:
+      - turn.time
+      - turn.tokens
+      - turn.cost
+      - request.stamp
+      - request.input
+      - request.output
+      - request.cache
+      - request.ttft
+      - request.rate
 composer:
   tokenRate: true
 compaction:

@@ -23,6 +23,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      # The runner owns the workspace and the container runs as root, so git rejects the
+      # checkout as dubious and test:base cannot confirm reviewed-through is tracked.
+      # checkout@v7 trusts the workspace only in a temporary HOME that it removes afterward.
+      - name: Trust the workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Link modules as mise conf.d
         run: mkdir -p ~/.config/mise && ln -s "$GITHUB_WORKSPACE/modules" ~/.config/mise/conf.d
 

@@ -1,14 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { readdirSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { compare, exportMarkdown } from "./evidence";
-import { history, lookup, repository, saveRun, type Repo } from "./history";
-import { measure, recipe, snapshot, type Recipe, type Snapshot } from "./local";
-import { readInput, table } from "./table";
+import { compare, exportMarkdown, shortRev } from "./evidence";
+import { history, lookup, readInput, repository, saveRun, type Repo } from "./history";
 import type { Dashboard, Measurement, Run } from "./types";
 
-const help = "/bench visualize <CSV, TSV, Markdown or JSON file> · record <measurement.json> · run · history · show [ID|last] · compare <base ID/ref> [candidate IDs…] · export · setup · close";
+const help = "/bench record <measurement.json> · history · show [last|#N|ID|ref] · compare <base> [candidate…] · export · close";
 const emptyNotice = `No runs recorded yet in this repository.\n${help}`;
 
 interface CompletionItem {
@@ -18,22 +15,16 @@ interface CompletionItem {
 }
 
 const SUBCOMMANDS: readonly { name: string; takesArg: boolean; description: string }[] = [
-	{ name: "visualize", takesArg: true, description: "Open a CSV, TSV, Markdown, or JSON table" },
 	{ name: "record", takesArg: true, description: "Record numeric measurements from a JSON file" },
-	{ name: "run", takesArg: false, description: "Run the local sandboxed measure harness once" },
 	{ name: "history", takesArg: false, description: "Browse recorded runs for this repository" },
-	{ name: "show", takesArg: true, description: "Show one recorded run (last, ID, or Git ref)" },
+	{ name: "show", takesArg: true, description: "Show one recorded run (last, #N, ID, label, or Git ref)" },
 	{ name: "compare", takesArg: true, description: "Compare baseline and candidate runs" },
 	{ name: "export", takesArg: false, description: "Paste the current view as Markdown into the composer" },
-	{ name: "setup", takesArg: false, description: "Create or show the local benchmark recipe directory" },
 	{ name: "close", takesArg: false, description: "Unpin the Bench dashboard card" },
 	{ name: "help", takesArg: false, description: "Show /bench usage" },
 ];
 
-const VISUALIZE_EXT = /\.(?:csv|tsv|md|markdown|json)$/i;
-const RECORD_EXT = /\.json$/i;
-
-function completeFiles(cwd: string, head: string, token: string, ext: RegExp): CompletionItem[] | null {
+function completeJsonFiles(cwd: string, head: string, token: string): CompletionItem[] | null {
 	const raw = token.replace(/^["']/, "");
 	const slash = raw.lastIndexOf("/");
 	const relDir = slash >= 0 ? raw.slice(0, slash + 1) : "";
@@ -57,7 +48,7 @@ function completeFiles(cwd: string, head: string, token: string, ext: RegExp): C
 			const dirRel = `${rel}/`;
 			const quoted = /\s/.test(dirRel) ? `"${dirRel.replaceAll('"', '\\"')}"` : dirRel;
 			dirs.push({ value: `${head}${quoted}`, label: dirRel, description: "Directory" });
-		} else if (entry.isFile() && ext.test(name)) {
+		} else if (entry.isFile() && /\.json$/i.test(name)) {
 			const quoted = /\s/.test(rel) ? `"${rel.replaceAll('"', '\\"')}"` : rel;
 			files.push({ value: `${head}${quoted}`, label: rel });
 		}
@@ -74,14 +65,16 @@ function completeRunSelectors(head: string, token: string, used: Set<string>, ru
 	if (includeLast && !used.has("last") && "last".startsWith(needle)) {
 		items.push({ value: `${head}last${suffix}`, label: "last", description: "Most recent run" });
 	}
-	for (const run of runs) {
-		if (used.has(run.id)) continue;
-		if (needle && !run.id.toLowerCase().startsWith(needle) && !run.revision.toLowerCase().startsWith(needle)) continue;
-		const rev = run.revision === "unversioned" ? "unversioned" : run.revision.slice(0, 7);
+	for (let i = 0; i < runs.length; i++) {
+		const run = runs[i];
+		const idx = `#${i + 1}`;
+		if (used.has(run.id) || used.has(idx)) continue;
+		if (needle && !idx.startsWith(needle) && !run.id.toLowerCase().startsWith(needle) && !run.revision.toLowerCase().startsWith(needle) && !(run.label?.toLowerCase().startsWith(needle))) continue;
+		const tag = run.label ? `${run.label} · ` : "";
 		items.push({
 			value: `${head}${run.id}${suffix}`,
-			label: run.id,
-			description: `${run.suite} · ${rev} · ${run.at.slice(0, 10)}`,
+			label: `${idx} ${run.id}`,
+			description: `${run.suite} · ${tag}${shortRev(run.revision)} · ${run.at.slice(0, 10)}`,
 		});
 		if (items.length >= 25) break;
 	}
@@ -93,16 +86,23 @@ function dashboard(runs: Run[], selected: Run[]): Dashboard {
 	return { title: selected[0]?.suite ?? "Run history", history: runs, selected, comparisons };
 }
 
-function widgetSummary(model: Dashboard): string {
-	const regressions = model.comparisons.reduce((n, c) => n + c.differences.filter(d => d.outcome === "regressed").length, 0);
-	const verdict = model.comparisons.length === 1 ? model.comparisons[0].outcome : undefined;
-	return model.table ? `${model.table.rows.length} rows`
-		: verdict ?? (regressions ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
-			: `${model.history.length} ${model.history.length === 1 ? "run" : "runs"}`);
+function latestSelection(runs: Run[]): Run[] {
+	const latest = runs[0];
+	if (!latest) return [];
+	const prev = runs.slice(1).find(r => r.suite === latest.suite && r.dataset === latest.dataset && r.environment === latest.environment);
+	return prev ? [prev, latest] : [latest];
+}
+
+function rpcSummary(model: Dashboard): string {
+	if (model.comparisons.length === 1) return model.comparisons[0].headline;
+	if (model.comparisons.length > 1) {
+		const worse = model.comparisons.reduce((n, c) => n + c.groups.filter(g => g.outcome === "worse" || g.outcome === "mixed").length, 0);
+		return worse ? `${worse} ${worse === 1 ? "regression" : "regressions"}` : `${model.comparisons.length} comparisons`;
+	}
+	return `${model.history.length} ${model.history.length === 1 ? "run" : "runs"}`;
 }
 
 function explain(e: unknown) {
-	// Never echo an input line, runner stderr or third-party parser diagnostics into a session.
 	if (e instanceof SyntaxError) return "Invalid JSON. Check the input format.";
 	if (e instanceof Error && !("code" in e)) return e.message;
 	return "Cannot read or record results. Check the input, repository and file permissions.";
@@ -118,14 +118,13 @@ interface Request {
 export default function bench(pi: ExtensionAPI) {
 	let active: ExtensionContext | undefined;
 	let current: Dashboard | undefined;
-	let pending: { repo: Repo; spec: Recipe; before: Snapshot } | undefined;
 	let project: Promise<Repo | undefined> | undefined;
 	let cwd: string | undefined;
 	let cachedRuns: Run[] = [];
 
 	function repoFor(ctx: ExtensionContext) {
 		if (cwd !== ctx.cwd || !project) {
-			if (cwd && cwd !== ctx.cwd && !current?.table) current = undefined;
+			if (cwd && cwd !== ctx.cwd) current = undefined;
 			cwd = ctx.cwd;
 			cachedRuns = [];
 			project = repository(cwd);
@@ -145,15 +144,14 @@ export default function bench(pi: ExtensionAPI) {
 	}
 
 	async function present(ctx: ExtensionContext, model: Dashboard, open: boolean) {
-		const empty = !model.selected.length && !model.history.length && !model.table;
+		const empty = !model.selected.length && !model.history.length;
 		current = empty ? undefined : model;
 		if (!ctx.hasUI) return;
 		if ("mode" in ctx && ctx.mode === "rpc") {
-			if (!empty) ctx.ui.setWidget("bench", [`Bench · ${model.title.replace(/[\r\n\t]+/g, " ")} · ${widgetSummary(model)}`], { placement: "aboveEditor" });
+			if (!empty) ctx.ui.setWidget("bench", [`Bench · ${model.title.replace(/[\r\n\t]+/g, " ")} · ${rpcSummary(model)}`], { placement: "aboveEditor" });
 			if (open) ctx.ui.notify(empty ? emptyNotice : exportMarkdown(model), "info");
 			return;
 		}
-		// Only interactive OMP hosts provide the native TUI modules used by the dashboard.
 		const { pinDashboard, showDashboard } = await import("./render");
 		const notify = (e: unknown) => ctx.ui.notify(explain(e), "error");
 		const show = () => showDashboard(ctx, model, {
@@ -180,25 +178,19 @@ export default function bench(pi: ExtensionAPI) {
 	}
 
 	async function request(ctx: ExtensionContext, { action, ids = [], data, revision }: Request): Promise<Dashboard> {
-		if (action === "visualize" && data) return { title: "Table", table: table(data), selected: [], history: [], comparisons: [] };
 		if (action === "record" && data) {
 			const payload = JSON.parse(data);
 			return record(ctx, payload, revision ?? payload?.revision);
 		}
 		if (action === "export" || action === "current") {
-			if (cwd && cwd !== ctx.cwd && !current?.table) current = undefined;
+			if (cwd && cwd !== ctx.cwd) current = undefined;
 			if (current) return current;
-			action = action === "current" ? "history" : "show";
 		}
 		const repo = await repoFor(ctx);
-		if (!repo) throw new Error("Run history needs a Git repository. /bench visualize works anywhere.");
-		if (action === "run") {
-			const spec = await recipe(repo);
-			if (!spec) throw new Error("No local benchmark configured. Use /bench setup.");
-			const source = await snapshot(repo, spec);
-			return record(ctx, await measure(spec, source), source.revision);
-		}
+		if (!repo) throw new Error("Run history needs a Git repository.");
 		const runs = await loadRuns(repo);
+		if (action === "current") return dashboard(runs, latestSelection(runs));
+		if (action === "export") return dashboard(runs, latestSelection(runs));
 		if (action === "history") return dashboard(runs, []);
 		if (action === "show") return dashboard(runs, [await lookup(repo, runs, ids[0] ?? "last")]);
 		if (action === "compare" && ids.length) {
@@ -225,10 +217,10 @@ export default function bench(pi: ExtensionAPI) {
 				return items.length ? items : null;
 			}
 			const action = sub.toLowerCase();
-			if (action === "visualize" || action === "record") {
+			if (action === "record") {
 				const baseDir = active?.cwd ?? cwd;
 				if (!baseDir) return null;
-				return completeFiles(baseDir, `${action} `, rest, action === "record" ? RECORD_EXT : VISUALIZE_EXT);
+				return completeJsonFiles(baseDir, "record ", rest);
 			}
 			if (action === "show") {
 				if (/\s/.test(rest)) return null;
@@ -248,16 +240,10 @@ export default function bench(pi: ExtensionAPI) {
 			try {
 				if (action === "close") return close(ctx);
 				if (action === "help") return ctx.ui.notify(help, "info");
-				if (action === "setup") {
-					const repo = await repoFor(ctx);
-					if (!repo) throw new Error("Open a Git repository first.");
-					await mkdir(repo.dir, { recursive: true, mode: 0o700 });
-					return ctx.ui.notify(`Bench: ${repo.dir}\nPlace inputs.json (relative file list) and a trusted offline executable named measure here. It runs automatically on input changes with a 3s budget.`, "info");
-				}
-				const file = action === "visualize" || action === "record";
-				if (file && !arg) throw new Error(help);
-				const data = file ? await readInput(resolve(ctx.cwd, arg.replace(/^(["'])(.*)\1$/, "$2"))) : undefined;
-				const model = await request(ctx, { action, ids: !file && arg ? arg.split(/\s+/) : [], data });
+				const isFile = action === "record";
+				if (isFile && !arg) throw new Error(help);
+				const data = isFile ? await readInput(resolve(ctx.cwd, arg.replace(/^(["'])(.*)\1$/, "$2"))) : undefined;
+				const model = await request(ctx, { action, ids: !isFile && arg ? arg.split(/\s+/) : [], data });
 				if (action === "export") return ctx.ui.pasteToEditor(exportMarkdown(model));
 				await present(ctx, model, true);
 			} catch (e) { ctx.ui.notify(explain(e), "error"); }
@@ -268,19 +254,18 @@ export default function bench(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "bench",
 		label: "Bench",
-		description: "Display an arbitrary table, or record and compare real measured results. For measurable changes, capture comparable before/after evidence with cheap isolated checks; ask before costly or paid runs, deployments, or shared writes. NEVER invent samples or hide quality regressions. Reuse existing evidence with history, compare, or export instead of rerunning. NEVER include secrets, prompts, or logs.",
+		description: "Record and diff real measured eval/benchmark runs across revisions. Reuse existing runs with history/compare/export before rerunning. NEVER invent samples, hide regressions, or include secrets/prompts/logs.",
 		parameters: z.object({
-			action: z.enum(["visualize", "record", "history", "show", "compare", "export"]),
-			data: z.string().max(2097152).optional().describe('visualize: CSV/TSV/Markdown or JSON rows (not retained in Bench history). record: numeric JSON {suite,dataset,environment,metrics:[{name,scenario?,unit,direction:"higher"|"lower",samples:number[],minDelta?}]}. Short non-sensitive IDs only; use independent repeats, not pooled scenarios.'),
+			action: z.enum(["record", "history", "show", "compare", "export"]),
+			data: z.string().max(2097152).optional().describe('record: numeric JSON {suite,dataset,environment,label?,metrics:[{name,scenario?,unit,direction:"higher"|"lower",samples:number[],minDelta?}]}. minDelta is in raw metric units (omit unless needed). Short non-sensitive IDs only.'),
 			revision: z.string().optional().describe("Git SHA of the measured version, only when known."),
-			ids: z.array(z.string()).optional().describe("show: one run ID. compare: baseline ID or Git ref, then candidate IDs (defaults to last)."),
+			ids: z.array(z.string()).optional().describe("show: one run selector (last, #N, ID, label, or Git ref). compare: baseline selector, then candidate selectors (defaults to last)."),
 		}).strict(),
 		async execute(_id, args: Request, _signal, _update, ctx) {
 			try {
 				const model = await request(ctx, args);
 				if (args.action !== "export") await present(ctx, model, false);
-				const text = model.table && args.action !== "export" ? `Table: ${model.table.rows.length} rows, ${model.table.columns.length} columns. Open /bench for details.` : exportMarkdown(model);
-				return { content: [{ type: "text" as const, text }], details: { runs: model.selected.map(r => r.id) } };
+				return { content: [{ type: "text" as const, text: exportMarkdown(model) }], details: { runs: model.selected.map(r => r.id) } };
 			} catch (e) { throw new Error(explain(e)); }
 		},
 	});
@@ -292,7 +277,7 @@ export default function bench(pi: ExtensionAPI) {
 		}
 	});
 	pi.on("session_shutdown", () => {
-		active = current = pending = project = undefined;
+		active = current = project = undefined;
 		cachedRuns = [];
 	});
 	pi.events.on("bench:record", async payload => {
@@ -308,31 +293,5 @@ export default function bench(pi: ExtensionAPI) {
 			if (active === ctx) await present(ctx, model, false);
 		} catch (e) { ctx.ui.notify(explain(e), "error"); }
 		finally { acknowledge?.(id); }
-	});
-	pi.on("before_agent_start", async (_event, ctx) => {
-		if (ctx.agent.kind !== "main") return;
-		active = ctx;
-		if (pending) return;
-		try {
-			const repo = await repoFor(ctx);
-			if (!repo) return;
-			const spec = await recipe(repo);
-			if (spec) pending = { repo, spec, before: await snapshot(repo, spec) };
-		} catch (e) { ctx.ui.notify(`Bench paused: ${explain(e)}`, "warning"); }
-	});
-	pi.on("session_stop", async (_event, ctx) => {
-		if (!pending || ctx.agent.kind !== "main") return;
-		const { repo, spec, before } = pending;
-		pending = undefined;
-		try {
-			if ((await recipe(repo))?.fingerprint !== spec.fingerprint) throw new Error("Benchmark setup changed; start a new measurement.");
-			const after = await snapshot(repo, spec);
-			if (before.digest === after.digest) return;
-			const baseline = await measure(spec, before);
-			const candidate = await measure(spec, after);
-			const a = await saveRun(repo, baseline, before.revision);
-			const b = await saveRun(repo, candidate, after.revision);
-			await present(ctx, dashboard(await loadRuns(repo), [a, b]), false);
-		} catch (e) { ctx.ui.notify(`Bench skipped: ${explain(e)}`, "warning"); }
 	});
 }

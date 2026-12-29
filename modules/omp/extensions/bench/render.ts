@@ -1,71 +1,76 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { computed, jsx, signal, type UiNode } from "@oh-my-pi/pi-tui";
 import { wrap } from "@oh-my-pi/pi-tui/text/width";
-import type { Cell, Dashboard, Difference, Metric, Outcome, Run, Table } from "./types";
+import { formatNumber, formatPercent, formatSigned, groupSummary, median, runTag } from "./evidence";
+import type { Comparison, Dashboard, Difference, GroupOutcome, Metric, MetricGroup, Run } from "./types";
 
 type Node = UiNode;
-type View = "compare" | "trend" | "spread" | "data" | "runs";
-type Mode = "deltas" | "grouped";
+type View = "diff" | "runs";
 type Action = { select(ids: string[]): void; exportMarkdown(): void; close(): void };
 type Span = { t: string; s?: string };
 type Key = { id?: string; key?: string; raw?: string; text?: string; kind?: string; ctrl?: boolean; alt?: boolean; meta?: boolean };
 type Size = { cols?: number; columns?: number; rows?: number };
-type Entry = { label: string; lines?: Span[][]; detail?: string[]; cells?: Cell[]; run?: Run; metricIndex?: number };
-type Entries = { length: number; at(index: number): Entry };
-type SeriesPoint = { run: Run; metric: Metric; p50: number };
-
-const VIEWS: { id: View; label: string; short: string }[] = [
-	{ id: "compare", label: "Compare", short: "Diff" },
-	{ id: "trend", label: "Trends", short: "Trend" },
-	{ id: "spread", label: "Distribution", short: "Spread" },
-	{ id: "data", label: "Data", short: "Data" },
-	{ id: "runs", label: "Runs", short: "Runs" },
-];
-const TONE: Record<Outcome, string> = {
-	improved: "success", regressed: "error", unchanged: "muted",
-	tradeoff: "warning", inconclusive: "warning", "not comparable": "muted",
+type Entry = {
+	label: string;
+	lines: Span[][];
+	run?: Run;
+	group?: { c: Comparison; g: MetricGroup };
+	detail?: { title: string; lines: string[] };
 };
-const numberOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+const TONE: Record<GroupOutcome, string> = {
+	better: "success",
+	worse: "error",
+	mixed: "warning",
+	same: "muted",
+	"not comparable": "muted",
+};
+const MARK: Record<GroupOutcome, string> = {
+	better: "▲",
+	worse: "▼",
+	mixed: "●",
+	same: "·",
+	"not comparable": "?",
+};
+
 const controls = /[\p{Cc}\p{Bidi_Control}]/gu;
 const clean = (s: string): string => s.replace(controls, " ");
-const cell = (x: Cell | undefined): string => x == null ? "—" : clean(String(x));
-const number = (x: number | undefined): string => x === undefined ? "—" : String(Number(x.toPrecision(7)));
-const signed = (x: number | undefined): string => x !== undefined && x > 0 ? `+${number(x)}` : number(x);
-const percent = (x: number | undefined): string => x === undefined ? "—" : `${signed(x)}%`;
-const metricKey = (m: Difference | Metric): string => JSON.stringify([m.scenario ?? "", m.name, m.unit]);
-const metricName = (m: Difference | Metric): string => clean(m.scenario ? `${m.scenario} / ${m.name}` : m.name);
-const runName = (r: Run): string => clean(r.id);
-const runLine = (r: Run): string => clean(`${r.at} · ${r.revision}`);
-const runStamp = (r: Run): string => clean(`${r.at.slice(0, 16).replace("T", " ")} UTC · ${r.revision.slice(0, 12)}`);
+const spans = (t: string, s?: string): Span[] => [{ t, s }];
 const contextLine = (r: Run): string => clean(`${r.suite} · ${r.dataset} · ${r.environment}`);
-const sameContext = (a: Run, b: Run): boolean => a.suite === b.suite && a.dataset === b.dataset && a.environment === b.environment;
-const formatted = (t: string, s?: string): Span[] => [{ t, s }];
 
 function widgets() {
 	const line = (value: string | Span[], truncate = true) => jsx("text", {
-		spans: typeof value === "string" ? formatted(value) : value,
+		spans: typeof value === "string" ? spans(value) : value,
 		...(truncate ? { truncate: "end" } : {}),
 	});
 	const col = (children: Node[] | (() => Node[]), gap = "none") => jsx("col", { gap, children });
 	const row = (children: Node[]) => jsx("row", { gap: "sm", align: "center", children });
-	const button = (action: string, text: string, opts?: { primary?: boolean; disabled?: boolean; grow?: boolean }) => jsx("button", {
+	const button = (action: string, text: string, opts?: { primary?: boolean; disabled?: boolean }) => jsx("button", {
 		role: "omp.btn", size: "sm", variant: opts?.primary ? "primary" : "quiet", text,
-		disabled: opts?.disabled, ...(opts?.grow ? { grow: 1, shrink: 1, basis: 0 } : {}),
-		actions: { click: action },
+		disabled: opts?.disabled, actions: { click: action },
 	}, action);
 	const toolbar = (children: Node[]) => jsx("buttons", { variant: "toolbar", children });
 	return { line, col, row, button, toolbar };
 }
 
+export function widgetSummary(model: Dashboard): { text: string; tone: string } {
+	if (model.comparisons.length === 1) {
+		const c = model.comparisons[0];
+		return { text: c.headline, tone: TONE[c.outcome] };
+	}
+	if (model.comparisons.length > 1) {
+		const worse = model.comparisons.reduce((n, c) => n + c.groups.filter(g => g.outcome === "worse" || g.outcome === "mixed").length, 0);
+		return worse ? { text: `${worse} ${worse === 1 ? "regression" : "regressions"}`, tone: "error" }
+			: { text: `${model.comparisons.length} comparisons`, tone: "success" };
+	}
+	return { text: `${model.history.length} ${model.history.length === 1 ? "run" : "runs"}`, tone: "muted" };
+}
+
 export async function pinDashboard(ctx: ExtensionContext, model: Dashboard, open: () => void): Promise<void> {
 	if (!ctx.hasUI) return;
-	const regressions = model.comparisons.reduce((n, c) => n + c.differences.filter(d => d.outcome === "regressed").length, 0);
-	const verdict = model.comparisons.length === 1 ? model.comparisons[0].outcome : undefined;
-	const summary = model.table ? `${model.table.rows.length} rows`
-		: verdict ?? (regressions ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
-			: `${model.history.length} ${model.history.length === 1 ? "run" : "runs"}`);
+	const summary = widgetSummary(model);
 	if ("mode" in ctx && ctx.mode === "rpc") {
-		ctx.ui.setWidget("bench", [`Bench · ${clean(model.title)} · ${summary}`], { placement: "aboveEditor" });
+		ctx.ui.setWidget("bench", [`Bench · ${clean(model.title)} · ${summary.text}`], { placement: "aboveEditor" });
 		return;
 	}
 	const { button, row } = widgets();
@@ -74,7 +79,7 @@ export async function pinDashboard(ctx: ExtensionContext, model: Dashboard, open
 		onAction: (id: string) => { if (id === "open") open(); },
 		children: row([
 			jsx("text", {
-				spans: [{ t: clean(model.title), s: "strong" }, { t: ` · ${summary}`, s: verdict ? TONE[verdict] : regressions ? "error" : "muted" }],
+				spans: [{ t: clean(model.title), s: "strong" }, { t: ` · ${summary.text}`, s: summary.tone }],
 				grow: 1, shrink: 1, basis: 0, truncate: "end",
 			}),
 			button("open", "Open Bench"),
@@ -82,367 +87,227 @@ export async function pinDashboard(ctx: ExtensionContext, model: Dashboard, open
 	}, "bench-widget"), { placement: "aboveEditor" });
 }
 
-function quantile(sorted: number[], p: number): number {
-	const i = (sorted.length - 1) * p;
-	const lower = Math.floor(i);
-	const fraction = i - lower;
-	return sorted[lower] * (1 - fraction) + sorted[Math.ceil(i)] * fraction;
+function formatDelta(before?: number, after?: number, delta?: number, percent?: number, unit = ""): string {
+	const u = unit ? ` ${clean(unit)}` : "";
+	if (delta === undefined) return `${formatNumber(before)} → ${formatNumber(after)}${u}`;
+	const pct = percent !== undefined ? ` (${formatPercent(percent)})` : "";
+	return `${formatNumber(before)} → ${formatNumber(after)}${u} · ${formatSigned(delta)}${pct}`;
 }
 
-// Scale first so ranges spanning very large opposite-signed values stay finite.
-function position(value: number, min: number, max: number): number {
-	if (min === max) return 0.5;
-	const range = max - min;
-	return Number.isFinite(range) ? (value - min) / range : (value / 2 - min / 2) / (max / 2 - min / 2);
+function formatRange(r?: [number, number]): string {
+	if (!r) return "—";
+	return r[0] === r[1] ? formatNumber(r[0]) : `${formatNumber(r[0])}–${formatNumber(r[1])}`;
 }
 
-function diverge(value: number, max: number, width: number): string {
-	const n = Math.min(width, value === 0 ? 0 : Math.max(1, Math.round(Math.abs(value) / max * width)));
-	const left = value < 0 ? n : 0;
-	return `${" ".repeat(width - left)}${"█".repeat(left)}│${"█".repeat(value > 0 ? n : 0)}`;
-}
-
-function bounds<T>(items: T[], value: (item: T) => number): [number, number] {
-	let min = Infinity;
-	let max = -Infinity;
-	for (const item of items) {
-		const x = value(item);
-		min = Math.min(min, x);
-		max = Math.max(max, x);
-	}
-	return [min, max];
-}
-
-function cellOrder(a: Cell | undefined, b: Cell | undefined, reverse: boolean): number {
-	if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
-	const order = typeof a !== typeof b ? (typeof a < typeof b ? -1 : 1)
-		: typeof a === "number" && typeof b === "number" ? a - b : numberOrder.compare(String(a), String(b));
-	return reverse ? -order : order;
+function sampleDetail(c: Comparison, d: Difference, findMetric: (run: Run, d: Difference) => Metric | undefined): { title: string; lines: string[] } {
+	const title = clean(d.scenario ? `${d.name} · ${d.scenario}` : d.name);
+	const bm = findMetric(c.baseline, d);
+	const cm = findMetric(c.candidate, d);
+	const showSamples = (m?: Metric) => !m ? "missing" : m.samples.length <= 12
+		? `[${m.samples.map(formatNumber).join(", ")}]`
+		: `${m.samples.length} samples (range ${formatRange([Math.min(...m.samples), Math.max(...m.samples)])})`;
+	return {
+		title,
+		lines: [
+			`${MARK[d.outcome]} ${d.outcome} · ${formatDelta(d.before, d.after, d.delta, d.percent, d.unit)}`,
+			clean(d.reason),
+			`Direction: ${d.direction} is better (${d.kind === "binary" ? "pass rate" : "median"})`,
+			`Baseline: ${clean(runTag(c.baseline))} (${c.baseline.id})`,
+			`  range ${formatRange(d.rangeBefore)} · samples ${showSamples(bm)}`,
+			`Candidate: ${clean(runTag(c.candidate))} (${c.candidate.id})`,
+			`  range ${formatRange(d.rangeAfter)} · samples ${showSamples(cm)}`,
+			`Context: ${contextLine(c.baseline)}`,
+		],
+	};
 }
 
 export async function showDashboard(ctx: ExtensionContext, model: Dashboard, actions: Action): Promise<boolean> {
 	if (!ctx.hasUI) return false;
-	const { line, col, row, button, toolbar } = widgets();
+	const { line, col, button, toolbar } = widgets();
 	let mounted = false;
+
 	const after = await ctx.ui.custom<(() => void) | undefined>((ui, _theme, kb, done) => {
 		mounted = true;
-		const view = signal<View>(model.table ? "data" : model.selected.length ? "compare" : "runs");
-		const mode = signal<Mode>(model.comparisons.length ? "deltas" : "grouped");
+		const hasDiff = model.comparisons.length > 0 || model.selected.length > 0;
+		const view = signal<View>(hasDiff ? "diff" : "runs");
+		const grouped = signal(true);
+		const showSame = signal(false);
 		const query = signal("");
 		const editing = signal(false);
 		const cursor = signal(0);
-		const detail = signal<Entry | undefined>(undefined);
-		const field = signal(0);
-		const sort = signal<{ field: number; reverse: boolean } | undefined>(undefined);
-		const metricIndex = signal(0);
-		const choosingMetric = signal(false);
-		const priorRow = signal(0);
 		const selection = signal(model.selected.map(r => r.id));
-		const samples = signal(!model.table);
-		const tableOnly = !!model.table && !model.history.length && !model.selected.length;
-		const bars = signal(false);
-		// A table has no implied baseline or better direction. Plot the observations,
-		// not a synthetic benchmark or a verdict based on a guessed metric.
-		const numeric = tableOnly ? model.table!.columns.flatMap((_, i) =>
-			model.table!.rows.some(row => typeof row[i] === "number") ? [i] : []) : [];
+		const drillGroup = signal<{ c: Comparison; g: MetricGroup; prior: number } | undefined>(undefined);
+		const detail = signal<{ title: string; lines: string[]; prior: number } | undefined>(undefined);
 
 		const runs = Array.from(new Map([...model.history, ...model.selected].map(r => [r.id, r])).values());
-		const catalog = new Map<string, { metric: Metric; anchor: Run }>();
-		const addMetrics = (source: Run[]) => {
-			for (const run of source) for (const metric of run.metrics) {
-				const id = JSON.stringify([run.suite, run.dataset, run.environment, metric.direction, metricKey(metric)]);
-				if (!catalog.has(id)) catalog.set(id, { metric, anchor: run });
-			}
+		const runIndex = (r: Run) => {
+			const i = runs.findIndex(x => x.id === r.id);
+			return i >= 0 ? i : undefined;
 		};
-		addMetrics(model.selected);
-		const selectedMetricCount = catalog.size;
-		addMetrics(runs);
-		const metrics = Array.from(catalog.values());
-		const metricCount = () => view() === "trend" || !selectedMetricCount ? metrics.length : selectedMetricCount;
-		const currentMetric = () => metricIndex() < metricCount() ? metricIndex() : 0;
-		const active = () => metrics[currentMetric()];
-		const compareRows = model.comparisons.flatMap(c => c.differences.map(d => ({ c, d })));
-		const maxPercent = compareRows.reduce((max, { d }) => Math.max(max, Math.abs(d.percent ?? 0)), 0);
-		const summaries = new WeakMap<Metric, number[]>();
-		const sorted = (metric: Metric): number[] => {
-			let values = summaries.get(metric);
-			if (!values) {
-				values = metric.samples.toSorted((a, b) => a - b);
-				summaries.set(metric, values);
-			}
-			return values;
-		};
-		const matchMetric = (run: Run, ref: Metric | Difference) => run.metrics.find(m => metricKey(m) === metricKey(ref));
-		const toSeries = (source: Run[], ref: { metric: Metric; anchor: Run }) => source.flatMap(run => {
-			if (!sameContext(run, ref.anchor)) return [];
-			const metric = matchMetric(run, ref.metric);
-			return metric?.samples.length && metric.direction === ref.metric.direction ? [{ run, metric }] : [];
-		});
-		const series = computed(() => {
-			const ref = active();
-			return ref ? toSeries(runs, ref) : [];
-		});
-		const selectedSeries = computed(() => {
-			const ref = active();
-			return ref ? toSeries(model.selected, ref) : [];
-		});
-		const raw = computed((): Table | undefined => {
-			if (!samples()) return model.table;
-			const selected = selectedSeries();
-			const ref = active();
-			const sources = model.selected.length ? selected : ref ? toSeries([ref.anchor], ref) : [];
-			return {
-				columns: ["Run", "Sample", "Value", "Unit"],
-				rows: sources.flatMap(({ run, metric }) => metric.samples.map((value, i) => [run.id, i + 1, value, metric.unit])),
-			};
-		});
+		const findMetric = (run: Run, d: Difference) => run.metrics.find(m => m.name === d.name && (m.scenario ?? "") === (d.scenario ?? ""));
+		const hasMultiScenario = model.comparisons.some(c => c.groups.some(g => g.rows.length > 1));
 		const needle = computed(() => query().trim().toLowerCase());
-		const matching = (...text: string[]): boolean => text.some(s => s.toLowerCase().includes(needle()));
-		const dataRows = computed(() => {
-			const table = raw();
-			if (!table) return [];
-			const order = sort();
-			const q = needle();
-			const indexes = Array.from({ length: table.rows.length }, (_, i) => i);
-			const filtered = q ? indexes.filter(i => table.rows[i].some(x => cell(x).toLowerCase().includes(q))) : indexes;
-			return order ? filtered.sort((a, b) => cellOrder(table.rows[a][order.field], table.rows[b][order.field], order.reverse)) : filtered;
-		});
+		const matches = (...parts: string[]) => !needle() || parts.some(p => p.toLowerCase().includes(needle()));
+		const multiCandidate = model.comparisons.length > 1;
 
-		const barScale = computed(() => {
-			const table = model.table!;
-			const column = field();
-			return dataRows().reduce((max, i) => {
-				const value = table.rows[i][column];
-				return typeof value === "number" ? Math.max(max, Math.abs(value)) : max;
-			}, 0);
-		});
-		const runDetails = (run: Run): string[] => [runLine(run), contextLine(run)];
-		const measureDetails = (metric: Metric | undefined): string => !metric ? "No matching metric" :
-			`${metric.samples.length} samples · ${metric.direction} is better${metric.minDelta === undefined ? "" : ` · practical threshold ${number(metric.minDelta)} ${clean(metric.unit)}`}`;
 		const columns = () => {
 			const size: Size = ui.size();
 			return size.cols ?? size.columns ?? 80;
 		};
-		const updated = <T,>(values: T[], toEntry: (value: T, index: number) => Entry): Entries => ({
-			length: values.length, at: i => toEntry(values[i], i),
-		});
-		const metricRows = computed(() => Array.from({ length: metricCount() }, (_, i) => i).filter(i => {
-			const { metric, anchor } = metrics[i];
-			return matching(metricName(metric), metric.unit, contextLine(anchor));
-		}));
-		const deltaRows = computed(() => compareRows.filter(({ c, d }) => matching(metricName(d), d.unit, d.outcome, c.candidate.id, d.reason)));
-		const historyRows = computed(() => runs.filter(r => matching(r.id, r.revision, r.at, contextLine(r))));
-		const timeline = computed(() => series().map(item => ({ ...item, p50: quantile(sorted(item.metric), .5) })));
-		const grouped = computed(() => selectedSeries().map(item => ({ ...item, p50: quantile(sorted(item.metric), .5) })));
-		const distribution = computed(() => {
-			const selected = selectedSeries();
-			const items = (model.selected.length ? selected : series()).map(({ run, metric }) => ({ run, metric, values: sorted(metric) }));
-			let min = Infinity;
-			let max = -Infinity;
-			for (const { values } of items) {
-				min = Math.min(min, values[0]);
-				max = Math.max(max, values.at(-1)!);
+
+		const leafEntry = (c: Comparison, d: Difference, includeMetric: boolean): Entry => {
+			const name = includeMetric ? (d.scenario ? `${d.name} / ${d.scenario}` : d.name) : (d.scenario ?? d.name);
+			const cand = multiCandidate ? ` · ${runTag(c.candidate, runIndex(c.candidate))}` : "";
+			const rangeNote = d.rangeBefore && d.rangeAfter && (d.nBefore > 1 || d.nAfter > 1)
+				? ` · range ${formatRange(d.rangeBefore)} → ${formatRange(d.rangeAfter)}` : "";
+			return {
+				label: clean(`${MARK[d.outcome]} ${d.outcome} · ${name}${cand}`),
+				lines: [
+					spans(formatDelta(d.before, d.after, d.delta, d.percent, d.unit), TONE[d.outcome]),
+					spans(clean(`${d.reason}${rangeNote}`), "muted"),
+				],
+				detail: sampleDetail(c, d, findMetric),
+			};
+		};
+
+		const hiddenSameCount = computed(() => {
+			if (!model.comparisons.length) return 0;
+			const active = drillGroup();
+			if (active) {
+				const hasChanged = active.g.rows.some(r => r.outcome !== "same");
+				return hasChanged ? active.g.rows.filter(r => r.outcome === "same").length : 0;
 			}
-			return { items, min, max };
-		});
-		const pointEntry = ({ run, metric, p50 }: SeriesPoint, chart: string): Entry => ({
-			label: runName(run),
-			lines: [formatted(`${chart}  ${number(p50)} ${clean(metric.unit)} · n=${metric.samples.length}`, "info")],
-			detail: [...runDetails(run), measureDetails(metric), `Median ${number(p50)} ${clean(metric.unit)}`],
+			if (grouped()) {
+				const all = model.comparisons.flatMap(c => c.groups);
+				const hasChanged = all.some(g => g.outcome !== "same");
+				return hasChanged ? all.filter(g => g.outcome === "same").length : 0;
+			}
+			const all = model.comparisons.flatMap(c => c.differences);
+			const hasChanged = all.some(d => d.outcome !== "same");
+			return hasChanged ? all.filter(d => d.outcome === "same").length : 0;
 		});
 
-		const entries = (): Entries => {
-			if (choosingMetric()) return updated(metricRows(), i => {
-				const { metric, anchor } = metrics[i];
-				return { metricIndex: i, label: `${metricName(metric)} · ${clean(metric.unit)}${i === currentMetric() ? " · current" : ""}`,
-					lines: [formatted(contextLine(anchor), "muted")] };
-			});
-			const chartWidth = columns() < 48 ? 5 : 9;
-			switch (view()) {
-				case "compare": {
-					if (mode() === "grouped") {
-						const items = grouped();
-						const [min, max] = bounds(items, item => item.p50);
-						const scale = Math.max(Math.abs(min), Math.abs(max));
-						return updated(items, (item, i) => {
-							const entry = pointEntry(item, diverge(item.p50, scale, chartWidth));
-							entry.label += i === 0 && item.run.id === model.selected[0]?.id ? " · baseline" : " · candidate";
-							return entry;
-						});
-					}
-					return updated(deltaRows(), ({ c, d }) => {
-						const delta = `${signed(d.delta)} ${clean(d.unit)} · ${percent(d.percent)}`;
-						const medians = `${number(d.before)} → ${number(d.after)} ${clean(d.unit)}`;
-						return {
-							label: `${metricName(d)} · ${runName(c.candidate)}`,
-							lines: [formatted(`${d.outcome} · ${delta}`, TONE[d.outcome]),
-								formatted(d.percent === undefined ? medians : `${diverge(d.percent, maxPercent, chartWidth)}  ${medians}`, "muted")],
-							detail: [
-								`${d.outcome} · ${delta}`, clean(d.reason), `Medians: ${medians}`,
-								`Baseline: ${runName(c.baseline)}`, ...runDetails(c.baseline), measureDetails(matchMetric(c.baseline, d)),
-								`Candidate: ${runName(c.candidate)}`, ...runDetails(c.candidate), measureDetails(matchMetric(c.candidate, d)),
-							],
-						};
-					});
-				}
-				case "trend": {
-					const items = timeline();
-					const [min, max] = bounds(items, item => item.p50);
-					return updated(items, item => {
-						const x = Math.max(0, Math.min(chartWidth, Math.round(position(item.p50, min, max) * chartWidth)));
-						const entry = pointEntry(item, `${"─".repeat(x)}●${"─".repeat(chartWidth - x)}`);
-						entry.detail!.unshift(`Run: ${runName(item.run)}`);
-						entry.label = `${runStamp(item.run)} · ${entry.label}`;
-						return entry;
-					});
-				}
-				case "spread": {
-					const { items, min, max } = distribution();
-					return updated(items, ({ run, metric, values }) => {
-						const bins = [0, 0, 0, 0, 0, 0, 0, 0];
-						for (const x of values) bins[Math.max(0, Math.min(7, Math.floor(position(x, min, max) * 8)))]++;
-						const peak = Math.max(...bins);
-						const hist = bins.map(bin => bin ? "▁▂▃▄▅▆▇█"[Math.ceil(bin / peak * 8) - 1] : "·").join("");
-						const p50 = number(quantile(values, .5));
-						const p90 = number(quantile(values, .9));
-						const p95 = number(quantile(values, .95));
-						return {
-							label: runName(run),
-							lines: [formatted(`${hist}  n=${values.length} · p50 ${p50}`, "info"), formatted(`p90 ${p90} · p95 ${p95} ${clean(metric.unit)}`, "muted")],
-							detail: [...runDetails(run), measureDetails(metric), `p50 ${p50} · p90 ${p90} · p95 ${p95} ${clean(metric.unit)}`,
-								`Min ${number(values[0])} · max ${number(values.at(-1))}`, `Bin counts: ${bins.join(" · ")}`],
-						};
-					});
-				}
-				case "data": {
-					const table = raw();
-					return updated(dataRows(), i => {
-						const cells = table!.rows[i];
-						const detail = table!.columns.map((name, ix) => `${clean(name)}: ${cell(cells[ix])}`);
-						const label = `Row ${i + 1}`;
-						if (!bars()) return { label, cells, detail };
-						const value = cells[field()];
-						const chart = typeof value === "number" ? `${diverge(value, barScale(), chartWidth)}  ` : "";
-						return { label: field() ? `${label} · ${cell(cells[0])}` : label, detail, lines: [formatted(`${chart}${cell(value)}`, "info")] };
-					});
-				}
-				case "runs": return updated(historyRows(), run => ({
-					label: runName(run), run, lines: [formatted(runStamp(run), "muted"), formatted(contextLine(run), "muted")],
-				}));
+		const entries = computed((): Entry[] => {
+			const active = drillGroup();
+			if (active) {
+				const hide = !showSame() && hiddenSameCount() > 0;
+				return active.g.rows
+					.filter(d => (!hide || d.outcome !== "same") && matches(d.scenario ?? "", d.name, d.outcome, d.reason))
+					.map(d => leafEntry(active.c, d, false));
 			}
-		};
-		const detailCache = new WeakMap<Entry, { width: number; rows: string[] }>();
-		const detailRows = (entry: Entry): string[] => {
+			if (view() === "runs") {
+				return runs
+					.filter(r => matches(r.id, r.label ?? "", r.revision, r.at, contextLine(r)))
+					.map(r => ({
+						label: clean(`${runTag(r, runIndex(r))} · ${r.suite}`),
+						lines: [spans(clean(`${r.dataset} · ${r.environment} · ${r.metrics.length} metrics`), "muted")],
+						run: r,
+					}));
+			}
+			if (!model.comparisons.length) {
+				const run = model.selected[0];
+				if (!run) return [];
+				return run.metrics
+					.filter(m => matches(m.name, m.scenario ?? "", m.unit))
+					.map(m => ({
+						label: clean(m.scenario ? `${m.name} / ${m.scenario}` : m.name),
+						lines: [spans(`${formatNumber(median(m.samples))} ${clean(m.unit)} · n=${m.samples.length} · ${m.direction} is better`, "info")],
+						detail: {
+							title: clean(m.scenario ? `${m.name} · ${m.scenario}` : m.name),
+							lines: [
+								`Run: ${clean(runTag(run, runIndex(run)))} (${run.id})`,
+								`Context: ${contextLine(run)}`,
+								`Median: ${formatNumber(median(m.samples))} ${clean(m.unit)} · n=${m.samples.length} · ${m.direction} is better`,
+								`Samples: [${m.samples.map(formatNumber).join(", ")}]`,
+							],
+						},
+					}));
+			}
+			const hide = !showSame() && hiddenSameCount() > 0;
+			if (!grouped()) {
+				return model.comparisons.flatMap(c => c.differences
+					.filter(d => (!hide || d.outcome !== "same") && matches(d.name, d.scenario ?? "", d.outcome, d.reason))
+					.map(d => leafEntry(c, d, true)));
+			}
+			return model.comparisons.flatMap(c => c.groups
+				.filter(g => (!hide || g.outcome !== "same") && matches(g.name, g.unit, g.outcome, groupSummary(g)))
+				.map(g => {
+					if (g.rows.length === 1) return leafEntry(c, g.rows[0], true);
+					const cand = multiCandidate ? ` · ${runTag(c.candidate, runIndex(c.candidate))}` : "";
+					return {
+						label: clean(`${MARK[g.outcome]} ${g.outcome} · ${g.name}${cand}`),
+						lines: [
+							spans(formatDelta(g.before, g.after, g.delta, g.percent, g.unit), TONE[g.outcome]),
+							spans(clean(groupSummary(g)), "muted"),
+						],
+						group: { c, g },
+					};
+				}));
+		});
+
+		const detailLines = computed(() => {
+			const d = detail();
+			if (!d) return [];
 			const width = Math.max(12, columns() - 6);
-			const cached = detailCache.get(entry);
-			if (cached?.width === width) return cached.rows;
-			const rows = entry.detail!.flatMap(text => wrap(text, width));
-			detailCache.set(entry, { width, rows });
-			return rows;
-		};
+			return d.lines.flatMap(text => wrap(text, width));
+		});
+
 		const pageSize = () => {
 			const { rows = 24 }: Size = ui.size();
 			if (detail()) return Math.max(1, rows - 8);
-			if (choosingMetric()) return Math.max(1, Math.min(10, Math.floor((rows - 8) / 2)));
-			const overhead = columns() < 52 ? 14 : 13;
-			const height = view() === "data" ? (bars() || columns() < 52 ? 2 : 1) : view() === "trend" || (view() === "compare" && mode() === "grouped") ? 2 : 3;
-			return Math.max(1, Math.min(10, Math.floor((rows - overhead) / height)));
+			const height = view() === "runs" ? 2 : 3;
+			return Math.max(1, Math.min(10, Math.floor((rows - 13) / height)));
 		};
-		const reset = () => { query.set(""); editing.set(false); cursor.set(0); detail.set(undefined); choosingMetric.set(false); };
-		const changeView = (next: View) => { if (!tableOnly && view() !== next) { reset(); view.set(next); } };
-		const changeMode = () => { reset(); mode.set(mode() === "deltas" ? "grouped" : "deltas"); };
-		const changeMetric = (delta: number) => {
-			const count = metricCount();
-			if (count < 2) return;
-			metricIndex.set((currentMetric() + delta + count) % count);
-			cursor.set(0);
-		};
-		const changeData = () => {
-			if (tableOnly && numeric.length) {
-				if (!bars() && !numeric.includes(field())) field.set(numeric[0]);
-				bars.set(!bars());
-				cursor.set(0);
-				return;
-			}
-			if (!model.table || !metrics.length) return;
-			reset(); samples.set(!samples()); sort.set(undefined); field.set(0);
-		};
+
+		const reset = () => { query.set(""); editing.set(false); cursor.set(0); drillGroup.set(undefined); detail.set(undefined); };
+		const setView = (next: View) => { if (view() !== next) { reset(); view.set(next); } };
 		const move = (delta: number) => {
-			const active = detail();
-			const count = active ? detailRows(active).length : entries().length;
+			const count = detail() ? detailLines().length : entries().length;
 			cursor.set(Math.max(0, Math.min(count - 1, cursor() + delta)));
 		};
-		const inspect = (entry: Entry | undefined, index: number) => {
-			if (entry?.detail) { priorRow.set(index); detail.set(entry); cursor.set(0); }
-		};
-		const goBack = () => { detail.set(undefined); cursor.set(priorRow()); };
-		const pickMetric = (index: number | undefined) => {
-			if (index !== undefined) metricIndex.set(index);
-			reset();
-		};
-		const toggle = (run: Run, baseline = false) => {
+		const toggleRun = (run: Run, asBaseline = false) => {
 			const ids = selection();
 			const rest = ids.filter(id => id !== run.id);
-			selection.set(baseline ? [run.id, ...rest] : ids.includes(run.id) ? rest : [...ids, run.id]);
+			selection.set(asBaseline ? [run.id, ...rest] : ids.includes(run.id) ? rest : [...ids, run.id]);
 		};
-		const select = () => {
+		const applySelection = () => {
 			const ids = selection();
 			if (ids.length) done(() => actions.select(ids));
 		};
-		const setFilter = (q: string) => { query.set(q); cursor.set(0); };
-		const sortBy = (i: number) => {
-			if (i < 0 || i >= (raw()?.columns.length ?? 0)) return;
-			field.set(i);
-			const previous = sort();
-			sort.set({ field: i, reverse: previous?.field === i ? !previous.reverse : false });
-			cursor.set(0);
+		const openEntry = (index: number) => {
+			const item = entries()[index];
+			if (!item) return;
+			if (item.run) { cursor.set(index); toggleRun(item.run); return; }
+			if (item.group) { drillGroup.set({ ...item.group, prior: index }); query.set(""); editing.set(false); cursor.set(0); return; }
+			if (item.detail) { detail.set({ ...item.detail, prior: index }); cursor.set(0); }
 		};
-		const changeField = (direction: number) => {
-			if (bars()) field.set(numeric[(numeric.indexOf(field()) + direction + numeric.length) % numeric.length]);
-			else field.set(Math.max(0, Math.min((raw()?.columns.length ?? 1) - 1, field() + direction)));
+		const goBack = () => {
+			const d = detail();
+			if (d) { detail.set(undefined); cursor.set(d.prior); return; }
+			const g = drillGroup();
+			if (g) { drillGroup.set(undefined); query.set(""); cursor.set(g.prior); }
 		};
-		const metricView = () => view() === "trend" || view() === "spread" || (view() === "compare" && mode() === "grouped") || (view() === "data" && samples());
-		const filterable = () => choosingMetric() || view() === "runs" || view() === "data" || (view() === "compare" && mode() === "deltas");
-		const at = (index = cursor()) => {
-			const list = entries();
-			return index >= 0 && index < list.length ? list.at(index) : undefined;
-		};
-		const canApply = () => selection().length > 0;
 
 		const onAction = (id: string) => {
 			switch (id) {
 				case "close": case "dismiss": done(undefined); return;
 				case "unpin": done(actions.close); return;
 				case "export": done(actions.exportMarkdown); return;
-				case "back": if (choosingMetric()) pickMetric(undefined); else goBack(); return;
-				case "metrics": reset(); choosingMetric.set(true); return;
-				case "mode": changeMode(); return;
-				case "source": changeData(); return;
+				case "back": goBack(); return;
+				case "same": showSame.set(!showSame()); cursor.set(0); return;
+				case "group": grouped.set(!grouped()); cursor.set(0); return;
+				case "filter": editing.set(!editing()); return;
+				case "clear": query.set(""); editing.set(false); cursor.set(0); return;
 				case "previous": move(-pageSize()); return;
 				case "next": move(pageSize()); return;
-				case "metric-prev": changeMetric(-1); return;
-				case "metric-next": changeMetric(1); return;
-				case "field-prev": changeField(-1); return;
-				case "field-next": changeField(1); return;
-				case "apply": select(); return;
-				case "baseline": { const run = at()?.run; if (run) toggle(run, true); return; }
-				case "filter": editing.set(!editing()); return;
-				case "clear": setFilter(""); editing.set(false); return;
+				case "baseline": { const run = entries()[cursor()]?.run; if (run) toggleRun(run, true); return; }
+				case "apply": applySelection(); return;
 			}
 			const [kind, value] = id.split(":");
-			if (kind === "view") {
-				const next = VIEWS.find(v => v.id === value);
-				if (next) changeView(next.id);
-			}
-			if (kind === "sort") sortBy(Number(value));
-			if (kind === "entry") {
-				const index = Number(value);
-				const entry = at(index);
-				if (entry?.run) { cursor.set(index); toggle(entry.run); }
-				else if (choosingMetric()) pickMetric(entry?.metricIndex);
-				else inspect(entry, index);
-			}
+			if (kind === "view" && (value === "diff" || value === "runs")) setView(value);
+			if (kind === "entry") openEntry(Number(value));
 		};
+
 		const onKey = (event: Key): boolean => {
 			if (event.kind === "release") return false;
 			const id = (event.id ?? event.key)?.toLowerCase();
@@ -452,8 +317,8 @@ export async function showDashboard(ctx: ExtensionContext, model: Dashboard, act
 			}
 			if (editing()) {
 				if (id === "enter") editing.set(false);
-				else if (id === "backspace") setFilter(Array.from(query()).slice(0, -1).join(""));
-				else if (!event.ctrl && !event.alt && !event.meta && key && clean(key) === key) setFilter(query() + key);
+				else if (id === "backspace") { query.set(Array.from(query()).slice(0, -1).join("")); cursor.set(0); }
+				else if (!event.ctrl && !event.alt && !event.meta && key && clean(key) === key) { query.set(query() + key); cursor.set(0); }
 				else return false;
 				return true;
 			}
@@ -466,156 +331,132 @@ export async function showDashboard(ctx: ExtensionContext, model: Dashboard, act
 			else if (key === "u") done(actions.close);
 			else if (detail()) {
 				if (id === "backspace" || id === "enter") goBack(); else return false;
-			} else if (choosingMetric()) {
-				if (id === "backspace") pickMetric(undefined);
-				else if (id === "enter") {
-					const index = at()?.metricIndex;
-					if (index !== undefined) pickMetric(index);
-				} else if (key === "/") editing.set(true);
-				else return false;
-			} else if (key && /^[1-5]$/.test(key)) changeView(VIEWS[Number(key) - 1].id);
-			else if (id === "tab" || id === "shift+tab") changeView(VIEWS[(VIEWS.findIndex(v => v.id === view()) + (id === "tab" ? 1 : 4)) % 5].id);
-			else if (key === "/" && filterable()) editing.set(true);
-			else if (key === "v" && view() === "compare") changeMode();
-			else if (key === "v" && view() === "data") changeData();
-			else if (key === "m" && metricView() && metricCount()) { reset(); choosingMetric.set(true); }
-			else if (key === "[" && metricView()) changeMetric(-1);
-			else if (key === "]" && metricView()) changeMetric(1);
-			else if (id === "left" && view() === "data") changeField(-1);
-			else if (id === "right" && view() === "data") changeField(1);
-			else if (key === "s" && view() === "data") sortBy(field());
-			else if (view() === "runs" && (id === "space" || key === " " || key === "b")) { const run = at()?.run; if (run) toggle(run, key === "b"); }
-			else if (id === "enter") { if (view() === "runs") select(); else inspect(at(), cursor()); }
-			else return false;
+			} else if (id === "backspace" && drillGroup()) goBack();
+			else if (key === "1") setView("diff");
+			else if (key === "2") setView("runs");
+			else if (id === "tab" || id === "shift+tab") setView(view() === "diff" ? "runs" : "diff");
+			else if (key === "/") editing.set(true);
+			else if (key === "s" && view() === "diff" && hiddenSameCount() > 0) { showSame.set(!showSame()); cursor.set(0); }
+			else if (key === "g" && view() === "diff" && hasMultiScenario && !drillGroup()) { grouped.set(!grouped()); cursor.set(0); }
+			else if (view() === "runs" && (id === "space" || key === " " || key === "b")) {
+				const run = entries()[cursor()]?.run;
+				if (run) toggleRun(run, key === "b");
+			} else if (id === "enter") {
+				if (view() === "runs") applySelection();
+				else openEntry(cursor());
+			} else return false;
 			return true;
 		};
+
 		const onPaste = (value: string | { text?: string }): boolean => {
 			if (!editing()) return false;
-			setFilter(query() + clean(typeof value === "string" ? value : value.text ?? ""));
+			query.set(query() + clean(typeof value === "string" ? value : value.text ?? ""));
+			cursor.set(0);
 			return true;
 		};
 
 		const render = (): Node[] => {
-			const tight = columns() < 52;
 			const limit = pageSize();
-			const selectedDetail = detail();
-			const list = selectedDetail ? undefined : entries();
-			const detailLines = selectedDetail ? detailRows(selectedDetail) : undefined;
-			const length = detailLines?.length ?? list?.length ?? 0;
-			const focus = Math.max(0, Math.min(cursor(), length - 1));
+			const activeDetail = detail();
+			const list = activeDetail ? undefined : entries();
+			const lines = activeDetail ? detailLines() : undefined;
+			const total = lines?.length ?? list?.length ?? 0;
+			const focus = Math.max(0, Math.min(cursor(), total - 1));
 			const start = Math.floor(focus / limit) * limit;
-			const end = Math.min(length, start + limit);
-			const page = () => toolbar([
+			const end = Math.min(total, start + limit);
+			const page = toolbar([
 				button("previous", "‹ Prev", { disabled: start === 0 }),
-				button("next", "Next ›", { disabled: end >= length }),
-				...(selectedDetail || choosingMetric() ? [button("back", "Back")] : []),
+				button("next", "Next ›", { disabled: end >= total }),
+				...(activeDetail || drillGroup() ? [button("back", "Back [⌫]")] : []),
 			]);
-			const status = line(formatted(length ? `${start + 1}–${end} of ${length}` : "0 results", "dim"));
-			const footer = () => toolbar([button("export", "Export"), button("unpin", "Unpin"), button("close", "Close")]);
-			if (selectedDetail) return [line(formatted(selectedDetail.label, "strong")),
-				col(detailLines!.slice(start, end).map(value => line(value))), status, page(), footer()];
-			if (choosingMetric()) {
-				const found: Node[] = [];
-				for (let i = start; i < end; i++) {
-					const entry = list!.at(i);
-					found.push(button(`entry:${i}`, entry.label, { primary: i === focus }), line(entry.lines![0]));
-				}
-				return [line(formatted("Choose metric · ↑↓ then Enter", "strong")),
-					toolbar([button("filter", editing() ? "Done" : "Filter [/]"), ...(needle() ? [button("clear", "Clear")] : [])]),
-					...(editing() || needle() ? [line(formatted(`Filter: ${query()}${editing() ? "▏" : ""}`, "accent"))] : []),
-					col(found), status, page(), footer()];
-			}
-			const out: Node[] = tableOnly ? [] : [tight
-				? jsx("row", { wrap: true, gap: "xs", children: VIEWS.map(v => button(`view:${v.id}`, v.short, { primary: view() === v.id })) })
-				: jsx("tabs", {
-					variant: "underline", active: view(), items: VIEWS.map(v => ({ id: v.id, label: v.label })),
-					onSelect: (id: string) => onAction(`view:${id}`),
-				}, "bench-tabs")];
-			const header: Node[] = [];
-			const ref = active();
-			if (view() === "compare") header.push(button("mode", mode() === "deltas" ? "Grouped bars [v]" : "Delta bars [v]"));
-			if (view() === "data" && model.table && metrics.length) header.push(button("source", samples() ? "Input table [v]" : "Samples [v]"));
-			if (numeric.length) header.push(button("source", bars() ? "Table [v]" : "Bars [v]"));
-			if (metricView() && ref) {
-				header.push(button("metrics", "Metric [m]"), button("metric-prev", "[", { disabled: metricCount() < 2 }), button("metric-next", "]", { disabled: metricCount() < 2 }));
-				out.push(line(formatted(`${metricName(ref.metric)} · ${clean(ref.metric.unit)} · ${currentMetric() + 1}/${metricCount()}`, "strong")));
-				out.push(line(formatted(contextLine(ref.anchor), "muted")));
-			}
-			if (filterable()) header.push(button("filter", editing() ? "Done" : "Filter [/]"));
-			if (needle() && filterable()) header.push(button("clear", "Clear"));
-			if (header.length) out.push(toolbar(header));
-			if (filterable() && (editing() || needle())) out.push(line(formatted(`Filter: ${query()}${editing() ? "▏" : ""}`, editing() ? "accent strong" : "muted")));
+			const footer = toolbar([button("export", "Export [e]"), button("unpin", "Unpin [u]"), button("close", "Close [Esc]")]);
+			const status = line(spans(total ? `${start + 1}–${end} of ${total}` : "0 results", "dim"));
 
-			const data = view() === "data" ? raw() : undefined;
-			const visible = data ? Array.from({ length: Math.min(tight ? 1 : 3, Math.max(0, data.columns.length - field())) }, (_, i) => field() + i) : [];
-			if (data && bars()) {
-				out.push(toolbar([
-					button("field-prev", "‹", { disabled: numeric.length === 1 }),
-					button(`sort:${field()}`, `${clean(data.columns[field()])} · Sort [s]`),
-					button("field-next", "›", { disabled: numeric.length === 1 }),
-				]));
-			} else if (data && visible.length) {
-				if (data.columns.length > 1) out.push(row([
-					button("field-prev", "‹ Col", { disabled: field() === 0 }),
-					line(formatted(`${field() + 1}/${data.columns.length}`, "dim")),
-					button("field-next", "Col ›", { disabled: field() === data.columns.length - 1 }),
-				]));
-				const order = sort();
-				out.push(row([line("Row"), ...visible.map(i => button(`sort:${i}`,
-					`${clean(data.columns[i]) || `Column ${i + 1}`}${order?.field === i ? order.reverse ? " ↓" : " ↑" : ""}`,
-					{ primary: i === field(), grow: true }))]));
+			if (activeDetail) {
+				return [
+					line(spans(activeDetail.title, "strong")),
+					col(lines!.slice(start, end).map(t => line(t))),
+					status, page, footer,
+				];
 			}
-			switch (view()) {
-				case "compare": {
-					const verdict = model.comparisons.length === 1 ? model.comparisons[0].outcome : undefined;
-					if (verdict) out.push(line(formatted(`Overall: ${verdict}`, TONE[verdict])));
-					out.push(line(formatted(mode() === "deltas" ? "Signed % change from baseline · Enter for evidence" : "Selected medians · common zero and scale", "dim")));
-					break;
-				}
-				case "trend": out.push(line(formatted("Newest first · compatible run medians", "dim"))); break;
-				case "spread": {
-					const { min, max, items } = distribution();
-					out.push(line(formatted(items.length ? `8 bins: ${number(min)} to ${number(max)} · scaled per run` : "Sample distributions", "dim")));
-					out.push(line(formatted("Empirical percentiles, not confidence intervals", "dim")));
-					break;
-				}
-				case "runs": out.push(line(formatted("Space toggles · b sets baseline · Enter applies", "dim"))); break;
+
+			const out: Node[] = [
+				jsx("tabs", {
+					variant: "underline", active: view(),
+					items: [
+						{ id: "diff", label: model.comparisons.length ? "Diff" : "Run" },
+						{ id: "runs", label: `Runs (${runs.length})` },
+					],
+					onSelect: (id: string) => onAction(`view:${id}`),
+				}, "bench-tabs"),
+			];
+
+			const activeGroup = drillGroup();
+			if (activeGroup) {
+				out.push(line(spans(clean(`${activeGroup.g.name} (${activeGroup.g.unit}) · ${groupSummary(activeGroup.g)}`), TONE[activeGroup.g.outcome])));
+			} else if (view() === "diff" && model.comparisons.length === 1) {
+				const c = model.comparisons[0];
+				out.push(line(spans(clean(c.headline), `${TONE[c.outcome]} strong`)));
+				out.push(line(spans(clean(`${runTag(c.baseline, runIndex(c.baseline))} → ${runTag(c.candidate, runIndex(c.candidate))}`), "muted")));
+				out.push(line(spans(contextLine(c.baseline), "dim")));
+			} else if (view() === "diff" && model.selected.length === 1) {
+				const r = model.selected[0];
+				out.push(line(spans(clean(runTag(r, runIndex(r))), "strong")));
+				out.push(line(spans(contextLine(r), "muted")));
 			}
-			if (!length) {
+
+			const tools: Node[] = [];
+			if (view() === "diff" && hiddenSameCount() > 0) {
+				tools.push(button("same", showSame() ? `Hide same (${hiddenSameCount()}) [s]` : `Show same (${hiddenSameCount()}) [s]`));
+			}
+			if (view() === "diff" && hasMultiScenario && !activeGroup) {
+				tools.push(button("group", grouped() ? "Flat [g]" : "Grouped [g]"));
+			}
+			tools.push(button("filter", editing() ? "Done" : "Filter [/]"));
+			if (needle()) tools.push(button("clear", "Clear"));
+			out.push(toolbar(tools));
+
+			if (editing() || needle()) {
+				out.push(line(spans(`Filter: ${query()}${editing() ? "▏" : ""}`, editing() ? "accent strong" : "muted")));
+			}
+			if (view() === "runs") {
+				out.push(line(spans("Space toggles · b sets baseline · Enter compares", "dim")));
+			}
+
+			if (!total) {
 				const empty = needle() ? "No matches. Clear the filter to see all rows."
-					: view() === "runs" ? "No runs recorded yet. Use /bench visualize <file>, /bench record <file.json>, /bench setup, or /skill:bench."
-					: view() === "compare" && mode() === "deltas" ? "No metric differences. Choose runs to compare."
-					: view() === "data" ? "No rows for this source."
-					: "No matching samples in these runs.";
+					: runs.length === 0 ? "No runs recorded yet. Use /bench record <file.json> or /skill:bench."
+					: "Select runs in the Runs tab to compare.";
 				out.push(line(empty, false));
+			} else {
+				const blocks: Node[] = [];
+				for (let i = start; i < end; i++) {
+					const item = list![i];
+					const rank = item.run ? selection().indexOf(item.run.id) : -1;
+					const role = item.run ? (rank === 0 ? "Baseline · " : rank > 0 ? `C${rank} · ` : "+ ") : "";
+					const pick = button(`entry:${i}`, `${i === focus ? "› " : "  "}${role}${item.label}`, { primary: i === focus });
+					blocks.push(col([pick, ...item.lines.map(v => line(v))]));
+				}
+				out.push(col(blocks));
 			}
-			const blocks: Node[] = [];
-			for (let i = start; i < end; i++) {
-				const entry = list!.at(i);
-				const rank = entry.run ? selection().indexOf(entry.run.id) : -1;
-				const role = entry.run ? rank === 0 ? "Baseline · " : rank > 0 ? `C${rank} · ` : "+ " : "";
-				const label = `${i === focus ? "› " : "  "}${role}${entry.label}`;
-				const pick = button(`entry:${i}`, label, { primary: i === focus });
-				if (entry.cells) {
-					const values = visible.map(ix => jsx("text", {
-						spans: formatted(cell(entry.cells![ix])), grow: 1, shrink: 1, basis: 0, truncate: "end",
-					}));
-					blocks.push(tight ? col([pick, row(values)]) : row([pick, ...values]));
-				} else blocks.push(col([pick, ...(entry.lines ?? []).map(value => line(value))]));
+
+			out.push(status, page);
+			if (view() === "runs") {
+				out.push(toolbar([
+					button("baseline", "Set baseline [b]", { disabled: !total }),
+					button("apply", `Compare (${selection().length}) [Enter]`, { disabled: !selection().length, primary: selection().length > 0 }),
+				]));
 			}
-			out.push(col(blocks), status, page());
-			if (view() === "runs") out.push(toolbar([button("baseline", "Set baseline", { disabled: !length }),
-				button("apply", `Apply (${selection().length})`, { disabled: !canApply(), primary: canApply() })]));
-			if (!tight) out.push(line(formatted(`${tableOnly ? "←→ columns · s sort" : "1–5 views"} · ↑↓ rows · PgUp/PgDn · e export · u unpin · Esc closes`, "dim")));
-			out.push(footer());
+			out.push(footer);
 			return out;
 		};
+
 		return jsx("card", {
-			role: "omp.app.bench", tone: "accent", head: formatted(`Bench · ${clean(model.title)}`, "toolTitle strong"),
+			role: "omp.app.bench", tone: "accent", head: spans(`Bench · ${clean(model.title)}`, "toolTitle strong"),
 			onKey, onPaste, onAction, children: col(render),
 		}, "bench-dashboard");
 	}, { overlay: true, fullscreen: true });
-	// `custom` resolves after the host removes the overlay and restores focus.
+
 	after?.();
 	return mounted;
 }

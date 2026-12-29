@@ -97,31 +97,26 @@ The commands and these skills adapt MIT-licensed material from `can1357/oh-my-pi
 
 - `/repro <symptom>` (or `/skill:repro` in print mode) asks for a minimal reproduction, differences between environments, and the evidence that distinguishes a cause from a hypothesis. An investigation doesn't authorize a fix or deployment.
 - `/model-inspect [launcher]` compares effective model roles for fresh launches from this directory. Narrow it to a launcher such as `omp-google`. Catalog matches don't prove provider access, and temporary in-session model switches don't change the report.
-- `/bench visualize results.csv` opens an interactive table. It also accepts TSV, Markdown tables, JSON records, a matrix with a header row, or named arrays. The file is read locally (2 MiB, 128 columns, 10,000 rows maximum). Tables aren't added to measurement history. Don't send sensitive data to the agent.
-- `/bench record result.json` saves numeric measurements, comparing them with the previous matching suite, dataset and environment. `/bench history`, `/bench show last`, `/bench compare main` and `/bench compare <baseline-id> <candidate-id> …` reuse stored results without running checks. Git refs select results recorded at that commit, not dirty snapshots.
-- `/bench` opens the dashboard (or an empty-state view before any runs are recorded), `/bench <Tab>` completes subcommands, local files, and saved run IDs, `/bench export` inserts Markdown into the composer without sending it, and `/bench close` removes the card. In non-TUI RPC hosts where overlays are unavailable, `/bench` falls back to text notifications and a single-line widget. Use `/skill:bench` (available mid-prompt via `/ben`) when asking the agent to run isolated before/after benchmarks with the `bench` tool.
+- `/bench record result.json` saves numeric measurements and compares them against the previous matching `suite`, `dataset`, and `environment`. `/bench history`, `/bench show [last|#N|ID|label|ref]`, and `/bench compare <base> [candidate…]` reuse stored runs without re-running anything.
+- `/bench` opens straight into the latest before/after diff (or run history when only one run exists), `/bench <Tab>` completes subcommands, JSON files, and saved runs, `/bench export` inserts the diff as a Markdown table into the composer, and `/bench close` removes the pinned card. In non-TUI RPC hosts where overlays are unavailable, `/bench` falls back to text notifications and a single-line widget. Use `/skill:bench` when asking the agent to record and diff before/after evals with the `bench` tool.
 
-In the dashboard, `1`–`5` select Compare, Trends, Distribution, Data and Runs. Filter with `/`, drill into a row with `Enter` and return with `Backspace`. In Data, move between columns with the arrow keys and sort with `s`. On an imported table, `v` plots the selected numeric column as bars without inventing a benchmark verdict. In Runs, use `b` to pick a baseline, `Space` to toggle candidates and `Enter` to compare. `Esc` dismisses the dashboard without removing the card.
+In the dashboard, `1`/`2` (or `Tab`) switch between **Diff** and **Runs**. Metrics are grouped across scenarios and sorted **worse → mixed → better → same**, with unchanged metrics collapsed by default (`s` toggles them, `g` switches grouped vs flat). Filter with `/`, drill into scenarios or raw samples with `Enter`, and go back with `Backspace`. In **Runs**, use `b` to set baseline, `Space` to toggle candidates, and `Enter` to compare. `Esc` dismisses the overlay without unpinning the card.
 
-One run per JSON object. Use the actual measured revision if known; omit `revision` for unversioned data. For example, this is the **format**, not a measurement of this repository:
+One run per JSON object. Include an optional short `label` and the actual measured `revision` SHA if known; omit `revision` for unversioned data:
 
 ```json
 {
-  "suite": "lookup", "dataset": "queries-v1", "environment": "local",
+  "suite": "lookup", "dataset": "queries-v1", "environment": "local", "label": "cache-v2",
   "metrics": [
-    { "name": "latency", "scenario": "warm", "unit": "ms", "direction": "lower", "minDelta": 1, "samples": [20,21,19,21,20,19,20] },
-    { "name": "accuracy", "unit": "%", "direction": "higher", "samples": [94] }
+    { "name": "latency", "scenario": "warm", "unit": "ms", "direction": "lower", "samples": [20,21,19,21,20,19,20] },
+    { "name": "passed", "scenario": "r01", "unit": "flag", "direction": "higher", "samples": [1,1,1] }
   ]
 }
 ```
 
-Use short non-sensitive labels, not prompts, credentials, log lines or customer IDs. History is local to the Git repository, shared by its worktrees, under `$XDG_STATE_HOME/omp/bench` (default `~/.local/state/omp/bench`). The dashboard lists the latest 100 runs. Only numeric observations, labels and run metadata are retained there. Ordinary OMP session history is separate.
+Use short non-sensitive labels, not prompts, credentials, log lines, or customer IDs. History is local to the Git repository, shared by its worktrees, under `$XDG_STATE_HOME/omp/bench` (default `~/.local/state/omp/bench`, mode `0600`), keeping the latest 100 runs.
 
-Keep the workload and environment fixed. Partition different scenarios; don't pool them as independent repeats. Bench compares medians, shows absolute and relative changes, and uses conservative distribution-free intervals for the difference of medians (at least 95% coverage **per metric** for independent repeats). With fewer than seven samples per arm, or uncertainty across the practical threshold `minDelta`, the result is inconclusive. Different experimental conditions or missing metrics aren't comparable. A speed gain doesn't cancel a quality regression.
-
-**Automatic checks:** `/bench setup` shows the private, per-repository setup directory. To opt in, put a reviewed executable named `measure` there and add `inputs.json` containing a list of relative, non-sensitive source paths, e.g. `["src/lookup.ts","fixtures/queries.json"]`. `/bench run` runs this harness once. For subsequent agent edits, Bench snapshots those inputs before work and measures both snapshots if the bytes changed. The harness runs from a temporary directory containing only the specified inputs, with a clean environment and a three-second limit per run. Print one JSON object as above to stdout. Include fixtures and dependencies in the input list; change dataset or environment labels when the experiment changes.
-
-Automatic checks and `/bench run` require `sandbox-exec` on macOS or `bubblewrap` (`/usr/bin/bwrap`) with working namespaces on Linux. The harness has no host network and can write only to disposable storage. There is no unsandboxed fallback. Use a reviewed offline harness with system-installed runtimes; keep paid evaluation, deployments and shared writes separate. Remove `inputs.json` to turn off automatic checks.
+Bench compares medians for continuous metrics and pass rates for binary `0/1` or `0/100%` metrics. Every metric shows its observed delta (`better`, `worse`, `same`) alongside an honest confidence tag (`single` for `n=1`, `low-n` for `n=2..4`, `exact` when both arms have zero variance, or Mann-Whitney U `strong`/`noisy` at `n>=5`). Different `suite`/`dataset`/`environment`, changed units/directions, or missing metrics are marked `not comparable`. Optional `minDelta` is in raw metric units.
 
 ### Swarm
 

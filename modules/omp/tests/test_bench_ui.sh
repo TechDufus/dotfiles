@@ -2,13 +2,11 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-bun - "$repo_root/modules/omp/extensions/bench/render.ts" <<'TS'
+bun - "$repo_root/modules/omp/extensions/bench/render.ts" "$repo_root/modules/omp/extensions/bench/evidence.ts" <<'TS'
 import assert from "node:assert/strict";
 import { mock } from "bun:test";
 import { pathToFileURL } from "node:url";
 
-// The terminal owns layout and event routing. Run customer interactions at the
-// retained TSP boundary without requiring an OMP binary or an active session.
 mock.module("@oh-my-pi/pi-tui", () => ({
   jsx: (kind, props) => ({ kind, props }),
   computed: get => get,
@@ -19,6 +17,7 @@ mock.module("@oh-my-pi/pi-tui", () => ({
 }));
 mock.module("@oh-my-pi/pi-tui/text/width", () => ({ wrap: text => [text] }));
 const { showDashboard, pinDashboard } = await import(pathToFileURL(process.argv[2]).href);
+const { compare } = await import(pathToFileURL(process.argv[3]).href);
 
 function nodes(node) {
   if (!node) return [];
@@ -36,16 +35,18 @@ async function open(model, size = { cols: 88, rows: 26 }) {
   let node;
   const result = showDashboard({ hasUI: true, ui: {
     custom: async factory => {
-      const result = pause();
+      const done = pause();
       node = factory({ size: () => size }, null, { matches: () => false }, callback => {
         events.push("overlay closed");
-        result.resolve(callback);
+        done.resolve(callback);
       });
       ready.resolve();
-      return result.promise;
+      return done.promise;
     },
   } }, model, {
-    select: ids => events.push(ids), exportMarkdown: () => events.push("exported"), close: () => events.push("unpinned"),
+    select: ids => events.push(ids),
+    exportMarkdown: () => events.push("exported"),
+    close: () => events.push("unpinned"),
   });
   await Promise.race([ready.promise, result]);
   return {
@@ -59,135 +60,118 @@ async function open(model, size = { cols: 88, rows: 26 }) {
     },
     tab(label) {
       const tabs = nodes(node).find(n => n.kind === "tabs");
-      const tab = tabs.props.items.find(item => item.label === label);
-      assert.ok(tab, label);
+      const tab = tabs.props.items.find(item => label.test(item.label));
+      assert.ok(tab, String(label));
       tabs.props.onSelect(tab.id);
     },
   };
 }
 
-const blank = { history: [], selected: [], comparisons: [] };
-const table = {
-  ...blank, title: "Arbitrary results", table: {
-    columns: ["Scenario", "Memory (MiB)", "Passed", "Notes"],
-    rows: [["small", 2, true, null], ["wide", 12, false, "rare-event"], ["negative", -4, true, "lab"], ["unknown", null, true, "none"]],
-  },
-};
-{
-  const ui = await open(table);
-  ui.click(/^Bars/);
-  assert.match(ui.screen(), /small[\s\S]*│█[\s\S]*wide[\s\S]*│█[\s\S]*negative[\s\S]*█│[\s\S]*-4/, "signed bars preserve original row labels and direction");
-  ui.key("v");
-  ui.click(/^Memory \(MiB\)/);
-  assert.match(ui.screen(), /Row 3[\s\S]*-4[\s\S]*Row 1[\s\S]*\b2\b[\s\S]*Row 2[\s\S]*\b12\b[\s\S]*Row 4/);
-  ui.key("s");
-  assert.match(ui.screen(), /Row 2[\s\S]*\b12\b[\s\S]*Row 1[\s\S]*\b2\b[\s\S]*Row 3[\s\S]*-4[\s\S]*Row 4/, "reverse numeric order still keeps absent values last");
-  ui.key("escape");
-  await ui.result;
-  assert.deepEqual(ui.events, ["overlay closed"], "Escape leaves the pinned dashboard alone");
-}
-{
-  const ui = await open(table, { cols: 32, rows: 21 });
-  ui.key("pageDown");
-  assert.match(ui.screen(), /\bunknown\b/);
-  assert.doesNotMatch(ui.screen(), /\bsmall\b/);
-  ui.key("pageUp");
-  ui.key("/");
-  ui.paste("RARE-EVENT");
-  ui.key("enter");
-  assert.match(ui.screen(), /\bwide\b/);
-  assert.doesNotMatch(ui.screen(), /\bsmall\b|\bnegative\b/);
-  ui.key("right");
-  assert.match(ui.screen(), /\b12\b/, "horizontal navigation reaches a hidden numeric column");
-  ui.key("enter");
-  assert.match(ui.screen(), /Passed: false/);
-  assert.match(ui.screen(), /Notes: rare-event/, "row details expose columns beyond the narrow viewport");
-  ui.click(/^Export$/);
-  await ui.result;
-  assert.deepEqual(ui.events, ["overlay closed", "exported"]);
-}
-
-const latency = (samples, name = "Latency", scenario = "cold") => ({ name, scenario, unit: "ms", direction: "lower", samples, minDelta: 1 });
-const run = (id, day, samples, extra = {}) => ({
-  id, at: `2026-12-${day}T00:00:00Z`, revision: `rev-${id}`, suite: "parse", dataset: "synthetic", environment: "local",
-  metrics: [latency(samples)], ...extra,
+const mkRun = (id, day, label, metrics) => ({
+  id, at: `2026-12-${day}T12:00:00Z`, revision: `abcdef1${day}`, suite: "uat", dataset: "v1", environment: "local", label, metrics,
 });
-const baseline = run("original", "01", [10, 10, 10, 10]);
-const faster = run("tuned", "02", [2, 4, 6, 8]);
-const slower = run("newest", "03", [12, 14, 16, 18]);
-const different = run("other-machine", "04", [1000], { environment: "remote" });
-const comparison = (candidate, after, delta, pct, outcome) => ({ baseline, candidate, outcome, differences: [{
-  name: "Latency", scenario: "cold", unit: "ms", before: 10, after, delta, percent: pct, outcome, reason: "All samples changed by more than noise.",
-}] });
-const measurements = {
-  ...blank, title: "Parser experiments", history: [different, slower, faster, baseline], selected: [baseline, faster, slower],
-  comparisons: [comparison(faster, 5, -5, -50, "improved"), comparison(slower, 15, 5, 50, "regressed")],
-};
+
+const base = mkRun("run-base", "01", "baseline", [
+  { name: "meets", scenario: "r01", unit: "%", direction: "higher", samples: [100, 100, 100] },
+  { name: "meets", scenario: "r02", unit: "%", direction: "higher", samples: [100, 100, 100] },
+  { name: "latency", scenario: "r01", unit: "ms", direction: "lower", samples: [200, 210, 190, 200, 205, 195, 200] },
+  { name: "calls", unit: "calls", direction: "lower", samples: [4, 4, 4] },
+]);
+const cand = mkRun("run-cand", "02", "prompt-v2", [
+  { name: "meets", scenario: "r01", unit: "%", direction: "higher", samples: [100, 100, 100] },
+  { name: "meets", scenario: "r02", unit: "%", direction: "higher", samples: [0, 0, 0] },
+  { name: "latency", scenario: "r01", unit: "ms", direction: "lower", samples: [120, 110, 115, 125, 120, 118, 122] },
+  { name: "calls", unit: "calls", direction: "lower", samples: [4, 4, 4] },
+]);
+const comp = compare(base, cand);
+const model = { title: "uat", history: [cand, base], selected: [base, cand], comparisons: [comp] };
+
+// 1. Diff view shows headline, hides unchanged by default, sorts worse before better, drills into scenarios and samples.
 {
-  const ui = await open(measurements);
-  assert.match(ui.screen(), /improved · -5 ms · -50%[\s\S]*█│[\s\S]*regressed · \+5 ms · \+50%[\s\S]*│█/, "opposite changes are plotted on opposite sides of zero");
-  ui.key("down");
-  ui.key("enter");
-  assert.match(ui.screen(), /All samples changed by more than noise\./);
-  assert.match(ui.screen(), /Baseline: original[\s\S]*4 samples[\s\S]*Candidate: newest[\s\S]*4 samples/);
-  ui.key("backspace");
-  ui.click(/^Grouped bars/);
-  assert.match(ui.screen(), /original · baseline[\s\S]*10 ms · n=4[\s\S]*tuned · candidate[\s\S]*5 ms · n=4/);
-  ui.key("2");
-  assert.match(ui.screen(), /2026-12-03[\s\S]*newest[\s\S]*15 ms[\s\S]*2026-12-02[\s\S]*tuned[\s\S]*5 ms/);
-  assert.doesNotMatch(ui.screen(), /other-machine|1000/, "a trend never silently mixes benchmark contexts");
-  ui.key("m");
-  ui.key("/");
-  ui.paste("remote");
-  ui.key("enter");
-  ui.key("enter");
-  assert.match(ui.screen(), /other-machine[\s\S]*1000 ms · n=1/);
-  assert.doesNotMatch(ui.screen(), /tuned|newest/);
-  ui.tab("Distribution");
-  assert.match(ui.screen(), /tuned[\s\S]*n=4 · p50 5[\s\S]*p90 7\.4 · p95 7\.7 ms/);
-  ui.tab("Data");
-  ui.key("right");
-  ui.key("right");
+  const ui = await open(model);
+  const initial = ui.screen();
+  assert.match(initial, /1 worse · 1 better · 1 same/);
+  assert.match(initial, /▼ worse · meets[\s\S]*▲ better · latency/);
+  assert.doesNotMatch(initial, /· same · calls/, "unchanged metrics start collapsed when changes exist");
+
+  // Toggle unchanged metrics visible with 's'.
   ui.key("s");
-  assert.match(ui.screen(), /Row 5[\s\S]*\b2\b/, "raw sample view exposes recorded values rather than medians");
-  ui.click(/^Unpin$/);
+  assert.match(ui.screen(), /· same · calls/);
+  ui.key("s");
+  assert.doesNotMatch(ui.screen(), /· same · calls/);
+
+  // Drill into multi-scenario group 'meets' (first row).
+  ui.key("enter");
+  assert.match(ui.screen(), /meets \(%\) · 2 scenarios: 1 worse \(r02\) · 1 same/);
+  assert.match(ui.screen(), /▼ worse · r02/);
+
+  // Drill into sample detail for r02.
+  ui.key("enter");
+  assert.match(ui.screen(), /samples \[100, 100, 100\]/);
+  assert.match(ui.screen(), /samples \[0, 0, 0\]/);
+
+  // Back twice returns to top-level Diff.
+  ui.key("backspace");
+  assert.match(ui.screen(), /▼ worse · r02/);
+  ui.key("backspace");
+  assert.match(ui.screen(), /▲ better · latency/);
+
+  // Switch to flat mode with 'g', then filter with '/'.
+  ui.key("g");
+  assert.match(ui.screen(), /meets \/ r02/);
+  ui.key("/");
+  ui.paste("latency");
+  ui.key("enter");
+  assert.match(ui.screen(), /latency/);
+  assert.doesNotMatch(ui.screen(), /meets/);
+
+  ui.click(/^Unpin/);
   await ui.result;
   assert.deepEqual(ui.events, ["overlay closed", "unpinned"]);
 }
+
+// 2. Runs tab lets user pick baseline (b) + candidate (Space) and compare (Enter).
 {
-  const ui = await open({ ...measurements, selected: [], comparisons: [] });
-  ui.click(/\+ newest$/);
-  ui.key("down");
+  const ui = await open({ title: "Run history", history: [cand, base], selected: [], comparisons: [] });
+  assert.match(ui.screen(), /#1 · prompt-v2/);
+  assert.match(ui.screen(), /#2 · baseline/);
   ui.key("space", " ");
   ui.key("down");
   ui.key("b");
   ui.key("enter");
   await ui.result;
-  assert.deepEqual(ui.events, ["overlay closed", ["original", "newest", "tuned"]], "chosen baseline is first and candidates retain selection order");
+  assert.deepEqual(ui.events, ["overlay closed", ["run-base", "run-cand"]]);
 }
+
+// 3. Empty state and Export action.
 {
-  const ui = await open({ ...blank, title: "Run history" });
-  assert.match(ui.screen(), /No runs recorded yet\. Use \/bench visualize <file>, \/bench record <file\.json>, \/bench setup, or \/skill:bench\./);
-  ui.key("escape");
-  assert.equal(await ui.result, true);
+  const ui = await open({ title: "Run history", history: [], selected: [], comparisons: [] });
+  assert.match(ui.screen(), /No runs recorded yet\. Use \/bench record <file\.json> or \/skill:bench\./);
+  ui.click(/^Export/);
+  await ui.result;
+  assert.deepEqual(ui.events, ["overlay closed", "exported"]);
 }
+
+// 4. RPC custom() returning undefined reports unmounted.
 {
   const mounted = await showDashboard(
     { hasUI: true, mode: "rpc", ui: { custom: async () => undefined } },
-    measurements,
+    model,
     { select() {}, exportMarkdown() {}, close() {} },
   );
-  assert.equal(mounted, false, "unmounted RPC custom() must report false");
+  assert.equal(mounted, false);
 }
+
+// 5. Pinned widget displays headline in both native TUI and RPC modes.
 {
   let widget;
   let opened = false;
   await pinDashboard({ hasUI: true, ui: { setWidget(key, factory, options) {
     widget = { key, placement: options.placement, body: factory() };
-  } } }, measurements, () => { opened = true; });
+  } } }, model, () => { opened = true; });
   assert.equal(widget.key, "bench");
   assert.equal(widget.placement, "aboveEditor");
-  assert.match(screen(widget.body), /Parser experiments · 1 regression/);
+  assert.match(screen(widget.body), /uat · 1 worse · 1 better · 1 same/);
   const action = nodes(widget.body).find(n => n.props.text === "Open Bench").props.actions.click;
   widget.body.props.onAction(action);
   assert.equal(opened, true);
@@ -195,7 +179,9 @@ const measurements = {
   let rpcWidget;
   await pinDashboard({ hasUI: true, mode: "rpc", ui: { setWidget(key, lines, options) {
     rpcWidget = { key, placement: options.placement, lines };
-  } } }, measurements, () => {});
-  assert.deepEqual(rpcWidget, { key: "bench", placement: "aboveEditor", lines: ["Bench · Parser experiments · 1 regression"] });
+  } } }, model, () => {});
+  assert.deepEqual(rpcWidget, { key: "bench", placement: "aboveEditor", lines: ["Bench · uat · 1 worse · 1 better · 1 same"] });
 }
+
+console.log("Bench UI tests passed");
 TS

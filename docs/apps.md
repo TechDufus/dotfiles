@@ -78,7 +78,8 @@ The module links global guidance that applies in every repository. Project files
   - `CHANGELOG.md` edits.
 
   The lockfile, refresh, bypass, and kill rules stop the action and ask for a fix. The others leave a reminder after the edit. `omp ttsr list` shows them; `mise run test:omp` checks each one against matching and non-matching samples.
-- **Commands** (`~/.omp/agent/commands/`): `/triage`, `/fix-issues`, `/review-prs`, `/cleanup`.
+- **Commands** (`~/.omp/agent/commands/`): `/acp`, `/triage`, `/fix-issues`, `/review-prs`, `/cleanup`.
+  - `/acp <worker> <assignment>` asks OMP to delegate once through `acpx` to an exact name from the active profile’s roster. Try `/acp agy say ping` or `/acp omp-sol trace the login failure`. Use `/acp` alone to list workers.
   - `/triage` proposes labels and comments and applies only what you approve.
   - `/fix-issues` reproduces each issue before fixing it, and commits in one ovnfs checkout per issue.
   - `/review-prs` classifies PRs, then rebases worthy ones in ovnfs checkouts and fixes only their merge blockers.

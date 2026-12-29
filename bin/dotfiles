@@ -32,7 +32,7 @@ PLAN=(packages system dotfiles shell tools modules)
 FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0 COLS=80 HOST="" SHELL_STATE="" STRIPPED=""
 # Footer rule as progress bar: FILL glides to TARGET (both in 1/1000 of the width BAR_W).
 BAR="" BAR_W=0 FILL=0 TARGET=0 FOOT="" NOTE="" EL="" TICK=0 SHADE=() DIM=5
-HELD=0 ROWS=0 RENDERER="" HELPER=""
+HELD=0 ROWS=0 HEAD_UP=0 RENDERER="" HELPER=""
 RST="" BOLD="" C_TEXT="" C_SUB="" C_OVR="" C_SURF="" C_MAUVE="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED="" C_PEACH=""
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 
@@ -206,8 +206,9 @@ git_sync() {
   fi
   hold_prompt 8 # prompts go straight to the terminal, everything else into $out
   out=$(git "$@" 2>&1) || rc=$?
-  release_prompt || true
+  release_prompt || HEAD_UP=0
   if [ -n "$out" ]; then
+    HEAD_UP=0
     printf '%s\n' "$out" >&2
   fi
   return "$rc"
@@ -296,6 +297,7 @@ check_mise_version() {
   fi
   [ "$rc" -eq 0 ] || return 0 # preserve normal apply's handling of development versions
   if [ "$1" = macos ]; then
+    HEAD_UP=0
     echo "dotfiles: mise $have is older than $want; running brew upgrade mise"
     brew upgrade mise || echo "dotfiles: brew upgrade mise failed" >&2
     have=$(installed_mise_version)
@@ -638,7 +640,15 @@ stage_row() {
   fi
 }
 
-row_out() { printf '%s%s\n' "$ROW" "$EL"; }
+# HEAD_UP counts rows from the cursor to the top edge. Never reach back after
+# untracked output, a resize, or scrolling the header out of the five-row live layout.
+row_out() {
+  if [ "$HEAD_UP" -gt 0 ] && [ "$HELD" = 0 ]; then
+    HEAD_UP=$((HEAD_UP + 1))
+    [ $((HEAD_UP + 5)) -le "$ROWS" ] || HEAD_UP=0
+  fi
+  printf '%s%s\n' "$ROW" "$EL"
+}
 
 # ---- live region: the running stage's row above the footer it settles into ----
 #
@@ -669,6 +679,7 @@ setup_shades() {
 hold_prompt() {
   local i
   HELD=0
+  [ $((HEAD_UP + 1 + $1)) -le "$ROWS" ] || HEAD_UP=0
   [ "$ANIM" = 1 ] && [ "$ROWS" -gt "$1" ] || return 0
   HELD=1
   for ((i = 0; i < $1; i++)); do printf '\n'; done
@@ -776,14 +787,22 @@ paint() { printf '\033[?2026h\033[?7l\r%s\033[J\033[%sA\r\033[?7h\033[?2026l' "$
 # Perl exits between the liveness check and the write (including on macOS bash 3.2).
 ui_start() {
   exec 9<>"$INFO/frames" || { RENDERER=""; return; }
-  perl "$RENDERER" "$BAR_W" "$FILL" "$C_SURF" "$RST" "${SHADE[@]}" "${FRAMES[@]}" <"$INFO/frames" 9>&- 2>/dev/null &
+  perl "$RENDERER" "$BAR_W" "$FILL" "$HEAD_UP" "$C_SURF" "$RST" "${SHADE[@]}" "${FRAMES[@]}" <"$INFO/frames" 9>&- 2>/dev/null &
   HELPER=$!
+}
+
+# A trapped WINCH interrupts bash's wait, not the child. The trap disarms itself
+# on the first resize, so a second wait collects the actual exit status.
+ui_wait() {
+  local RESIZED=0 rc=0
+  wait "$1" || rc=$?
+  if [ "$RESIZED" = 1 ] && [ "$rc" -gt 128 ]; then wait "$1"; else return "$rc"; fi
 }
 
 ui_stop() { # EOF, then reap before printing a settled row, prompt or footer.
   [ -n "$HELPER" ] || return 0
   exec 9>&-
-  wait "$HELPER" 2>/dev/null || RENDERER=""
+  ui_wait "$HELPER" 2>/dev/null || RENDERER=""
   HELPER=""
   # Never replay the completed stage's progress on handoff to bash or the next spinner.
   [ "$FILL" -ge "$TARGET" ] || FILL=$TARGET
@@ -828,7 +847,11 @@ step() {
   [ "$UI" = 1 ] || return 0
   case $1 in
     ok) stage_row "$C_GREEN" ✓ "$2" "$3" "" ;;
-    run) stage_row "$C_BLUE" → "$2" "$3" "" ;;
+    run)
+      # Installers and chsh own the terminal; only a held sudo prompt can be erased.
+      [ "$HELD" = 1 ] || HEAD_UP=0
+      stage_row "$C_BLUE" → "$2" "$3" ""
+      ;;
     warn) stage_row "$C_YELLOW" '!' "$2" "$3" "" ;;
     fail) stage_row "$C_RED" ✗ "$2" "$3" "" ;;
   esac
@@ -1080,7 +1103,7 @@ gather_info() {
     T0=$NOW
     spin checking "reading machine state"
   fi
-  wait "$CHILD" || true
+  ui_wait "$CHILD" || true
   CHILD=""
   TASK_TOTAL=$(grep -c '^bootstrap:' "$INFO/tasks" 2>/dev/null || true)
   TASK_TOTAL=${TASK_TOTAL:-0}
@@ -1346,7 +1369,7 @@ prime_sudo() {
   hold_prompt 16
   step run sudo "password needed for system changes"
   if sudo -v; then
-    if release_prompt; then step ok sudo authenticated; fi
+    if release_prompt; then step ok sudo authenticated; else HEAD_UP=0; fi
     # Keep the ticket alive for the whole run; output is closed so no pipe waits on the sleep.
     (while kill -0 $$ 2>/dev/null; do
       sudo -n -v 2>/dev/null
@@ -1354,6 +1377,7 @@ prime_sudo() {
     done) >/dev/null 2>&1 &
     SUDO_PID=$!
   else
+    HEAD_UP=0
     step warn sudo "not authenticated; mise will ask again"
   fi
 }
@@ -1416,6 +1440,10 @@ ui_init() {
   trap ui_cleanup EXIT
   trap 'on_signal 130' INT
   trap 'on_signal 143' TERM
+  if [ "$COLOR" = 1 ] && [ "$ROWS" -ge 9 ] && [ "$COLS" -ge "$RIGHT" ]; then
+    HEAD_UP=4
+    trap 'HEAD_UP=0; RESIZED=1; trap - WINCH' WINCH
+  fi
   draw_header "$1"
 }
 
@@ -1507,7 +1535,7 @@ run_bootstrap() {
     mise_in_context bootstrap --yes ${main_pass[@]+"${main_pass[@]}"} </dev/null >>"$LOG" 2>&1 &
     CHILD=$!
     spin_bootstrap
-    wait "$CHILD" || rc=$?
+    ui_wait "$CHILD" || rc=$?
     CHILD=""
     scan_log 1
     now_ms

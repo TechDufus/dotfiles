@@ -3,9 +3,9 @@
 # the UTF-8 text, chose the palette (including no color) and laid out both templates.
 use strict;
 use warnings;
-use Time::HiRes qw(setitimer ITIMER_REAL);
+use Time::HiRes qw(setitimer ITIMER_REAL clock_gettime CLOCK_MONOTONIC);
 
-my ($width, $fill, $surface, $reset, @shade) = @ARGV;
+my ($width, $fill, $up, $surface, $reset, @shade) = @ARGV;
 my @spinner = splice @shade, 6 * $width;  # six levels, bright to dim, then the spinner
 my ($target, $end, $tick) = ($fill, 0, 0);
 my ($solid, $columns) = ('', 0);
@@ -34,6 +34,53 @@ sub bar {
         }
     }
     return $bar . $surface . ('─' x ($width - $end)) . $reset;
+}
+
+# Clockwise from the top left, including the two vertical sides. Anchor the
+# phase to the clock so the light doesn't restart when bash commits a stage.
+my $perimeter = 2 * $width + 2;
+my $phase = $up ? int(clock_gettime(CLOCK_MONOTONIC) * 60) % $perimeter : 0;
+my @light;
+$SIG{WINCH} = sub { $up = 0 };
+
+sub highlight {
+    my ($col, $level) = @_;
+    return $shade[$col] unless $level;
+    # Lift the existing mauve-to-blue gradient toward white, retaining its hue.
+    my @rgb = $shade[$col] =~ /;(\d+);(\d+);(\d+)m/;
+    return "\033[38;2;" . join(';', map { $_ + int((255 - $_) * $level / 6) } @rgb) . 'm';
+}
+
+sub border {
+    my ($restore) = @_;
+    my $origin = $up or return '';
+    my $head = $phase + $tick - $restore;
+    # Five four-cell bands. After the first frame only the leading cell of
+    # each band and the cell falling off the tail change colour.
+    my $moving = $tick && !$restore;
+    my $out = "\0337";
+    my $cursor = 0;
+    for (my $age = 0; $age < ($moving ? 21 : 20); $age += $moving ? 4 : 1) {
+        my $p = ($head - $age) % $perimeter;
+        my ($row, $col, $glyph);
+        if ($p < $width) {
+            ($row, $col) = (0, $p);
+            $glyph = $col == 0 ? '╭' : $col == $width - 1 ? '╮' : '─';
+        } elsif ($p == $width || $p == $perimeter - 1) {
+            ($row, $col, $glyph) = (1, $p == $width ? $width - 1 : 0, '│');
+        } else {
+            ($row, $col) = (2, 2 * $width - $p);
+            $glyph = $col == 0 ? '╰' : $col == $width - 1 ? '╯' : '─';
+        }
+        my $delta = $origin - $row - $cursor;
+        $out .= "\033[${delta}A" if $delta > 0;
+        $out .= "\033[" . -$delta . 'B' if $delta < 0;
+        $cursor += $delta;
+        my $level = $restore ? 0 : 5 - int($age / 4);
+        my $colour = $light[$level][$col] //= highlight($col, $level);
+        $out .= "\033[" . ($col + 3) . "G$colour$glyph";
+    }
+    return $out . "\0338";
 }
 
 # The pipe can split or coalesce updates. Consume only complete row/footer pairs,
@@ -67,6 +114,8 @@ while (1) {
     $due = 0;
     my $glyph = $spinner[int($tick / 6) % @spinner];
     my $bar = bar();
-    print "\033[?2026h\033[?7l\r$before$glyph$between$bar$after\033[J\033[4A\r\033[?7h\033[?2026l";
+    my $trace = border(0);
+    print "\033[?2026h\033[?7l\r$before$glyph$between$bar$after\033[J\033[4A\r$trace\033[?7h\033[?2026l";
     $tick++;
 }
+print border(1) if $tick && $up;

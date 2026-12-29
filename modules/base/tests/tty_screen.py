@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a command on a pseudo-terminal and print the screen a person would be left with.
 
-    tty_screen.py [--cols N] [--rows N] [--interrupt-at TEXT] [--raw] -- command [args...]
+    tty_screen.py [--cols N] [--rows N] [--interrupt-at TEXT] [--grow-at TEXT] [--raw] -- command [args...]
 
 Escape sequences are replayed, not stripped, so rows an animation forgot to erase show up.
 --interrupt-at presses Ctrl-C once TEXT has been drawn. A sequence the replay does not know is
@@ -104,6 +104,7 @@ def main() -> int:
     parser.add_argument("--cols", type=int, default=80)
     parser.add_argument("--rows", type=int, default=24)
     parser.add_argument("--interrupt-at", default="")
+    parser.add_argument("--grow-at", default="", help="add a terminal row once TEXT has been drawn")
     parser.add_argument("--raw", action="store_true", help="emit the original frames instead of the settled screen")
     parser.add_argument("command", nargs="+")
     opts = parser.parse_args()
@@ -114,6 +115,7 @@ def main() -> int:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", opts.rows, opts.cols, 0, 0))
         os.execvp(opts.command[0], opts.command)
     raw, trigger = bytearray(), opts.interrupt_at.encode()
+    grow = opts.grow_at.encode()
     while True:
         try:
             chunk = os.read(fd, 65536)
@@ -122,6 +124,9 @@ def main() -> int:
         if not chunk:
             break
         raw += chunk
+        if grow and grow in raw:
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", opts.rows + 1, opts.cols, 0, 0))
+            grow = b""
         if trigger and trigger in raw:
             os.write(fd, b"\x03")
             trigger = b""

@@ -1191,15 +1191,54 @@ assert any("╾" in row[2] for row in live) == (sys.argv[1] == "normal" and bool
 ' "$runtime" "$(command -v perl || true)" <<<"$OUT"; then fail "live frame layout or motion"; fi
   done
 
-  # Header box renders once in the static full-strength mauve -> blue gradient with no border repaints.
-  RUNNER=("$HERE/tty_screen.py" --raw --cols 80 --rows 40 --)
-  ui_case tty-static-header TERM=xterm-256color STUB_STAGE_SLEEP=0.2
-  RUNNER=()
-  expect_rc 0
-  expect_contains "$OUT" $'\033[38;2;203;166;247m╭' "static header starts at full-strength mauve"
-  expect_contains "$OUT" $'\033[38;2;137;180;250m╮' "static header ends at full-strength blue"
-  if printf '%s' "$OUT" | grep -qE $'\033\\[[0-9]*G'; then fail "header border animation repainted columns with CSI G"; fi
-  expect_eq "$(printf '%s' "$OUT" | grep -o '╭' | wc -l | tr -d ' ')" 1 "header top-left corner drawn once"
+  if command -v perl >/dev/null 2>&1; then
+    # Observe colours on the actual perimeter, clockwise from the top left. Text-only
+    # replay would miss a stationary light or a trail left behind at completion.
+    RUNNER=("$HERE/tty_screen.py" --raw --cols 80 --rows 40 --)
+    ui_case tty-header TERM=xterm-256color STUB_STAGE_SLEEP=0.65 --only tools
+    RUNNER=()
+    expect_rc 0
+    if ! python3 -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from tty_screen import Screen
+
+ring = [(x, 1) for x in range(2, 78)] + [(77, 2)] + [(x, 3) for x in range(77, 1, -1)] + [(2, 2)]
+class Header(Screen):
+    def put(self, ch):
+        if (self.x, self.y) in edge:
+            edge[self.x, self.y] = (ch, self.colour)
+        super().put(ch)
+
+    def csi(self, args, final):
+        if final == "m":
+            self.colour = args
+        if args == "?2026" and (final == "l" or not frames):
+            frames.append([edge[xy] for xy in ring])
+        super().csi(args, final)
+
+edge = dict.fromkeys(ring)
+frames = []
+screen = Header(80, 40)
+screen.feed(sys.stdin.buffer.read().decode())
+base = frames[0]
+assert base[0] == ("╭", "38;2;203;166;247") and base[75] == ("╮", "38;2;137;180;250")
+assert [edge[xy] for xy in ring] == base, "gradient did not settle"
+lit = [{i for i, cell in enumerate(frame) if cell != base[i]} for frame in frames]
+assert any(0 < len(a) < len(ring) and {(i+1) % len(ring) for i in a} == b
+           for a, b in zip(lit, lit[1:])), "no clockwise motion"
+' "$HERE" <<<"$OUT"; then fail "header motion or resting gradient"; fi
+
+    # A resize during one stage must also disable later renderers, even when
+    # the header still fits. The footer must continue to report progress.
+    RUNNER=("$HERE/tty_screen.py" --raw --grow-at "1 of 2" --cols 80 --rows 40 --)
+    ui_case tty-resize TERM=xterm-256color STUB_STAGE_SLEEP=0.5 --only packages,tools
+    RUNNER=()
+    expect_rc 0
+    expect_contains "$OUT" "1 of 2" "resize trigger"
+    expect_contains "$OUT" "2 of 2" "footer after resize"
+    if grep -qE $'\033\\[[0-9]+G' <<<"${OUT#*2 of 2}"; then fail "header repainted after resize"; fi
+  fi
 
   # Git may ask on the terminal itself (ssh, credentials), which is erased, or print (hooks,
   # warnings), which is kept. Neither may shift where the header box is drawn.

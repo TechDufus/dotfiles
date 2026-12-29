@@ -1144,12 +1144,40 @@ tty_case() { # tty_case <name> <columns>x<rows> [run_df words]
 }
 if command -v python3 >/dev/null 2>&1; then
   tty_case tty-run 80x40 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
-  # The header box is animated from below; here it scrolls off the screen halfway.
+  # Short terminal: the header scrolls off the screen halfway.
   tty_case tty-short 80x14 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
   tty_case tty-dry-run 80x40 --dry-run
   tty_case tty-failure 80x40 STUB_FAIL_STAGE=system
   # The log path is never cut, so give it one that fits.
   tty_case tty-narrow 46x40 "STUB_MODULES_OUT=$MODULES_OUT" XDG_STATE_HOME="$HOME/.local/state"
+
+  # Header box renders once in the static full-strength mauve -> blue gradient with no border repaints.
+  RUNNER=(python3 -c '
+import fcntl, os, pty, struct, sys, termios
+pid, fd = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 80, 0, 0))
+    os.execvp(sys.argv[1], sys.argv[1:])
+raw = bytearray()
+while True:
+    try:
+        chunk = os.read(fd, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    raw.extend(chunk)
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(raw)
+sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))
+')
+  ui_case tty-static-header TERM=xterm-256color STUB_STAGE_SLEEP=0.2
+  RUNNER=()
+  expect_rc 0
+  expect_contains "$OUT" $'\033[38;2;203;166;247m╭' "static header starts at full-strength mauve"
+  expect_contains "$OUT" $'\033[38;2;137;180;250m╮' "static header ends at full-strength blue"
+  if printf '%s' "$OUT" | grep -qE $'\033\\[[0-9]*G'; then fail "header border animation repainted columns with CSI G"; fi
+  expect_eq "$(printf '%s' "$OUT" | grep -o '╭' | wc -l | tr -d ' ')" 1 "header top-left corner drawn once"
 
   # Git may ask on the terminal itself (ssh, credentials), which is erased, or print (hooks,
   # warnings), which is kept. Neither may shift where the header box is drawn.

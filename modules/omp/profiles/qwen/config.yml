@@ -1,15 +1,17 @@
 modelRoles:
-  default: inkling/inkling-2-mini
-  smol: inkling/inkling-2-mini
-  slow: inkling/inkling-2-mini
-  judge: typesafe/jev-latest
+  default: moriarty/local-qwen4-35b-a3b
+  smol: moriarty/local-qwen4-35b-a3b
+  slow: moriarty/local-qwen4-35b-a3b
+  judge: moriarty/local-qwen4-35b-a3b
 retry:
   fallbackChains:
     judge: []
 enabledModels:
-  - inkling/inkling-2-mini
+  - moriarty/local-qwen4-35b-a3b
 models:
+  # Airgap: never route judge calls off the session's local provider.
   noSpotlight: true
+  noJudge: true
 spotlight:
   experiment:
     enabled: true

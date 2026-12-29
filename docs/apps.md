@@ -24,7 +24,9 @@ Shared `devtools` installs [ovnfs](https://github.com/stencil-hq/ovnfs) on both 
 
 Plain `omp` uses Stencil (`/login` → Stencil). Its chat picker is scoped to `stencil/**`, including vendor-prefixed models like `stencil/openai/gpt-6.3-astra`. OMP chooses the chat roles and thinking level. Its judge is `stencil/jev-latest`. Use a plan wrapper for work: switching the chat model alone does not change the judge.
 
-The plan wrappers and `omp-inkling` use `typesafe/jev-latest` directly. `find` can send search terms and code excerpts to the judge. There is no automatic fallback to another judge provider. `omp-inkling` gives its profile settings precedence over project settings and uses isolated sign-ins. Sign in to TypeSafe separately in that profile if you need `find` there.
+The plan wrappers use `typesafe/jev-latest` directly. `find` can send search terms and code excerpts to the judge. There is no automatic fallback to another judge provider.
+
+`omp-qwen` runs `local-qwen4-35b-a3b` on Moriarty's OpenAI-compatible server. It uses a separate profile for sessions and sign-ins. Its chat and judge settings take precedence over project settings, and judge calls stay on the active provider. No TypeSafe login is needed.
 
 OMP trims tool output locally across plans. Only an active `stencil` model can use cloud Spotlight for `find` filename ranking or context compaction. Other providers use the judge for filename ranking.
 

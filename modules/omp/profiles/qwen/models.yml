@@ -1,0 +1,14 @@
+providers:
+  moriarty:
+    baseUrl: http://llm.home.techdufus.com:8080/v1
+    apiKey: sk-local
+    api: openai-completions
+    compat:
+      supportsReasoningEffort: false
+      replayReasoningContent: true
+    models:
+      - id: local-qwen4-35b-a3b
+        name: local-qwen4-35b-a3b
+        input: [text]
+        contextWindow: 98304
+        maxTokens: 32768

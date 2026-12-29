@@ -23,10 +23,10 @@ const home = join(root, "home");
 const cwd = join(root, "work");
 const agent = join(home, ".omp", "agent");
 const install = join(home, ".local", "bin");
-const inkling = join(home, ".omp", "profiles", "inkling", "agent");
+const qwen = join(home, ".omp", "profiles", "qwen", "agent");
 const work = join(home, ".omp", "profiles", "work", "agent");
 const extension = join(agent, "extensions", "model-inspect");
-await Promise.all([join(agent, "overlays"), extension, install, inkling, work, join(cwd, ".omp")]
+await Promise.all([join(agent, "overlays"), extension, install, qwen, work, join(cwd, ".omp")]
   .map(dir => mkdir(dir, { recursive: true })));
 await symlink(join(module, "extensions", "model-inspect", "index.ts"), join(extension, "index.ts"), "file");
 for (const name of await readdir(join(module, "bin"))) {
@@ -58,10 +58,9 @@ await writeFile(join(agent, "overlays", "astra.yml"), "modelRoles: { default: fi
 await writeFile(join(agent, "overlays", "sol.yml"), "modelRoles: { default: fixture/sol }\n");
 await writeFile(join(agent, "overlays", "claude.yml"), "modelRoles: { default: fixture/claude, plan: fixture/claude }\n");
 await writeFile(join(agent, "overlays", "claude-fable.yml"), "modelRoles: { default: fixture/fable }\n");
-const profileConfig = join(inkling, "config.yml");
-const profileYaml = "modelRoles: { default: fixture/profile, plan: fixture/profile, judge: typesafe/jev-latest }\n";
-await writeFile(profileConfig, profileYaml);
-await writeFile(join(inkling, "models.yml"), "providers: {}\n");
+for (const file of ["config.yml", "models.yml"]) {
+  await copyFile(join(module, "profiles", "qwen", file), join(qwen, file));
+}
 await writeFile(join(work, "config.yml"), globalYaml);
 await writeFile(join(work, "work.yml"), "modelRoles: { default: fixture/astra, smol: fixture/sol:low, included-sol: fixture/sol, judge: null }\n");
 const chatProvider = (ids: string[]) => ({
@@ -69,7 +68,7 @@ const chatProvider = (ids: string[]) => ({
   models: ids.map(id => ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 12000, maxTokens: 1000 })),
 });
 const models = join(agent, "models.yml");
-const fixture = chatProvider(["base", "astra", "sol", "claude", "fable", "profile", "project"]);
+const fixture = chatProvider(["base", "astra", "sol", "claude", "fable", "project"]);
 await writeFile(models, JSON.stringify({ providers: { fixture } }));
 
 const env = {
@@ -138,7 +137,7 @@ function launcher(report: string, name: string): string {
 
 await withSession(cwd, {
   // An explicit empty OMP_PROFILE wins over PI_PROFILE. These overlays are relative to cwd.
-  OMP_PROFILE: "", PI_PROFILE: "inkling", PI_CONFIG_FILES: "environment.yml", PI_SMOL_MODEL: "fixture/project",
+  OMP_PROFILE: "", PI_PROFILE: "qwen", PI_CONFIG_FILES: "environment.yml", PI_SMOL_MODEL: "fixture/project",
 }, async request => {
   const state = (await request("get_state")).data;
   assert.equal(state.model.id, "base", "test must start a real OMP session with the base model");
@@ -171,10 +170,10 @@ await withSession(cwd, {
   assert.match(fable, /tiny: @smol \(OMP default\) \[overlay cleared\]/);
   assert.match(launcher(report, "omp-claude-terra"), /missing overlay claude-terra\.yml/, "a missing overlay is not treated as an empty one");
 
-  const profile = launcher(report, "omp-inkling");
-  assert.match(profile, /inkling profile; bundled only catalog/);
-  assert.match(profile, /default: fixture\/profile \[overlay; same as launcher base; missing from offline catalog: fixture\/profile\]/);
-  assert.match(profile, /judge: typesafe\/jev-latest \[overlay override/);
+  const profile = launcher(report, "omp-qwen");
+  assert.match(profile, /qwen profile; bundled only catalog/);
+  assert.match(profile, /default: moriarty\/\S+ \[overlay; same as launcher base; missing from offline catalog:/);
+  assert.match(profile, /judge: moriarty\/\S+ \[overlay override/, "a project cannot route Qwen's judge to Stencil");
   assert.match(profile, /task: fixture\/project \[project; inherited; missing from offline catalog/);
   assert.doesNotMatch(profile, /extra:|not-defined/);
 
@@ -193,7 +192,7 @@ await withSession(cwd, {
   assert.deepEqual((await request("get_messages")).data.messages, []);
   assert.equal(await readFile(config, "utf8"), globalYaml);
   assert.equal(await readFile(project, "utf8"), projectYaml);
-  assert.deepEqual((await readdir(inkling)).sort(), ["config.yml", "models.yml"], "inspection does not start or initialize the named profile");
+  assert.deepEqual((await readdir(qwen)).sort(), ["config.yml", "models.yml"], "inspection does not start or initialize the named profile");
   assert.deepEqual((await readdir(work)).sort(), ["config.yml", "work.yml"], "inspection does not start or initialize the work profile");
 });
 console.log("Offline OMP model inspection passed: overlay order, inheritance, profiles, references, and read-only command dispatch");

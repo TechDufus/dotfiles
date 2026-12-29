@@ -7,7 +7,7 @@ import { type ExtensionAPI, type ModelRegistry, Settings } from "@oh-my-pi/pi-co
 import { getActiveProfile, getAgentDir, getProfileRootDir, resolveProfileEnv } from "@oh-my-pi/pi-utils";
 
 const COMMAND = "model-inspect";
-const INKLING = "omp-inkling";
+const QWEN = "omp-qwen";
 const WORK = "ompw";
 const BUILTIN_ROLES = [
 	"default", "smol", "slow", "vision", "plan", "commit", "tiny", "memory", "task", "advisor", "widget",
@@ -153,7 +153,7 @@ export default function modelInspect(pi: ExtensionAPI): void {
 				ctx.ui.notify("Managed OMP launcher inventory is unavailable.", "warning");
 				return;
 			}
-			const launchers = ["omp", ...managed, WORK, INKLING];
+			const launchers = ["omp", ...managed, WORK, QWEN];
 			if (selected && !launchers.includes(selected)) {
 				ctx.ui.notify(`Usage: /${COMMAND} [launcher]\nLaunchers: ${launchers.join(", ")}`, "warning");
 				return;
@@ -163,10 +163,10 @@ export default function modelInspect(pi: ExtensionAPI): void {
 			const reports = await Promise.all((selected ? [selected] : launchers).map(async name => {
 				try {
 					let overlays: string[] = [];
-					if (name === INKLING) {
+					if (name === QWEN) {
 						// Match the shell function's guard, even if PI_CONFIG_DIR relocates OMP itself.
-						const models = join(home, ".omp", "profiles", "inkling", "agent", "models.yml");
-						if (!(await stat(models).catch(() => undefined))?.isFile()) return `${name}: unavailable (Inkling profile is not installed)`;
+						const models = join(home, ".omp", "profiles", "qwen", "agent", "models.yml");
+						if (!(await stat(models).catch(() => undefined))?.isFile()) return `${name}: unavailable (Qwen profile is not installed)`;
 						overlays = [join(dirname(models), "config.yml")];
 					} else if (name === WORK) {
 						const workOverlay = join(home, ".omp", "profiles", "work", "agent", "work.yml");
@@ -177,7 +177,7 @@ export default function modelInspect(pi: ExtensionAPI): void {
 						if (typeof installed === "string") return `${name}: ${installed}`;
 						overlays = installed;
 					}
-					const profile = name === INKLING ? "inkling" : name === WORK ? "work" : resolveProfileEnv(process.env.OMP_PROFILE, process.env.PI_PROFILE);
+					const profile = name === QWEN ? "qwen" : name === WORK ? "work" : resolveProfileEnv(process.env.OMP_PROFILE, process.env.PI_PROFILE);
 					const dir = agentDir(profile);
 					let baseline = baseScopes.get(dir);
 					if (!baseline) {

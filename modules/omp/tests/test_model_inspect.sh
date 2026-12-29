@@ -77,11 +77,11 @@ const env = {
   XDG_DATA_HOME: join(root, "data"), XDG_STATE_HOME: join(root, "state"), MISE_DATA_DIR: join(root, "mise"),
 };
 const sandbox = process.platform === "darwin" ? Bun.which("sandbox-exec") : null;
+const offline = sandbox ? [sandbox, "-p", "(version 1) (allow default) (deny network*)"] : [];
 type Request = (type: string, rest?: object) => Promise<{ data: any; message?: string; nativeModels: boolean }>;
-async function withSession(dir: string, overrides: Record<string, string>, check: (request: Request) => Promise<void>) {
+async function withSession(dir: string, overrides: Record<string, string>, check: (request: Request) => Promise<void>, executable = omp) {
   const child = Bun.spawn([
-    ...(sandbox ? [sandbox, "-p", "(version 1) (allow default) (deny network*)"] : []),
-    omp, "--mode", "rpc", "--no-session",
+    ...offline, executable, "--mode", "rpc", "--no-session",
   ], { cwd: dir, env: { ...env, ...overrides }, stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 8000 });
   const stderr = new Response(child.stderr).text();
   const output = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
@@ -211,4 +211,41 @@ await withSession(root, { STENCIL_CLOUD_URL: "http://127.0.0.1:1" }, async reque
   for (const id of stencilIds) assert.ok(rows.some(row => row.id === id), `missing Stencil model ${id}`);
 });
 console.log("Plain OMP startup and Stencil-only chat picker passed");
+
+// Only regular OMP is signed in. Test actual lookup as well as the picker:
+// OMP lists command-backed providers even if their credential command fails.
+await symlink(omp, join(install, "omp"));
+const ompw = join(install, "ompw");
+const workEnv = { PATH: `${install}:${env.PATH}` };
+await copyFile(config, join(work, "config.yml"));
+for (const file of ["work.yml", "models.yml"]) {
+  await copyFile(join(module, "profiles", "work", file), join(work, file));
+}
+const accounts = join(root, "accounts.json");
+await writeFile(accounts, JSON.stringify({
+  version: 1,
+  credentials: ["openai-codex", "cursor", "xai-oauth"].map(provider => ({
+    provider, credential: { type: "oauth", access: `fixture-${provider}`, refresh: "fixture", expires: 4102444800000 },
+  })),
+}), { mode: 0o600 });
+function run(...args: string[]) {
+  return Bun.spawnSync([...offline, ...args], { cwd: root, env: { ...env, ...workEnv }, timeout: 8000 });
+}
+assert.equal(run(omp, "auth", "import", accounts).exitCode, 0);
+for (const provider of ["openai-codex", "cursor"]) {
+  const lookup = run(ompw, "token", provider);
+  assert.equal(lookup.exitCode, 0, `work could not resolve ${provider}`);
+  assert.ok(lookup.stdout.toString().trim() === `fixture-${provider}`, `wrong ${provider} account`);
+}
+assert.equal(run(omp, "token", "xai-oauth").exitCode, 0);
+assert.notEqual(run(ompw, "token", "xai-oauth").exitCode, 0, "an unrelated default login leaked into work");
+await withSession(root, workEnv, async request => {
+  const { model } = (await request("get_state")).data;
+  assert.equal(`${model?.provider}/${model?.id}`, "openai-codex/gpt-6.3-astra");
+  const { rows } = (await request("get_model_picker", { query: "cursor/grok-4.7" })).data;
+  assert.ok(rows.some(row => row.provider === "cursor" && row.id === "grok-4.7"), "Cursor Grok missing from the work picker");
+  const selected = (await request("set_model", { provider: "cursor", modelId: "grok-4.7" })).data;
+  assert.equal(`${selected.provider}/${selected.id}`, "cursor/grok-4.7");
+}, ompw);
+console.log("Work OMP startup, scoped subscription lookup and Cursor Grok picker passed");
 TS

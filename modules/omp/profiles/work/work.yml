@@ -10,7 +10,6 @@ modelRoles:
   # Approved for `task` calls that name a model. Exact IDs only: globs approve
   # nothing. The names are shown to the main model, so they state the cost.
   included-sol: openai-codex/gpt-6.2-sol
-  included-grok: xai-oauth/grok-4.7
   billed-cursor-grok: cursor/grok-4.7
   billed-cursor-muse: cursor/muse-wonder-1.0
   # Search through the active model's provider only.
@@ -18,7 +17,6 @@ modelRoles:
   judge: null
 enabledModels:
   - openai-codex/*
-  - xai-oauth/*
   - cursor/*
 task:
   perCallModel: "on"

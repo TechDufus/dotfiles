@@ -1,0 +1,9 @@
+# Ask the default profile for access tokens on demand. Keep OAuth refresh and
+# account selection there; never share agent.db or run lookup from the project.
+providers:
+  openai-codex:
+    auth: oauth
+    apiKey: '!cd "$HOME" && exec omp --profile default token openai-codex'
+  cursor:
+    auth: oauth
+    apiKey: '!cd "$HOME" && exec omp --profile default token cursor'

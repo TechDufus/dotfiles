@@ -61,9 +61,10 @@
 "~/.omp/profiles/inkling/agent/config.yml" = { source = "profiles/inkling/config.yml" }
 "~/.omp/profiles/inkling/agent/models.yml" = { source = "profiles/inkling/models.yml" }
 
-# Work profile (`ompw`): own logins, sessions and memory; shared config and guidance.
+# Work profile (`ompw`): isolated sessions and memory; reuse Codex and Cursor sign-ins.
 "~/.omp/profiles/work/agent" = { permissions = "0700" }
 "~/.omp/profiles/work/agent/config.yml" = { source = "config.yml" }
+"~/.omp/profiles/work/agent/models.yml" = { source = "profiles/work/models.yml" }
 "~/.omp/profiles/work/agent/work.yml" = { source = "profiles/work/work.yml" }
 "~/.omp/profiles/work/agent/cabinets.yml" = { source = "profiles/work/cabinets.yml" }
 "~/.omp/profiles/work/agent/lsp.json" = { source = "lsp.json" }

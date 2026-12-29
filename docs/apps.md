@@ -55,7 +55,7 @@ Start a new OMP session after installation, then invoke Impeccable with `/skill:
 
 `ompw` keeps sessions and memory in `~/.omp/profiles/work/agent`. Its [provider settings](../modules/omp/profiles/work/models.yml) ask regular `omp` for OpenAI Codex and Cursor access tokens on demand. The accounts and refresh tokens stay in the default profile. Sign in or switch accounts with `/login` in **regular `omp`**, not `ompw`. The picker can list a model before its first request checks the login.
 
-[`work.yml`](../modules/omp/profiles/work/work.yml) pins Astra for chat, Terra for advice, and Luna for background work. The [`work-models` skill](../modules/omp/profiles/work/skills/work-models/SKILL.md) guides delegation. To approve another model, add a role with its exact ID. Roles starting with `billed-` consume Cursor plan usage and may incur charges.
+[`work.yml`](../modules/omp/profiles/work/work.yml) pins Astra for chat, Terra for advice, and Luna for background work. When considering delegation, [`work-models`](../modules/omp/profiles/work/skills/work-models/SKILL.md) tells `ompw` to choose an included model or ACP worker for each assignment. You don't need to request a swarm or council. To approve another native model, add a role with its exact ID. Roles starting with `billed-` consume Cursor plan usage and may incur charges.
 
 - Stencil, TypeSafe, Anthropic, and Google AI Ultra are blocked, even if signed in. There is no cloud Spotlight or judge, so `find` is unavailable.
 - Failed requests never switch to another model. Web search uses the active model's provider.

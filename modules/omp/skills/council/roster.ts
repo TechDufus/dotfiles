@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
-const SOURCE = "~/.omp/agent/cabinets.yml";
 const CABINET_NAME = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
+const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 export const MEMBER_NAME = /^(?:omp(?:-[a-z0-9]+)*|agy)$/;
 
 export function nonEmpty(value: string | null | undefined): string | undefined {
@@ -13,12 +14,23 @@ export function nonEmptyList(value: string[] | null | undefined): string[] | und
 	return value && value.length > 0 ? value : undefined;
 }
 
+// A profile with its own roster also supplies the reviewers' logins. Other
+// profiles, such as qwen, use the default roster and logins.
+export function councilProfile(home: string): string | undefined {
+	const profile = process.env.OMP_PROFILE?.trim();
+	if (!profile || !PROFILE_NAME.test(profile)) return undefined;
+	return existsSync(join(home, ".omp", "profiles", profile, "agent", "cabinets.yml")) ? profile : undefined;
+}
+
 async function readRoster() {
 	const home = process.env.HOME;
-	if (!home || !isAbsolute(home)) throw new Error(`Cannot locate ${SOURCE}: HOME must be absolute.`);
+	if (!home || !isAbsolute(home)) throw new Error("Cannot locate cabinets.yml: HOME must be absolute.");
+	const profile = councilProfile(home);
+	const path = [".omp", ...(profile ? ["profiles", profile] : []), "agent", "cabinets.yml"];
+	const SOURCE = `~/${path.join("/")}`;
 	let data: unknown;
 	try {
-		data = Bun.YAML.parse(await readFile(join(home, ".omp", "agent", "cabinets.yml"), "utf8"));
+		data = Bun.YAML.parse(await readFile(join(home, ...path), "utf8"));
 	} catch {
 		throw new Error(`Cannot read or parse ${SOURCE}.`);
 	}

@@ -51,6 +51,7 @@
 "~/.local/bin/omp-grok" = { source = "bin/omp-grok" }
 "~/.local/bin/omp-muse" = { source = "bin/omp-muse" }
 "~/.local/bin/omp-gemini" = { source = "bin/omp-gemini" }
+"~/.local/bin/ompw" = { source = "bin/ompw" }
 
 "~/.omp/agent/AGENTS.md" = { source = "AGENTS.md" }
 
@@ -59,6 +60,23 @@
 "~/.omp/profiles/inkling/agent" = { permissions = "0700" }
 "~/.omp/profiles/inkling/agent/config.yml" = { source = "profiles/inkling/config.yml" }
 "~/.omp/profiles/inkling/agent/models.yml" = { source = "profiles/inkling/models.yml" }
+
+# Work profile (`ompw`): own logins, sessions and memory; shared config and guidance.
+"~/.omp/profiles/work/agent" = { permissions = "0700" }
+"~/.omp/profiles/work/agent/config.yml" = { source = "config.yml" }
+"~/.omp/profiles/work/agent/work.yml" = { source = "profiles/work/work.yml" }
+"~/.omp/profiles/work/agent/cabinets.yml" = { source = "profiles/work/cabinets.yml" }
+"~/.omp/profiles/work/agent/lsp.json" = { source = "lsp.json" }
+"~/.omp/profiles/work/agent/AGENTS.md" = { source = "AGENTS.md" }
+"~/.omp/profiles/work/agent/RULES.md" = { source = "RULES.md" }
+"~/.omp/profiles/work/agent/WATCHDOG.md" = { source = "WATCHDOG.md" }
+"~/.omp/profiles/work/agent/extensions" = { source = "extensions", mode = "symlink-each" }
+"~/.omp/profiles/work/agent/rules" = { source = "rules", mode = "symlink-each" }
+"~/.omp/profiles/work/agent/commands" = { source = "commands", mode = "symlink-each" }
+"~/.omp/profiles/work/agent/skills" = { source = "skills", mode = "symlink-each" }
+"~/.omp/profiles/work/agent/skills/work-models" = { source = "profiles/work/skills/work-models" }
+"~/.omp/profiles/work/agent/mcp.json/managed" = { source = "mcp-managed.json", merge = true, permissions = "0600" }
+"~/.omp/profiles/work/agent/mcp.json" = { permissions = "0600" }
 
 # mcp.json is a regular file (OAuth may store credentials in it), so it is merged, never linked.
 "~/.omp/agent/mcp.json/managed" = { source = "mcp-managed.json", merge = true, permissions = "0600" }

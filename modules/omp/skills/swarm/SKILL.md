@@ -18,7 +18,7 @@ Lead the whole request through verification. Every swarm is maximum effort: para
 
 Use native `task` for project tooling, local exploration and implementation. Add ACP workers where a particular profile, harness or independent perspective improves the result. Native-only, ACP-only and mixed waves are valid. Honor named assignments; report blocked requests rather than silently substituting.
 
-Before ACP dispatch, read `~/.omp/agent/cabinets.yml`. Use the named cabinet or its `default` as a pool. Explicit members MUST be rostered; respect any cabinet restriction. NEVER use personal profiles without explicit opt-in. Missing or invalid roster? Stop ACP dispatch, not independent native work.
+Before ACP dispatch, read the active profile's `cabinets.yml` (`~/.omp/profiles/$OMP_PROFILE/agent/`), else `~/.omp/agent/cabinets.yml`. Use the named cabinet or its `default` as a pool. Explicit members MUST be rostered; respect any cabinet restriction. NEVER use personal profiles without explicit opt-in. Missing or invalid roster? Stop ACP dispatch, not independent native work.
 
 Routing hints, not membership or fixed specialties:
 

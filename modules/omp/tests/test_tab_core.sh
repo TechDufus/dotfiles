@@ -15,8 +15,8 @@ export GIT_CONFIG_GLOBAL=/dev/null
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR TERN_PANE TERN_PANE_SOCKET TERN_WINDOW_KEY
 
 mkdir -p "$HOME/.local/bin" "$HOME/.omp/agent/overlays" "$scratch/repos"
-# Copy shipped omp-* wrappers into isolated HOME so wrapper discovery tests real files.
-cp "$repo_root/modules/omp/bin/"omp-* "$HOME/.local/bin/"
+# Copy shipped omp wrappers into isolated HOME so wrapper discovery tests real files.
+cp "$repo_root/modules/omp/bin/"omp-* "$repo_root/modules/omp/bin/ompw" "$HOME/.local/bin/"
 
 # Create a bare origin repo and a local clone with main branch for real Git freshness tests.
 git init -q --bare "$scratch/repos/origin.git"
@@ -144,6 +144,27 @@ const wrappers = discoverOmpWrappers(wrapperDir, home);
 assert.ok(wrappers.some(w => w.name === "omp-astra"), "should discover omp-astra");
 assert.ok(wrappers.some(w => w.name === "omp-claude-fable"), "should discover omp-claude-fable");
 assert.ok(wrappers.some(w => w.name === "omp-sol"), "should discover omp-sol");
+assert.ok(
+	wrappers.some(
+		w =>
+			w.name === "ompw"
+			&& w.profile === "work"
+			&& w.configs.length === 1
+			&& w.configs[0] === path.resolve(home, ".omp/profiles/work/agent/work.yml"),
+	),
+	"should discover ompw",
+);
+
+// Inherited work profile + work.yml matches ompw
+const inheritedWork = detectInheritedAgent({
+	argv: ["omp", "--profile", "work", "--config", `${home}/.omp/profiles/work/agent/work.yml`],
+	homeDir: home,
+	wrapperDir,
+	env: { HOME: home, OMP_PROFILE: "work" },
+});
+assert.equal(inheritedWork.command, "ompw");
+assert.deepEqual(inheritedWork.extraArgs, []);
+assert.equal(inheritedWork.inherited, true);
 
 // Direct process.argv inheritance matches omp-astra
 const inheritedAstra = detectInheritedAgent({
@@ -208,6 +229,13 @@ const ompSpec = resolveAgentSpec({ agent: "omp-astra", model: "opus:high" });
 assert.equal(
 	buildShellLaunchCommand(ompSpec, "/tmp/state/prompts/lane-2.md"),
 	`omp-astra --model opus --thinking high "$(cat /tmp/state/prompts/lane-2.md)"`,
+);
+
+const ompwSpec = resolveAgentSpec({ agent: "ompw", thinking: "high" });
+assert.equal(ompwSpec.kind, "omp");
+assert.equal(
+	buildShellLaunchCommand(ompwSpec, "/tmp/state/prompts/lane-2b.md"),
+	`ompw --thinking high "$(cat /tmp/state/prompts/lane-2b.md)"`,
 );
 
 const codexSpec = resolveAgentSpec({ agent: "codex", model: "gpt-5" });

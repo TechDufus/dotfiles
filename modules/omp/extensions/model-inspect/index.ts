@@ -8,6 +8,7 @@ import { getActiveProfile, getAgentDir, getProfileRootDir, resolveProfileEnv } f
 
 const COMMAND = "model-inspect";
 const INKLING = "omp-inkling";
+const WORK = "ompw";
 const BUILTIN_ROLES = [
 	"default", "smol", "slow", "vision", "plan", "commit", "tiny", "memory", "task", "advisor", "widget",
 	"image", "web", "speech", "dictation", "judge",
@@ -152,7 +153,7 @@ export default function modelInspect(pi: ExtensionAPI): void {
 				ctx.ui.notify("Managed OMP launcher inventory is unavailable.", "warning");
 				return;
 			}
-			const launchers = ["omp", ...managed, INKLING];
+			const launchers = ["omp", ...managed, WORK, INKLING];
 			if (selected && !launchers.includes(selected)) {
 				ctx.ui.notify(`Usage: /${COMMAND} [launcher]\nLaunchers: ${launchers.join(", ")}`, "warning");
 				return;
@@ -167,12 +168,16 @@ export default function modelInspect(pi: ExtensionAPI): void {
 						const models = join(home, ".omp", "profiles", "inkling", "agent", "models.yml");
 						if (!(await stat(models).catch(() => undefined))?.isFile()) return `${name}: unavailable (Inkling profile is not installed)`;
 						overlays = [join(dirname(models), "config.yml")];
+					} else if (name === WORK) {
+						const workOverlay = join(home, ".omp", "profiles", "work", "agent", "work.yml");
+						if (!(await stat(workOverlay).catch(() => undefined))?.isFile()) return `${name}: unavailable (work profile is not installed)`;
+						overlays = [workOverlay];
 					} else if (name !== "omp") {
 						const installed = await installedOverlays(name, home);
 						if (typeof installed === "string") return `${name}: ${installed}`;
 						overlays = installed;
 					}
-					const profile = name === INKLING ? "inkling" : resolveProfileEnv(process.env.OMP_PROFILE, process.env.PI_PROFILE);
+					const profile = name === INKLING ? "inkling" : name === WORK ? "work" : resolveProfileEnv(process.env.OMP_PROFILE, process.env.PI_PROFILE);
 					const dir = agentDir(profile);
 					let baseline = baseScopes.get(dir);
 					if (!baseline) {

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Work OMP. PI_CONFIG_FILES carries the work limits into omp-* commands started
+# from this session; --config lets new tabs detect and reuse this launcher.
+export PI_CONFIG_FILES="${HOME}/.omp/profiles/work/agent/work.yml"
+exec omp \
+  --profile work \
+  --config "${HOME}/.omp/profiles/work/agent/work.yml" \
+  "$@"

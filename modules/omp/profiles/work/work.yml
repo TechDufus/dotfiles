@@ -1,0 +1,59 @@
+---
+# Applied by `ompw` on top of the shared config.yml, above project settings.
+defaultThinkingLevel: xhigh
+modelRoles:
+  # Pinned: the model you talk to, its advisor, and background work.
+  # smol stays pinned: unset, it would inherit default.
+  default: openai-codex/gpt-6.3-astra
+  advisor: openai-codex/gpt-6.1-terra:medium
+  smol: openai-codex/gpt-6-luna:low
+  # Approved for `task` calls that name a model. Exact IDs only: globs approve
+  # nothing. The names are shown to the main model, so they state the cost.
+  included-sol: openai-codex/gpt-6.2-sol
+  included-grok: xai-oauth/grok-4.7
+  billed-cursor-grok: cursor/grok-4.7
+  billed-cursor-muse: cursor/muse-wonder-1.0
+  # Search through the active model's provider only.
+  web: web/hosted
+  judge: null
+enabledModels:
+  - openai-codex/*
+  - xai-oauth/*
+  - cursor/*
+task:
+  perCallModel: "on"
+advisor:
+  enabled: true
+# A failed request must never retry on a billed or non-work provider.
+retry:
+  modelFallback: false
+  fallbackChains:
+    default: []
+    smol: []
+    tiny: []
+    widget: []
+    memory: []
+    advisor: []
+    web: []
+    judge: []
+models:
+  noJudge: true
+  noSpotlight: true
+# Trim tool output locally.
+spotlight:
+  experiment:
+    enabled: true
+    holdout: 0
+    scoreFree: 1
+# Arrays replace: repeat the shared list, then block the non-work providers.
+disabledProviders:
+  - claude
+  - claude-plugins
+  - codex
+  - opencode
+  - amazon-bedrock
+  - ollama
+  - stencil
+  - typesafe
+  - anthropic
+  - google-ai-ultra

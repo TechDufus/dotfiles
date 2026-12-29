@@ -51,6 +51,18 @@ MISE_TASK_RUN_AUTO_INSTALL=false MISE_AUTO_ENV=true mise run bootstrap:omp
 
 Start a new OMP session after installation, then invoke Impeccable with `/skill:impeccable critique the settings page` or another subcommand. Installation is user-wide; `init` and `document` create project-specific `PRODUCT.md` and `DESIGN.md` context only when requested. The bootstrap does not enable Impeccable hooks or live mode.
 
+### Work: `ompw`
+
+`ompw` runs a separate `work` profile (`~/.omp/profiles/work/agent`) with its own sign-ins, sessions, and memory. It shares the base config, rules, commands, extensions, and skills. On a new machine, run `ompw`, then `/login` for OpenAI Codex, xAI, and Cursor with work accounts. Sign in to `agy` separately.
+
+[`work.yml`](../modules/omp/profiles/work/work.yml) pins the chat model, advisor, and background model. For other work, the chat model picks from the approved models named in that file, guided by the [`work-models` skill](../modules/omp/profiles/work/skills/work-models/SKILL.md). To approve another model, add a role with its exact ID. Role names starting with `billed-` cost money per token.
+
+- Stencil, TypeSafe, Anthropic, and Google AI Ultra are blocked, even if signed in. There is no cloud Spotlight or judge, so `find` is unavailable.
+- Failed requests never switch to another model. Web search uses the active model's provider.
+- MCP servers and web fetches still reach outside services.
+- Talk to another model with `ompw --model openai-codex/gpt-6.2-sol:max`.
+- `/council` uses the [work roster](../modules/omp/profiles/work/cabinets.yml) and work sign-ins. Its default has no Cursor members; ask for the `cursor` cabinet by name.
+
 ### Shared maintainer guidance
 
 The module links global guidance that applies in every repository. Project files override it: a repo's `.omp/commands/<name>.md` replaces the global command of the same name, and repo facts belong in that repo's `AGENTS.md` and `.omp/`. `/skill:repo-doctrine` writes those project files from the repo's own evidence.
@@ -133,7 +145,7 @@ The [swarm skill](../modules/omp/skills/swarm/SKILL.md) tracks ACP assignments a
 
 ### Council
 
-Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`. OMP reads it before each user prompt and again at dispatch. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.
+Edit [`cabinets.yml`](../modules/omp/cabinets.yml) for **who reviews** and the [council skill](../modules/omp/skills/council/SKILL.md) for **how they review**. The roster is linked at `~/.omp/agent/cabinets.yml`; a named profile with its own `cabinets.yml`, such as `work`, uses that roster and its own sign-ins. OMP reads it before each user prompt and again at dispatch. Roster changes need no restart. A missing or invalid file disables reviews; a project's roster cannot add recipients.
 
 - `/council` — invoke the native skill in the composer. With no arguments, it reviews tracked changes against `HEAD` with the default cabinet.
 - `/council list` — ask the skill for the current roster without starting a review.

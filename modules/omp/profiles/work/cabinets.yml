@@ -1,0 +1,5 @@
+default: core
+cabinets:
+  core: [omp-astra, omp-sol, agy]
+  # Billed per token through Cursor. Ask for this one by name.
+  cursor: [omp-grok, omp-muse]

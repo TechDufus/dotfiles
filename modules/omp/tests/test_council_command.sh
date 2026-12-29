@@ -56,6 +56,18 @@ for (const text of ["/skill:council review", "/councillor", "/council/topic", "e
   assert.equal(await hooks.get("input")({ text }), undefined, `must not rewrite ${text}`);
 }
 
+// The work profile brings its own roster; a profile without one keeps the default.
+const work = join(home, ".omp", "profiles", "work", "agent");
+await mkdir(work, { recursive: true });
+await writeFile(join(work, "cabinets.yml"), "default: core\ncabinets: {core: [omp-astra, agy]}\n");
+process.env.OMP_PROFILE = "work";
+assert.match(await prompt(), /core.*default.*omp-astra, agy/);
+for (const profile of ["qwen", "../../repo", ""]) {
+  process.env.OMP_PROFILE = profile;
+  assert.match(await prompt(), /other.*default.*omp-sol/, `profile ${JSON.stringify(profile)} must use the default roster`);
+}
+delete process.env.OMP_PROFILE;
+
 for (const invalid of [
   "default: missing\ncabinets: {deep: [omp]}\n",
   "default: deep\ncabinets: {deep: []}\n",

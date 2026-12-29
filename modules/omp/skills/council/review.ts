@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import { findOnPath, gitRoot, searchPath } from "./executables";
 import { PACKET_LIMIT } from "./packet";
-import { MEMBER_NAME } from "./roster";
+import { councilProfile, MEMBER_NAME } from "./roster";
 import type { ReviewWorkspace } from "./workspace";
 import prReviewRules from "../review-triage/PR-REVIEW.md" with { type: "text" };
 import simplifyRules from "../simplify/SIMPLIFY.md" with { type: "text" };
@@ -468,8 +468,9 @@ export async function runReviewer(
       if (!configs) return { error: `Check the model overlays for ${member} in ~/.omp/agent/overlays.` };
       const overlay = join(tempRoot, "reviewer.yml");
       await writeFile(overlay, JSON.stringify(REVIEW_SETTINGS), { mode: 0o600 });
+      const profile = councilProfile(home);
       agent = [
-        executable, ...configs, "--mode", "acp", "--model", "@default", "--no-session",
+        executable, ...(profile ? ["--profile", profile] : []), ...configs, "--mode", "acp", "--model", "@default", "--no-session",
         "--session-dir", join(tempRoot, "session"), "--config", overlay,
         "--no-tools", "--no-extensions", "--no-context-files", "--no-rules", "--no-skills",
         "--no-lsp", "--no-pty", "--no-title", "--no-judge", "--no-spotlight", "--offline", "--no-prewalk",

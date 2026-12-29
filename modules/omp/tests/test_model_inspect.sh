@@ -24,8 +24,9 @@ const cwd = join(root, "work");
 const agent = join(home, ".omp", "agent");
 const install = join(home, ".local", "bin");
 const inkling = join(home, ".omp", "profiles", "inkling", "agent");
+const work = join(home, ".omp", "profiles", "work", "agent");
 const extension = join(agent, "extensions", "model-inspect");
-await Promise.all([join(agent, "overlays"), extension, install, inkling, join(cwd, ".omp")]
+await Promise.all([join(agent, "overlays"), extension, install, inkling, work, join(cwd, ".omp")]
   .map(dir => mkdir(dir, { recursive: true })));
 await symlink(join(module, "extensions", "model-inspect", "index.ts"), join(extension, "index.ts"), "file");
 for (const name of await readdir(join(module, "bin"))) {
@@ -61,6 +62,8 @@ const profileConfig = join(inkling, "config.yml");
 const profileYaml = "modelRoles: { default: fixture/profile, plan: fixture/profile, judge: typesafe/jev-latest }\n";
 await writeFile(profileConfig, profileYaml);
 await writeFile(join(inkling, "models.yml"), "providers: {}\n");
+await writeFile(join(work, "config.yml"), globalYaml);
+await writeFile(join(work, "work.yml"), "modelRoles: { default: fixture/astra, smol: fixture/sol:low, included-sol: fixture/sol, judge: null }\n");
 const chatProvider = (ids: string[]) => ({
   baseUrl: "http://127.0.0.1:1/v1", auth: "none", api: "openai-completions",
   models: ids.map(id => ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 12000, maxTokens: 1000 })),
@@ -175,6 +178,13 @@ await withSession(cwd, {
   assert.match(profile, /task: fixture\/project \[project; inherited; missing from offline catalog/);
   assert.doesNotMatch(profile, /extra:|not-defined/);
 
+  const workReport = launcher(report, "ompw");
+  assert.match(workReport, /work profile; bundled only catalog/);
+  assert.match(workReport, /work\.yml/);
+  assert.match(workReport, /default: fixture\/astra \[overlay override; missing from offline catalog: fixture\/astra\]/);
+  assert.match(workReport, /included-sol: fixture\/sol \[overlay override; missing from offline catalog: fixture\/sol\]/);
+  assert.match(workReport, /judge: OMP default \[overlay cleared\]/);
+
   await writeFile(join(agent, "overlays", "claude-fable.yml"), "modelRoles: { default: fixture/changed }\n");
   const only = (await request("prompt", { message: "/model-inspect omp-claude-fable" })).message!;
   assert.match(launcher(only, "omp-claude-fable"), /default: fixture\/changed/);
@@ -184,6 +194,7 @@ await withSession(cwd, {
   assert.equal(await readFile(config, "utf8"), globalYaml);
   assert.equal(await readFile(project, "utf8"), projectYaml);
   assert.deepEqual((await readdir(inkling)).sort(), ["config.yml", "models.yml"], "inspection does not start or initialize the named profile");
+  assert.deepEqual((await readdir(work)).sort(), ["config.yml", "work.yml"], "inspection does not start or initialize the work profile");
 });
 console.log("Offline OMP model inspection passed: overlay order, inheritance, profiles, references, and read-only command dispatch");
 

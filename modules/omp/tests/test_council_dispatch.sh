@@ -304,6 +304,25 @@ if (member === "omp-cancel") {
   assert.deepEqual(reports[0].usage, { input: 1500, output: 320, totalTokens: 1820, cacheRead: 0, cacheWrite: 0 });
   assert.equal(reports[0].cost, 0.05);
 
+  // Reviewers use the logins of the profile that supplied the roster, and no other.
+  const launch = (member: string) => {
+    const { args } = JSON.parse(readFileSync(join(fixture, `${member}.json`), "utf8"));
+    return args[args.indexOf("--agent") + 1];
+  };
+  assert.doesNotMatch(launch("omp-astra"), /"--profile"/);
+  const workAgent = join(home, ".omp", "profiles", "work", "agent");
+  mkdirSync(workAgent, { recursive: true });
+  writeFileSync(join(workAgent, "cabinets.yml"), "default: core\ncabinets: {core: [omp-astra]}\n");
+  const plain = readFileSync(join(fixture, "omp-astra.json"));
+  process.env.OMP_PROFILE = "work";
+  assert.match((await runReviewer("omp-astra", expectedBytes, { signal })).report, /omp-astra completed/);
+  assert.match(launch("omp-astra"), /omp" "--profile" "work" "--config"/);
+  process.env.OMP_PROFILE = "qwen";
+  assert.match((await runReviewer("omp-astra", expectedBytes, { signal })).report, /omp-astra completed/);
+  assert.doesNotMatch(launch("omp-astra"), /"--profile"/);
+  delete process.env.OMP_PROFILE;
+  writeFileSync(join(fixture, "omp-astra.json"), plain);
+
   const prRules = readFileSync(new URL("../review-triage/PR-REVIEW.md", entry), "utf8").trim();
   const simplifyRules = readFileSync(new URL("../simplify/SIMPLIFY.md", entry), "utf8").trim();
   const record = (member: string) => JSON.parse(readFileSync(join(fixture, `${member}.json`), "utf8"));

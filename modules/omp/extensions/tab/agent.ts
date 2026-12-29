@@ -24,7 +24,7 @@ export interface DetectAgentInput {
 
 export function classifyAgentKind(command: string): AgentKind {
 	const base = path.basename(command);
-	if (base === "omp" || base.startsWith("omp-")) return "omp";
+	if (base === "omp" || base === "ompw" || base.startsWith("omp-")) return "omp";
 	if (base === "agy") return "agy";
 	if (base === "claude") return "claude";
 	if (base === "codex") return "codex";
@@ -122,7 +122,7 @@ export function discoverOmpWrappers(wrapperDir: string, homeDir: string): Wrappe
 	}
 	const wrappers: WrapperDefinition[] = [];
 	for (const name of entries.sort()) {
-		if (!name.startsWith("omp-")) continue;
+		if (name !== "ompw" && !name.startsWith("omp-")) continue;
 		const full = path.join(wrapperDir, name);
 		let content: string;
 		try {

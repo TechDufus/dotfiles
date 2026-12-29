@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a command on a pseudo-terminal and print the screen a person would be left with.
 
-    tty_screen.py [--cols N] [--rows N] [--interrupt-at TEXT] -- command [args...]
+    tty_screen.py [--cols N] [--rows N] [--interrupt-at TEXT] [--raw] -- command [args...]
 
 Escape sequences are replayed, not stripped, so rows an animation forgot to erase show up.
 --interrupt-at presses Ctrl-C once TEXT has been drawn. A sequence the replay does not know is
@@ -104,6 +104,7 @@ def main() -> int:
     parser.add_argument("--cols", type=int, default=80)
     parser.add_argument("--rows", type=int, default=24)
     parser.add_argument("--interrupt-at", default="")
+    parser.add_argument("--raw", action="store_true", help="emit the original frames instead of the settled screen")
     parser.add_argument("command", nargs="+")
     opts = parser.parse_args()
 
@@ -112,7 +113,7 @@ def main() -> int:
         # Size the terminal before the command can read it.
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", opts.rows, opts.cols, 0, 0))
         os.execvp(opts.command[0], opts.command)
-    raw, trigger = b"", opts.interrupt_at.encode()
+    raw, trigger = bytearray(), opts.interrupt_at.encode()
     while True:
         try:
             chunk = os.read(fd, 65536)
@@ -128,8 +129,11 @@ def main() -> int:
 
     screen = Screen(opts.cols, opts.rows)
     screen.feed(raw.decode("utf-8", "replace"))
-    sys.stdout.reconfigure(encoding="utf-8")
-    print(screen.text())
+    if opts.raw:
+        sys.stdout.buffer.write(raw)
+    else:
+        sys.stdout.reconfigure(encoding="utf-8")
+        print(screen.text())
     if not (screen.cursor and screen.wrap):
         raise SystemExit("tty_screen: the terminal was left with a hidden cursor or no wrapping")
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)

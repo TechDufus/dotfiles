@@ -32,7 +32,7 @@ PLAN=(packages system dotfiles shell tools modules)
 FIT="" ROW="" FMT="" DETAIL="" RESULT="" EXTRA=() WARNS=() INFOS=() TASK_TOTAL=0 COLS=80 HOST="" SHELL_STATE="" STRIPPED=""
 # Footer rule as progress bar: FILL glides to TARGET (both in 1/1000 of the width BAR_W).
 BAR="" BAR_W=0 FILL=0 TARGET=0 FOOT="" NOTE="" EL="" TICK=0 SHADE=() DIM=5
-HELD=0 ROWS=0
+HELD=0 ROWS=0 RENDERER="" HELPER=""
 RST="" BOLD="" C_TEXT="" C_SUB="" C_OVR="" C_SURF="" C_MAUVE="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED="" C_PEACH=""
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 
@@ -706,7 +706,7 @@ plan_stages() {
 aim_bar() { # aim_bar <n>: TARGET = n/1000 into the running stage; mirrored to the terminal tab
   local was=$TARGET
   TARGET=$(((STAGE_INDEX * 1000 + $1) / ${#PLAN[@]}))
-  [ "$TARGET" = "$was" ] || osc "1;$((TARGET / 10))"
+  [ "$TARGET" = "$was" ] || [ -n "$HELPER" ] || osc "1;$((TARGET / 10))"
 }
 
 enter_stage() { # enter_stage <stage>: only ever forward; mise can return to an earlier section
@@ -758,10 +758,10 @@ draw_bar() {
   BAR+=$RST
 }
 
-# draw_footer <live|ok|fail> <tick> <color> <glyph> <label> <position> <elapsed> -> FOOT (4 lines)
+# draw_footer <live|template|ok|fail> <tick> <color> <glyph> <label> <position> <elapsed> -> FOOT (4 lines)
 draw_footer() {
   local pad=""
-  draw_bar "$1" "$2"
+  if [ "$1" = template ]; then BAR=$'\037'; else draw_bar "$1" "$2"; fi
   [ -z "$7" ] || printf -v pad '%*s' $((RIGHT - 9 - ${#5} - ${#6} - ${#7})) ''
   printf -v FOOT '%s\n  %s%s\n    %s%s%s %s%s%s %s%s%s%s%s\n    %s%s%s' "$EL" "$BAR" "$EL" \
     "$3" "$4" "$RST" "$BOLD$C_TEXT" "$5" "$RST" "$C_OVR" "$6" "$pad" "$7" "$RST$EL" "$C_OVR" "$NOTE" "$RST"
@@ -771,21 +771,55 @@ draw_footer() {
 # wrapping, a terminal narrower than the layout clips a frame instead of scrolling it away.
 paint() { printf '\033[?2026h\033[?7l\r%s\033[J\033[%sA\r\033[?7h\033[?2026l' "$2" "$1"; }
 
+# Perl owns the terminal only while a spinner is running. Open the pipe after launching
+# CHILD so it cannot inherit the writer. Keeping a read end in bash prevents SIGPIPE if
+# Perl exits between the liveness check and the write (including on macOS bash 3.2).
+ui_start() {
+  exec 9<>"$INFO/frames" || { RENDERER=""; return; }
+  perl "$RENDERER" "$BAR_W" "$FILL" "$C_SURF" "$RST" "${SHADE[@]}" "${FRAMES[@]}" <"$INFO/frames" 9>&- 2>/dev/null &
+  HELPER=$!
+}
+
+ui_stop() { # EOF, then reap before printing a settled row, prompt or footer.
+  [ -n "$HELPER" ] || return 0
+  exec 9>&-
+  wait "$HELPER" 2>/dev/null || RENDERER=""
+  HELPER=""
+  # Never replay the completed stage's progress on handoff to bash or the next spinner.
+  [ "$FILL" -ge "$TARGET" ] || FILL=$TARGET
+}
+
 live_frame() { # live_frame <label> <detail>
-  local verb=converging position=""
+  local verb=converging position="" glyph=${FRAMES[$((TICK / 2 % 10))]}
+  if [ -n "$RENDERER" ]; then
+    if [ -z "$HELPER" ]; then
+      ui_start
+    elif ! kill -0 "$HELPER" 2>/dev/null; then
+      ui_stop
+      RENDERER=""
+    fi
+  fi
+  [ -z "$HELPER" ] || glyph=$'\037'
   [ "$DRY" = 0 ] || verb=previewing
   [ -z "$CUR_STAGE" ] || position="$((STAGE_INDEX + 1)) of ${#PLAN[@]}"
   now_ms
   fmt_time $((NOW - T0))
-  stage_row "$C_MAUVE" "${FRAMES[$((TICK / 2 % 10))]}" "$1" "$2" "$FMT"
+  stage_row "$C_MAUVE" "$glyph" "$1" "$2" "$FMT"
   fmt_time $((NOW - RUN_T0))
-  glide 4
-  draw_footer live "$TICK" "$C_MAUVE" ◆ "$verb" "$position" "$FMT"
-  paint 4 "$ROW$EL"$'\n'"$FOOT"
+  if [ -n "$HELPER" ]; then
+    # Each template has one slot (US); NUL ends a field even when text contains newlines.
+    draw_footer template 0 "$C_MAUVE" ◆ "$verb" "$position" "$FMT"
+    printf '%s %s\n%s\0%s\0' "$TARGET" "$(((STAGE_INDEX + 1) * BAR_W / ${#PLAN[@]}))" "$ROW$EL" "$FOOT" >&9
+  else
+    glide 4
+    draw_footer live "$TICK" "$C_MAUVE" ◆ "$verb" "$position" "$FMT"
+    paint 4 "$ROW$EL"$'\n'"$FOOT"
+  fi
   TICK=$((TICK + 1))
 }
 
 live_clear() { # hand the terminal back: erase the region, show the cursor
+  ui_stop
   [ "$ANIM" = 0 ] || printf '\033[?2026l\033[?7h\r\033[J\033[?25h'
 }
 
@@ -922,6 +956,7 @@ spin() { # spin <label> <detail>: animate until CHILD exits; no-op without a ter
     live_frame "$1" "$2"
     sleep 0.05
   done
+  ui_stop
 }
 
 # scan_log <final>: advance LOG_SCAN across complete lines in $LOG, closing finished stages
@@ -943,6 +978,7 @@ scan_log() {
         stage_for_header "${clean#mise bootstrap: }"
         if [ -n "$MAPPED_STAGE" ] && [ "$MAPPED_STAGE" != "$CUR_STAGE" ]; then
           if [ -n "$CUR_STAGE" ]; then
+            ui_stop
             STAGE_END=$((lineno - 1))
             now_ms
             fmt_time $((NOW - T0))
@@ -956,13 +992,15 @@ scan_log() {
         fi
         ;;
     esac
-  done < <(sed -n "$((LOG_SCAN + 1)),${total}p" "$LOG" | strip_ansi)
+  # This producer may still be writing when a stage transition waits for renderer EOF.
+  done < <(exec 9>&-; sed -n "$((LOG_SCAN + 1)),${total}p" "$LOG" | strip_ansi)
   LOG_SCAN=$total
 }
 
 spin_bootstrap() { # animate live stage rows while a single 'mise bootstrap' runs
   [ "$ANIM" = 1 ] || return 0
   local shown=""
+  TICK=0
   DETAIL=starting
   printf '\033[?25l'
   while kill -0 "$CHILD" 2>/dev/null; do
@@ -975,6 +1013,7 @@ spin_bootstrap() { # animate live stage rows while a single 'mise bootstrap' run
     live_frame "${CUR_STAGE:-bootstrap}" "$DETAIL"
     sleep 0.05
   done
+  ui_stop
 }
 
 # The user part runs `chsh -s`, which may ask for a password. Inspect its state so we can
@@ -1023,9 +1062,11 @@ add_info() { INFOS+=("$1"$'\t'"$2"); }
 
 # gather_info: at most two read-only mise queries in parallel for counts/tasks (cosmetic; may fail)
 gather_info() {
-  INFO=$STATE_DIR/info
-  rm -rf "$INFO"
-  mkdir -p "$INFO"
+  INFO=$(mktemp -d "$STATE_DIR/info.XXXXXX") || die "cannot create scratch directory"
+  if [ "$ANIM" = 1 ] && [ -r "$DOTFILES_DIR/lib/dotfiles-ui.pl" ] && command -v perl >/dev/null 2>&1 &&
+    mkfifo "$INFO/frames" 2>/dev/null; then
+    RENDERER=$DOTFILES_DIR/lib/dotfiles-ui.pl
+  fi
   (
     mise_in_context tasks ls --name-only ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} >"$INFO/tasks" 2>/dev/null &
     if [ "$DRY" = 0 ] && command -v jq >/dev/null 2>&1; then
@@ -1332,6 +1373,7 @@ kill_tree() { # kill_tree <pid>: the process and everything below it, children f
 ui_cleanup() {
   [ -z "$CHILD" ] || kill_tree "$CHILD"
   [ -z "$SUDO_PID" ] || kill "$SUDO_PID" 2>/dev/null || true
+  ui_stop
   if [ "$ANIM" = 1 ]; then
     printf '\033[?25h'
     osc "0"

@@ -47,7 +47,11 @@ if [ -n "${MISE_CONFIG_DIR:-}" ]; then
   cat "$MISE_CONFIG_DIR/miserc.local.toml" >"$MISE_PROFILE_FILE"
 fi
 case "$1 $2" in
-  "tasks ls") printf 'bootstrap\nbootstrap:alpha\nbootstrap:beta\nbootstrap:secrets\ntest:base\n'; exit 0 ;;
+  "tasks ls")
+    [ -z "${STUB_TASK_SLEEP:-}" ] || sleep "$STUB_TASK_SLEEP"
+    printf 'bootstrap\nbootstrap:alpha\nbootstrap:beta\nbootstrap:secrets\ntest:base\n'
+    exit 0
+    ;;
   "bootstrap status")
     if [ -n "${STUB_STATUS_JSON+x}" ]; then
       echo "$STUB_STATUS_JSON"
@@ -274,9 +278,10 @@ expect_contains() { case $1 in *"$2"*) ;; *) fail "$3: '$2' not in '$1'" ;; esac
 init_repo() { # init_repo <dir>: repo with one commit (incl. modules/base/mise.toml), no upstream
   git init -q -b main "$1"
   echo one >"$1/f"
-  mkdir -p "$1/modules/base"
+  mkdir -p "$1/modules/base" "$1/lib"
   printf 'min_version = "2026.12.0"\n\n[tasks.bootstrap]\nrun = "true"\n' >"$1/modules/base/mise.toml"
-  git -C "$1" add f modules
+  cp "$HERE/../../../lib/dotfiles-ui.pl" "$1/lib/"
+  git -C "$1" add f modules lib
   gitc -C "$1" commit -q -m one
 }
 
@@ -1134,6 +1139,8 @@ settled() {
 tty_case() { # tty_case <name> <columns>x<rows> [run_df words]
   local name=$1 cols=${2%x*} rows=${2#*x} want want_rc
   shift 2
+  # The log path isn't truncated. Keep it home-relative even under macOS's long TMPDIR.
+  set -- XDG_STATE_HOME="$HOME/.local/state" "$@"
   ui_case "$name-unanimated" COLUMNS="$cols" "$@"
   want=$(settled "$OUT") want_rc=$RC
   RUNNER=("$HERE/tty_screen.py" --cols "$cols" --rows "$rows" --)
@@ -1148,29 +1155,44 @@ if command -v python3 >/dev/null 2>&1; then
   tty_case tty-short 80x14 "STUB_MODULES_OUT=$MODULES_OUT" "STUB_STATUS_JSON=$STATUS"
   tty_case tty-dry-run 80x40 --dry-run
   tty_case tty-failure 80x40 STUB_FAIL_STAGE=system
-  # The log path is never cut, so give it one that fits.
-  tty_case tty-narrow 46x40 "STUB_MODULES_OUT=$MODULES_OUT" XDG_STATE_HOME="$HOME/.local/state"
+  tty_case tty-narrow 46x40 "STUB_MODULES_OUT=$MODULES_OUT"
+
+  tty_case tty-chsh 80x40 STUB_SHELL_STATE=differs --only user,tools
+
+  # A broken optional runtime must not take down the wrapper, change its settled
+  # screen, or lose the live spinner while the child is still busy.
+  mkdir "$T/broken"
+  printf '#!/bin/sh\nexit 2\n' >"$T/broken/perl"
+  chmod +x "$T/broken/perl"
+  tty_case tty-fallback 80x40 "PATH=$T/broken:$T/stub:$ORIG_PATH" --only tools
+
+  # Inspect the live region, not just the rows left after it was erased. For a
+  # single stage at 0% the half-cell pulse distinguishes Perl from the bash fallback.
+  for runtime in normal broken; do
+    path=$T/stub:$ORIG_PATH
+    if [ "$runtime" = broken ]; then path=$T/broken:$path; fi
+    RUNNER=("$HERE/tty_screen.py" --raw --cols 46 --rows 40 --)
+    ui_case "tty-live-$runtime" "PATH=$path" TERM=xterm-256color NO_COLOR=1 STUB_TASK_SLEEP=0.4 STUB_STAGE_SLEEP=0.7 \
+      XDG_STATE_HOME="$HOME/.local/state" --only tools
+    RUNNER=()
+    expect_rc 0
+    if ! python3 -c '
+import re, sys
+raw = sys.stdin.buffer.read().decode()
+assert not re.search(r"\033\[[0-9;]*m", raw), "color escapes despite NO_COLOR"
+frames = re.findall(r"\033\[\?7l\r(.*?)\033\[J\033\[4A", raw, re.S)
+rows = [frame.replace("\033[K", "").splitlines() for frame in frames]
+assert any("checking   reading machine …" in row[0] for row in rows), "checking detail lost"
+live = [row for row in rows if "tools " in row[0]]
+assert len({row[0][4] for row in live}) > 1, "spinner did not advance"
+assert all(re.match(r"    [\u2800-\u28ff] tools ", row[0]) for row in live), "spinner misplaced"
+assert all(len(row[0]) == 42 and len(row[2]) == 44 and "1 of 1" in row[3] for row in live), "narrow layout"
+assert any("╾" in row[2] for row in live) == (sys.argv[1] == "normal" and bool(sys.argv[2])), "live half-cell pulse"
+' "$runtime" "$(command -v perl || true)" <<<"$OUT"; then fail "live frame layout or motion"; fi
+  done
 
   # Header box renders once in the static full-strength mauve -> blue gradient with no border repaints.
-  RUNNER=(python3 -c '
-import fcntl, os, pty, struct, sys, termios
-pid, fd = pty.fork()
-if pid == 0:
-    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 80, 0, 0))
-    os.execvp(sys.argv[1], sys.argv[1:])
-raw = bytearray()
-while True:
-    try:
-        chunk = os.read(fd, 65536)
-    except OSError:
-        break
-    if not chunk:
-        break
-    raw.extend(chunk)
-_, status = os.waitpid(pid, 0)
-sys.stdout.buffer.write(raw)
-sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))
-')
+  RUNNER=("$HERE/tty_screen.py" --raw --cols 80 --rows 40 --)
   ui_case tty-static-header TERM=xterm-256color STUB_STAGE_SLEEP=0.2
   RUNNER=()
   expect_rc 0
@@ -1191,7 +1213,7 @@ sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(s
 [ -z "${HOOK_ASKS:-}" ] || printf '%s\n%s\n' "$HOOK_ASKS" "$HOOK_ASKS" >/dev/tty
 EOF
     chmod +x "$DOTFILES_DIR/.git/hooks/post-merge"
-    run_df DOTFILES_PROFILE=omarchy DOTFILES_UI=1 "$@"
+    run_df DOTFILES_PROFILE=omarchy DOTFILES_UI=1 XDG_STATE_HOME="$HOME/.local/state" "$@"
   }
   pull_case tty-pull-unanimated COLUMNS=80
   expect_contains "$OUT" "pulled 1 commit" "pull row"
@@ -1206,11 +1228,11 @@ EOF
 
   # sudo's conversation is erased once it succeeds, and the header box above it stays whole.
   if [ "$(id -u)" -ne 0 ]; then
-    ui_case tty-sudo-unanimated COLUMNS=80 STUB_SUDO_N=1
+    ui_case tty-sudo-unanimated COLUMNS=80 STUB_SUDO_N=1 XDG_STATE_HOME="$HOME/.local/state"
     want=$(settled "$OUT")
     for size in 40 24; do
       RUNNER=("$HERE/tty_screen.py" --cols 80 --rows "$size" --)
-      ui_case "tty-sudo-$size" TERM=xterm-256color STUB_STAGE_SLEEP=0.2 STUB_SUDO_N=1 \
+      ui_case "tty-sudo-$size" TERM=xterm-256color STUB_STAGE_SLEEP=0.2 STUB_SUDO_N=1 XDG_STATE_HOME="$HOME/.local/state" \
         'STUB_SUDO_SAYS=[sudo] password: \nSorry, try again.\n[sudo] password: \n'
       RUNNER=()
       expect_eq "$(settled "$OUT")" "${want/→ sudo password needed for system changes/✓ sudo authenticated}" "screen after sudo"

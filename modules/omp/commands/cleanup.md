@@ -45,7 +45,7 @@ The bar: you can name the win in one sentence. For example, a whole duplicate im
 
 ## 4. Verify
 
-The repo's static check (typecheck, lint, build), then the tests of the touched area only. Once both are green, make one local commit per `skill://commit`.
+The repo's static check (typecheck, lint, build), then the tests of the touched area only. Once both are green, make one local commit containing only this cleanup.
 
 ## 5. Report
 

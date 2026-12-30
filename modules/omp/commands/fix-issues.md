@@ -46,7 +46,7 @@ Move the repro test into the checkout and remove it from the main tree.
 - Fix only the reported bug, not nearby smells.
 
 ### e. Commit (never push)
-One commit per `skill://commit`, in the repo's message convention, with the root cause and fix in the body and `Fixes #<N>` as the last line.
+Make one local commit per issue in the repo's message convention, with the root cause and fix in the body and `Fixes #<N>` as the last line.
 
 ### f. Report
 ```

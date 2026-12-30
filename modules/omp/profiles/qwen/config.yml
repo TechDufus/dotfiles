@@ -4,14 +4,25 @@ modelRoles:
   slow: moriarty/local-qwen4-35b-a3b
   judge: moriarty/local-qwen4-35b-a3b
 retry:
+  modelFallback: false
   fallbackChains:
     judge: []
 enabledModels:
   - moriarty/local-qwen4-35b-a3b
 models:
-  # Airgap: never route judge calls off the session's local provider.
+  offline: true
   noSpotlight: true
   noJudge: true
+images:
+  describeForTextModels: false
+  questionRouting: active
+providers:
+  webKeyless: false
+media:
+  enabled: false
+dev:
+  autoqa: false
+  autoqaConsent: denied
 spotlight:
   experiment:
     enabled: true

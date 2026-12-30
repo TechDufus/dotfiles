@@ -28,7 +28,9 @@ Plain `omp` uses Stencil (`/login` → Stencil). Its chat picker is scoped to `s
 
 The plan wrappers use `typesafe/jev-latest` directly. `find` can send search terms and code excerpts to the judge. There is no automatic fallback to another judge provider.
 
-`omp-qwen` runs `local-qwen4-35b-a3b` on Moriarty's OpenAI-compatible server. It uses a separate profile for sessions and sign-ins. Its chat and judge settings take precedence over project settings, and judge calls stay on the active provider. No TypeSafe login is needed.
+`omp-qwen` runs `local-qwen4-35b-a3b` on Moriarty's OpenAI-compatible server. It uses a separate profile for sessions and sign-ins. Its chat and judge settings take precedence over project settings. Auxiliary model requests stay on Moriarty, and retries don't switch models. No TypeSafe login is needed.
+
+Qwen is text-only. OMP won't send attachments to another model for descriptions. Image questions and recording transcripts fail if the active model can't handle them. Keyless web services, media generation and automatic QA reports are off. This isn't a network sandbox: shell commands, MCP servers and direct URL fetches can still reach external services.
 
 OMP trims tool output locally across plans. Only an active `stencil` model can use cloud Spotlight for `find` filename ranking or context compaction. Other providers use the judge for filename ranking.
 

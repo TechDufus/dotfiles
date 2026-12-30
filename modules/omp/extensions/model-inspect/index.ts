@@ -7,7 +7,7 @@ import { type ExtensionAPI, type ModelRegistry, Settings } from "@oh-my-pi/pi-co
 import { getActiveProfile, getAgentDir, getProfileRootDir, resolveProfileEnv } from "@oh-my-pi/pi-utils";
 
 const COMMAND = "model-inspect";
-const QWEN = "omp-qwen";
+const LOCAL = "omp-local";
 const WORK = "ompw";
 const BUILTIN_ROLES = [
 	"default", "smol", "slow", "vision", "plan", "commit", "tiny", "memory", "task", "advisor", "widget",
@@ -48,8 +48,8 @@ function agentDir(profile: string | undefined): string {
 	return join(getProfileRootDir(profile), "agent");
 }
 
-async function scope(cwd: string, dir: string, configFiles: string[]): Promise<Scope> {
-	const modelRoles = Object.fromEntries(Object.entries(ROLE_ENV).flatMap(([role, variable]) => {
+async function scope(cwd: string, dir: string, configFiles: string[], local = false): Promise<Scope> {
+	const modelRoles = local ? {} : Object.fromEntries(Object.entries(ROLE_ENV).flatMap(([role, variable]) => {
 		const selector = process.env[variable];
 		return selector ? [[role, selector]] : [];
 	}));
@@ -113,6 +113,10 @@ function report(name: string, profile: string | undefined, resolved: Scope, base
 	const defaults: string[] = [];
 	for (const role of new Set([...BUILTIN_ROLES, ...roles.keys(), ...base.roles.keys()])) {
 		if (!ROLE_NAME.test(role)) continue;
+		if (name === LOCAL && role === "default") {
+			lines.push("  default: moriarty/<discovered at launch>");
+			continue;
+		}
 		const selector = roles.get(role);
 		const source = settings.getModelRoleProvenance(role);
 		if (!selector && source === "default") {
@@ -153,7 +157,7 @@ export default function modelInspect(pi: ExtensionAPI): void {
 				ctx.ui.notify("Managed OMP launcher inventory is unavailable.", "warning");
 				return;
 			}
-			const launchers = ["omp", ...managed, WORK, QWEN];
+			const launchers = ["omp", ...managed, WORK, LOCAL];
 			if (selected && !launchers.includes(selected)) {
 				ctx.ui.notify(`Usage: /${COMMAND} [launcher]\nLaunchers: ${launchers.join(", ")}`, "warning");
 				return;
@@ -163,10 +167,9 @@ export default function modelInspect(pi: ExtensionAPI): void {
 			const reports = await Promise.all((selected ? [selected] : launchers).map(async name => {
 				try {
 					let overlays: string[] = [];
-					if (name === QWEN) {
-						// Match the shell function's guard, even if PI_CONFIG_DIR relocates OMP itself.
-						const models = join(home, ".omp", "profiles", "qwen", "agent", "models.yml");
-						if (!(await stat(models).catch(() => undefined))?.isFile()) return `${name}: unavailable (Qwen profile is not installed)`;
+					if (name === LOCAL) {
+						const models = join(home, ".omp", "profiles", "local", "agent", "models.yml");
+						if (!(await stat(models).catch(() => undefined))?.isFile()) return `${name}: unavailable (local profile is not installed)`;
 						overlays = [join(dirname(models), "config.yml")];
 					} else if (name === WORK) {
 						const workOverlay = join(home, ".omp", "profiles", "work", "agent", "work.yml");
@@ -177,7 +180,7 @@ export default function modelInspect(pi: ExtensionAPI): void {
 						if (typeof installed === "string") return `${name}: ${installed}`;
 						overlays = installed;
 					}
-					const profile = name === QWEN ? "qwen" : name === WORK ? "work" : resolveProfileEnv(process.env.OMP_PROFILE, process.env.PI_PROFILE);
+					const profile = name === LOCAL ? "local" : name === WORK ? "work" : resolveProfileEnv(process.env.OMP_PROFILE, process.env.PI_PROFILE);
 					const dir = agentDir(profile);
 					let baseline = baseScopes.get(dir);
 					if (!baseline) {
@@ -185,7 +188,7 @@ export default function modelInspect(pi: ExtensionAPI): void {
 						baseScopes.set(dir, baseline);
 					}
 					const base = await baseline;
-					const resolved = overlays.length ? await scope(ctx.cwd, dir, overlays) : base;
+					const resolved = overlays.length ? await scope(ctx.cwd, dir, overlays, name === LOCAL) : base;
 					const catalog = normalize(dir) === normalize(getAgentDir()) ? ctx.modelRegistry : undefined;
 					return report(name, profile, resolved, base, catalog);
 				} catch (error) {

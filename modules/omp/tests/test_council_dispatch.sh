@@ -317,7 +317,7 @@ if (member === "omp-cancel") {
   process.env.OMP_PROFILE = "work";
   assert.match((await runReviewer("omp-astra", expectedBytes, { signal })).report, /omp-astra completed/);
   assert.match(launch("omp-astra"), /omp" "--profile" "work" "--config"/);
-  process.env.OMP_PROFILE = "qwen";
+  process.env.OMP_PROFILE = "local";
   assert.match((await runReviewer("omp-astra", expectedBytes, { signal })).report, /omp-astra completed/);
   assert.doesNotMatch(launch("omp-astra"), /"--profile"/);
   delete process.env.OMP_PROFILE;

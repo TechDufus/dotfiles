@@ -209,13 +209,13 @@ assert.equal(inheritedFromTernLine.command, "omp-sol");
 
 // Custom profile + non-wrapper overlay preserved verbatim
 const inheritedCustom = detectInheritedAgent({
-	argv: ["omp", "--profile", "qwen", "--config", `${home}/.omp/agent/overlays/custom.yml`],
+	argv: ["omp", "--profile", "local", "--config", `${home}/.omp/agent/overlays/custom.yml`],
 	homeDir: home,
 	wrapperDir,
 	env: { HOME: home },
 });
 assert.equal(inheritedCustom.command, "omp");
-assert.deepEqual(inheritedCustom.extraArgs, ["--profile", "qwen", "--config", path.resolve(home, ".omp/agent/overlays/custom.yml")]);
+assert.deepEqual(inheritedCustom.extraArgs, ["--profile", "local", "--config", path.resolve(home, ".omp/agent/overlays/custom.yml")]);
 
 // Explicit agent specs & launch lines
 const agySpec = resolveAgentSpec({ agent: "agy", model: "gemini-4-neon" });

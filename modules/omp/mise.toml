@@ -54,11 +54,10 @@
 
 "~/.omp/agent/AGENTS.md" = { source = "AGENTS.md" }
 
-# Qwen profile (local-qwen4-35b-a3b on moriarty's OpenAI-compatible server). Machine-local
-# state (sessions, databases, logs) stays under the same agent directory and is never linked.
-"~/.omp/profiles/qwen/agent" = { permissions = "0700" }
-"~/.omp/profiles/qwen/agent/config.yml" = { source = "profiles/qwen/config.yml" }
-"~/.omp/profiles/qwen/agent/models.yml" = { source = "profiles/qwen/models.yml" }
+# Local inference on Moriarty. Sessions, databases and logs stay on this machine.
+"~/.omp/profiles/local/agent" = { permissions = "0700" }
+"~/.omp/profiles/local/agent/config.yml" = { source = "profiles/local/config.yml" }
+"~/.omp/profiles/local/agent/models.yml" = { source = "profiles/local/models.yml" }
 
 # Work profile (`ompw`): isolated sessions and memory; reuse Codex and Cursor sign-ins.
 "~/.omp/profiles/work/agent" = { permissions = "0700" }
@@ -100,6 +99,7 @@ run = [
   "bash tests/test_council_dispatch.sh", "bash tests/test_pr_watch_engine.sh",
   "bash tests/test_pr_watch_github.sh", "bash tests/test_pr_watch_ui.sh",
   "bash tests/test_bench.sh", "bash tests/test_bench_ui.sh", "bash tests/test_model_inspect.sh",
+  "bash tests/test_local.sh",
   "bash tests/test_tab_core.sh", "bash tests/test_tab_extension.sh", "bash tests/test_tab_ui.sh",
   "bash tests/test_rules.sh",
 ]

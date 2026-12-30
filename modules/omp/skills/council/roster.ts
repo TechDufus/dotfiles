@@ -15,7 +15,7 @@ export function nonEmptyList(value: string[] | null | undefined): string[] | und
 }
 
 // A profile with its own roster also supplies the reviewers' logins. Other
-// profiles, such as qwen, use the default roster and logins.
+// profiles use the default roster and logins.
 export function councilProfile(home: string): string | undefined {
 	const profile = process.env.OMP_PROFILE?.trim();
 	if (!profile || !PROFILE_NAME.test(profile)) return undefined;

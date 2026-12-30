@@ -23,10 +23,10 @@ const home = join(root, "home");
 const cwd = join(root, "work");
 const agent = join(home, ".omp", "agent");
 const install = join(home, ".local", "bin");
-const qwen = join(home, ".omp", "profiles", "qwen", "agent");
+const local = join(home, ".omp", "profiles", "local", "agent");
 const work = join(home, ".omp", "profiles", "work", "agent");
 const extension = join(agent, "extensions", "model-inspect");
-await Promise.all([join(agent, "overlays"), extension, install, qwen, work, join(cwd, ".omp")]
+await Promise.all([join(agent, "overlays"), extension, install, local, work, join(cwd, ".omp")]
   .map(dir => mkdir(dir, { recursive: true })));
 await symlink(join(module, "extensions", "model-inspect", "index.ts"), join(extension, "index.ts"), "file");
 for (const name of await readdir(join(module, "bin"))) {
@@ -59,7 +59,7 @@ await writeFile(join(agent, "overlays", "sol.yml"), "modelRoles: { default: fixt
 await writeFile(join(agent, "overlays", "claude.yml"), "modelRoles: { default: fixture/claude, plan: fixture/claude }\n");
 await writeFile(join(agent, "overlays", "claude-fable.yml"), "modelRoles: { default: fixture/fable }\n");
 for (const file of ["config.yml", "models.yml"]) {
-  await copyFile(join(module, "profiles", "qwen", file), join(qwen, file));
+  await copyFile(join(module, "profiles", "local", file), join(local, file));
 }
 await writeFile(join(work, "config.yml"), globalYaml);
 await writeFile(join(work, "work.yml"), "modelRoles: { default: fixture/astra, smol: fixture/sol:low, included-sol: fixture/sol, judge: null }\n");
@@ -137,7 +137,7 @@ function launcher(report: string, name: string): string {
 
 await withSession(cwd, {
   // An explicit empty OMP_PROFILE wins over PI_PROFILE. These overlays are relative to cwd.
-  OMP_PROFILE: "", PI_PROFILE: "qwen", PI_CONFIG_FILES: "environment.yml", PI_SMOL_MODEL: "fixture/project",
+  OMP_PROFILE: "", PI_PROFILE: "local", PI_CONFIG_FILES: "environment.yml", PI_SMOL_MODEL: "fixture/project",
 }, async request => {
   const state = (await request("get_state")).data;
   assert.equal(state.model.id, "base", "test must start a real OMP session with the base model");
@@ -170,12 +170,12 @@ await withSession(cwd, {
   assert.match(fable, /tiny: @smol \(OMP default\) \[overlay cleared\]/);
   assert.match(launcher(report, "omp-claude-terra"), /missing overlay claude-terra\.yml/, "a missing overlay is not treated as an empty one");
 
-  const profile = launcher(report, "omp-qwen");
-  assert.match(profile, /qwen profile; bundled only catalog/);
-  assert.match(profile, /default: moriarty\/\S+ \[overlay; same as launcher base; missing from offline catalog:/);
-  assert.match(profile, /judge: moriarty\/\S+ \[overlay override/, "a project cannot route Qwen's judge to Stencil");
-  assert.match(profile, /task: fixture\/project \[project; inherited; missing from offline catalog/);
-  assert.doesNotMatch(profile, /extra:|not-defined/);
+  const profile = launcher(report, "omp-local");
+  assert.match(profile, /local profile; bundled only catalog/);
+  assert.match(profile, /default: moriarty\/<discovered at launch>/);
+  for (const role of ["smol", "task", "judge"]) assert.match(profile, new RegExp(`${role}: @default `));
+  assert.match(profile, /web: web\/searxng /);
+  assert.doesNotMatch(profile, /extra:|not-defined|fixture\/project|stencil\/jev-latest/);
 
   const workReport = launcher(report, "ompw");
   assert.match(workReport, /work profile; bundled only catalog/);
@@ -192,7 +192,7 @@ await withSession(cwd, {
   assert.deepEqual((await request("get_messages")).data.messages, []);
   assert.equal(await readFile(config, "utf8"), globalYaml);
   assert.equal(await readFile(project, "utf8"), projectYaml);
-  assert.deepEqual((await readdir(qwen)).sort(), ["config.yml", "models.yml"], "inspection does not start or initialize the named profile");
+  assert.deepEqual((await readdir(local)).sort(), ["config.yml", "models.yml"], "inspection does not start or initialize the named profile");
   assert.deepEqual((await readdir(work)).sort(), ["config.yml", "work.yml"], "inspection does not start or initialize the work profile");
 });
 console.log("Offline OMP model inspection passed: overlay order, inheritance, profiles, references, and read-only command dispatch");

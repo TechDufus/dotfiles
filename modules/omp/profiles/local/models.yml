@@ -1,15 +1,11 @@
 providers:
   moriarty:
     baseUrl: http://llm.home.techdufus.com:8080/v1
-    apiKey: sk-local
+    auth: none
     api: openai-completions
-    # Context window is discovered from the server's /v1/models (max_model_len),
-    # so it tracks whatever the server is started with.
     discovery:
       type: openai-models-list
+      timeoutMs: 5000
     compat:
       supportsReasoningEffort: false
       replayReasoningContent: true
-    models:
-      - id: local-qwen4-35b-a3b
-        input: [text]

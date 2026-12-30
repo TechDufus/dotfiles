@@ -1,16 +1,34 @@
+# omp-local supplies the live default at launch, never in this linked file.
+modelRoleStorage: session
 modelRoles:
-  default: moriarty/local-qwen4-35b-a3b
-  smol: moriarty/local-qwen4-35b-a3b
-  slow: moriarty/local-qwen4-35b-a3b
-  judge: moriarty/local-qwen4-35b-a3b
+  default: null
+  smol: "@default"
+  slow: "@default"
+  tiny: "@default"
+  memory: "@default"
+  plan: "@default"
+  commit: "@default"
+  task: "@default"
+  advisor: "@default"
+  widget: "@default"
+  vision: "@default"
+  image: null
+  speech: null
+  dictation: null
+  judge: "@default"
+  web: web/searxng
 retry:
   modelFallback: false
   fallbackChains:
     judge: []
+    web: []
 enabledModels:
-  - moriarty/local-qwen4-35b-a3b
+  - moriarty/**
+# Skip implicit localhost probes and the special xAI route for site:x.com.
+disabledProviders: [ollama, llama.cpp, lm-studio, xai, xai-oauth]
+searxng:
+  endpoint: https://searxng.home.techdufus.com
 models:
-  offline: true
   noSpotlight: true
   noJudge: true
 images:

@@ -83,8 +83,8 @@ ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-grok ~/.local/bin/omp-gro
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-muse ~/.local/bin/omp-muse
 ln -sf /home/techdufus/.config/mise/conf.d/omp/bin/omp-gemini ~/.local/bin/omp-gemini
 ln -sf /home/techdufus/.config/mise/conf.d/omp/AGENTS.md ~/.omp/agent/AGENTS.md
-ln -sf /home/techdufus/.config/mise/conf.d/omp/profiles/qwen/config.yml ~/.omp/profiles/qwen/agent/config.yml
-ln -sf /home/techdufus/.config/mise/conf.d/omp/profiles/qwen/models.yml ~/.omp/profiles/qwen/agent/models.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/profiles/local/config.yml ~/.omp/profiles/local/agent/config.yml
+ln -sf /home/techdufus/.config/mise/conf.d/omp/profiles/local/models.yml ~/.omp/profiles/local/agent/models.yml
 ln -sf /home/techdufus/.config/mise/conf.d/worktrunk/config.toml ~/.config/worktrunk/config.toml
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/zshenv ~/.zshenv
 ln -sf /home/techdufus/.config/mise/conf.d/zsh/zshrc ~/.zshrc
@@ -104,7 +104,7 @@ ln -sf /home/techdufus/.config/mise/conf.d/omarchy/plugin-update.hook ~/.config/
 chmod 0700 ~/.omp
 chmod 0700 ~/.omp/agent
 chmod 0700 ~/.omp/agent/overlays
-chmod 0700 ~/.omp/profiles/qwen/agent
+chmod 0700 ~/.omp/profiles/local/agent
 mise bootstrap: dotfile edits
 edit ~/.gemini/antigravity-cli/settings.json (merge:managed)
 edit ~/.codex/config.toml (merge:shared)

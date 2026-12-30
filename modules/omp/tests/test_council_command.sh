@@ -62,7 +62,7 @@ await mkdir(work, { recursive: true });
 await writeFile(join(work, "cabinets.yml"), "default: core\ncabinets: {core: [omp-astra, agy]}\n");
 process.env.OMP_PROFILE = "work";
 assert.match(await prompt(), /core.*default.*omp-astra, agy/);
-for (const profile of ["qwen", "../../repo", ""]) {
+for (const profile of ["local", "../../repo", ""]) {
   process.env.OMP_PROFILE = profile;
   assert.match(await prompt(), /other.*default.*omp-sol/, `profile ${JSON.stringify(profile)} must use the default roster`);
 }

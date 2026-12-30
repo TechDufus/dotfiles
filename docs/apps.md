@@ -28,9 +28,9 @@ Plain `omp` uses Stencil (`/login` → Stencil). Its chat picker is scoped to `s
 
 The plan wrappers use `typesafe/jev-latest` directly. `find` can send search terms and code excerpts to the judge. There is no automatic fallback to another judge provider.
 
-`omp-qwen` runs `local-qwen4-35b-a3b` on Moriarty's OpenAI-compatible server. It uses a separate profile for sessions and sign-ins. Its chat and judge settings take precedence over project settings. Auxiliary model requests stay on Moriarty, and retries don't switch models. No TypeSafe login is needed.
+`omp-local` uses a separate profile for sessions and sign-ins. At launch it checks Moriarty's OpenAI-compatible `/v1/models` endpoint. Serve one model, then run `omp-local`. After a model swap, start a new session; no config edit is needed. If the server is unreachable or doesn't list exactly one usable model, the launcher stops instead of guessing or using a cached model. Chat, tasks, Spotlight and judge stay on Moriarty, even in projects with other model settings. Retries don't switch models.
 
-Qwen is text-only. OMP won't send attachments to another model for descriptions. Image questions and recording transcripts fail if the active model can't handle them. Keyless web services, media generation and automatic QA reports are off. This isn't a network sandbox: shell commands, MCP servers and direct URL fetches can still reach external services.
+`omp-local search "query"` uses OMP's native SearXNG provider at `https://searxng.home.techdufus.com`, even when Moriarty is down. No MCP server or API key is needed. SearXNG forwards search terms to its upstream engines. OMP has no alternate search provider configured. This isn't a network sandbox: shell commands, MCP servers and direct URL fetches can still reach external services. OMP won't send attachments to another model for descriptions. Media generation and automatic QA reports are off.
 
 OMP trims tool output locally across plans. Only an active `stencil` model can use cloud Spotlight for `find` filename ranking or context compaction. Other providers use the judge for filename ranking.
 

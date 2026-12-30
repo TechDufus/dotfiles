@@ -12,12 +12,19 @@ modelRoles:
   included-sol: openai-codex/gpt-6.2-sol
   billed-cursor-grok: cursor/grok-4.7
   billed-cursor-muse: cursor/muse-wonder-1.0
-  # Search through the active model's provider only.
+  # Prefer search through the active model's provider.
   web: web/hosted
   judge: null
 enabledModels:
   - openai-codex/*
   - cursor/*
+providers:
+  webKeyless: false
+media:
+  enabled: false
+dev:
+  autoqa: false
+  autoqaConsent: denied
 task:
   perCallModel: "on"
 advisor:

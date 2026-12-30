@@ -20,6 +20,8 @@ The module merges just `[models].default` (`grok-4.7`) and `default_reasoning_ef
 
 Managed OMP configuration preserves deliberate routing, capability, trust-boundary, and visual choices while omitting redundant default tuning so future upstream defaults can apply.
 
+In the shared configuration, `/models` role edits and preset switches stay with the session. Resuming restores them without changing startup defaults. Subagents can use their own reasoning effort even when it's higher than the parent's.
+
 Shared `devtools` installs [ovnfs](https://github.com/stencil-hq/ovnfs) on both supported profiles. Omarchy also installs `fuse3`; macOS uses its built-in NFS support. OMP detects ovnfs by default without managed backend/path overrides. Subagent filesystem isolation remains opt-in per task with `isolated: true`; installing ovnfs does not isolate every subagent automatically.
 
 Plain `omp` uses Stencil (`/login` → Stencil). Its chat picker is scoped to `stencil/**`, including vendor-prefixed models like `stencil/openai/gpt-6.3-astra`. OMP chooses the chat roles and thinking level. Its judge is `stencil/jev-latest`. Use a plan wrapper for work: switching the chat model alone does not change the judge.
@@ -30,7 +32,7 @@ The plan wrappers use `typesafe/jev-latest` directly. `find` can send search ter
 
 OMP trims tool output locally across plans. Only an active `stencil` model can use cloud Spotlight for `find` filename ranking or context compaction. Other providers use the judge for filename ranking.
 
-Each plan wrapper applies `overlays/reset.yml` first to clear inherited roles and select the direct judge. Each provider overlay then scopes `enabledModels` to its own chat models. Unset `image`, `web`, `speech`, and `dictation` roles can still use any signed-in provider, since the wrappers share one credential store. Provider overlays only declare roles that differ from OMP's built-in fallbacks (`slow` → `default`, `tiny`/`commit`/`memory`/`widget` → `smol`, `vision` → `default`, `plan` stays on the active model), and each sets `advisor` explicitly so advisor never falls back to OMP's built-in slow default.
+Each plan wrapper applies `overlays/reset.yml` first to clear inherited chat roles and select the direct judge. It preserves the `web` role from `ompw` or a trusted project. Each provider overlay then scopes `enabledModels` to its own chat models. Unset `image`, `web`, `speech`, and `dictation` roles can still use any signed-in provider, since the wrappers share one credential store. Provider overlays only declare roles that differ from OMP's built-in fallbacks (`slow` → `default`, `tiny`/`commit`/`memory`/`widget` → `smol`, `vision` → `default`, `plan` stays on the active model), and each sets `advisor` explicitly so advisor never falls back to OMP's built-in slow default.
 
 - `omp-astra` pins only `default` (`openai-codex/gpt-6.3-astra:xhigh`), `smol` (GPT-6 Luna at low thinking), and `advisor` (GPT-6.1 Terra at medium), and scopes the picker to `openai-codex/*`. OMP fills the other chat roles inside that scope: `slow` and `vision` follow `default`, `task` subagents run on the session model unless their agent names one, and `tiny`, `commit`, `memory`, and `widget` follow `smol`. `smol` stays pinned because an unset `smol` inherits `default`. Prewalk and plan-yolo may select `smol` for implementation, so Luna is not limited to background tasks.
 - `omp-sol` stacks on `astra.yml` and overrides only `default` (`openai-codex/gpt-6.2-sol:max`); `smol` and `advisor` come from `astra.yml`.
@@ -60,8 +62,8 @@ Start a new OMP session after installation, then invoke Impeccable with `/skill:
 [`work.yml`](../modules/omp/profiles/work/work.yml) pins Astra for chat, Terra for advice, and Luna for background work. When considering delegation, [`work-models`](../modules/omp/profiles/work/skills/work-models/SKILL.md) tells `ompw` to choose an included model or ACP worker for each assignment. You don't need to request a swarm or council. To approve another native model, add a role with its exact ID. Roles starting with `billed-` consume Cursor plan usage and may incur charges.
 
 - Stencil, TypeSafe, Anthropic, and Google AI Ultra are blocked, even if signed in. There is no cloud Spotlight or judge, so `find` is unavailable.
-- Failed requests never switch to another model. Web search uses the active model's provider.
-- MCP servers and web fetches still reach outside services.
+- Failed requests never switch to another model. Web search prefers the active model's provider, including in plan wrappers launched from `ompw`. Keyless search and URL readers are disabled.
+- Media generation and automatic QA reports are off. Authenticated search services, MCP servers and direct web fetches can still reach outside services.
 - Talk to another model with `ompw --model openai-codex/gpt-6.2-sol:max`.
 - Grok runs through Cursor, not a separate xAI account: `ompw --model cursor/grok-4.7:high`.
 - `/council` uses the [work roster](../modules/omp/profiles/work/cabinets.yml): Astra, Sol, and Gemini through the separately signed-in `agy` CLI. Request the `cursor` cabinet explicitly for Grok and Muse.

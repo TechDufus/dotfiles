@@ -2,6 +2,7 @@
 enabledModels:
   # Stencil chat IDs include a vendor segment, e.g. openai/gpt-6.3-astra.
   - stencil/**
+modelRoleStorage: session
 modelRoles:
   judge: stencil/jev-latest
   default: stencil/google/gemini-4-neon:medium
@@ -42,6 +43,7 @@ github:
 security:
   enabled: true
 task:
+  capEffortAtParent: false
   showResolvedModelBadge: true
   enableLsp: true
   isolation:
@@ -49,9 +51,6 @@ task:
 setupVersion: 3
 vault:
   enabled: true
-eval:
-  autoBackground:
-    enabled: true
 secrets:
   enabled: on
 codexResets:
@@ -76,7 +75,6 @@ composer:
   tokenRate: true
 dev:
   autoqaConsent: granted
-hideThinkingBlock: false
 claudeResets:
   autoRedeemWeekly: no
 marketplace:

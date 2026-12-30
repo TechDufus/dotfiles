@@ -8,7 +8,6 @@ providers:
       replayReasoningContent: true
     models:
       - id: local-qwen4-35b-a3b
-        name: local-qwen4-35b-a3b
         input: [text]
         contextWindow: 98304
         maxTokens: 32768

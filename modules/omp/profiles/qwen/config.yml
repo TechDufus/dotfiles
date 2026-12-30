@@ -34,5 +34,3 @@ display:
       - request.rate
 composer:
   tokenRate: true
-compaction:
-  asyncEnabled: true

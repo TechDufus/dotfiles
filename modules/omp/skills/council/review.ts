@@ -67,7 +67,7 @@ const REVIEW_SETTINGS = {
   includeWorkspaceTree: false,
   spotlight: { experiment: { enabled: false } },
   telemetry: { otlpExportEnabled: false },
-  marketplace: { autoUpdate: false },
+  marketplace: { autoUpdate: "off" },
   startup: { checkUpdate: false },
   codexResets: { autoRedeem5h: "no", autoRedeemWeekly: "no", expirySalvage: false },
   claudeResets: { autoRedeem5h: "no", autoRedeemWeekly: "no", autoRedeemFable: "no" },

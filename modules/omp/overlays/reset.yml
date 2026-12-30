@@ -1,6 +1,6 @@
 ---
-# Applied first by every plan wrapper. Clear base assignments and keep judge
-# requests on direct TypeSafe, even if a project selects Stencil or Jev fails.
+# Reset chat roles and pin the direct judge. Leave web inherited so a plan
+# launched from ompw keeps the work profile's hosted search.
 modelRoles:
   default: null
   smol: null
@@ -14,7 +14,6 @@ modelRoles:
   advisor: null
   widget: null
   image: null
-  web: null
   speech: null
   dictation: null
   judge: typesafe/jev-latest
